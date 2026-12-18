@@ -33,11 +33,36 @@ def dequote(str):
         return str[1:-1]
     return str
 
+def uid_keystream(salt):
+    # Must match deobfuscateUid() in lib/OPTIONS/options.cpp exactly
+    seed = salt[0] | (salt[1] << 8) | (salt[2] << 16) | (salt[3] << 24)
+    if seed == 0:
+        seed = 0x9E3779B9
+    stream = []
+    for i in range(6):
+        seed ^= (seed << 13) & 0xFFFFFFFF
+        seed ^= seed >> 17
+        seed ^= (seed << 5) & 0xFFFFFFFF
+        stream.append((seed ^ salt[4 + (i % 2)]) & 0xFF)
+    return stream
+
+def obfuscate_uid(uid):
+    # The bind UID travels inside the options JSON appended to firmware.bin.
+    # Storing it XORed with a per-build random salt keeps it out of flash
+    # dumps; the salt ships as a compiled-in define, never next to the UID.
+    global build_flags
+    salt = [b for b in os.urandom(6)]
+    stream = uid_keystream(salt)
+    build_flags = [f for f in build_flags if not f.startswith("-DUID_OBF_SALT=")]
+    build_flags.append("-DUID_OBF_SALT=" + ",".join(str(b) for b in salt))
+    json_flags['uid-obf'] = True
+    return [u ^ k for u, k in zip(uid, stream)]
+
 def process_json_flag(define):
     parts = re.search(r"-D(.*)\s*=\s*(.*)$", define)
     if parts and define.startswith("-D"):
         if parts.group(1) == "MY_BINDING_PHRASE":
-            json_flags['uid'] = [x for x in hashlib.md5(define.encode()).digest()[0:6]]
+            json_flags['uid'] = obfuscate_uid([x for x in hashlib.md5(define.encode()).digest()[0:6]])
         if parts.group(1) == "HOME_WIFI_SSID":
             json_flags['wifi-ssid'] = dequote(parts.group(2))
         if parts.group(1) == "HOME_WIFI_PASSWORD":
@@ -86,6 +111,10 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(2))
+        if "RELAY=" in define:
+            parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
+            if parts and parts.group(2):
+                define = "-DRELAY=" + string_to_ascii(parts.group(2))
         if "DEVICE_NAME=" in define:
             parts = re.search(r"(.*)=\w*'?\"(.*)\"'?$", define)
             if parts and parts.group(2):

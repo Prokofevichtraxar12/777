@@ -29,6 +29,7 @@ static uint8_t  sbLqEma[AUTOTUNE_SUBBANDS];
 static uint8_t  sbSamples[AUTOTUNE_SUBBANDS];
 static uint32_t lastEvalMs;
 static uint32_t lastRecoverMs;
+static uint32_t lastSwitchMs;
 static uint8_t  burstSendsLeft;
 static uint8_t  tlmSlotsSinceSend;
 #endif
@@ -253,14 +254,27 @@ static atMode_e currentMode()
 
 static uint32_t computeAutoMask()
 {
-    uint32_t mask = poolMask;
+    // Hysteresis: a sub-band is blocked below AUTOTUNE_LQ_BLOCK and only
+    // re-admitted above AUTOTUNE_LQ_UNBLOCK, so a channel hovering near the
+    // threshold does not flap the whole mask. Blocked sub-bands collect no
+    // samples (post-remap accounting), so re-admission happens via the
+    // periodic recovery re-probe which resets their EMA to 100.
+    uint32_t mask = activeMask;
     for (uint8_t sb = 0; sb < AUTOTUNE_SUBBANDS; sb++)
     {
-        if ((poolMask & (1UL << sb))
-            && sbSamples[sb] >= AUTOTUNE_MIN_SAMPLES
-            && sbLqEma[sb] < AUTOTUNE_LQ_THRESHOLD)
+        if (!(poolMask & (1UL << sb)))
         {
             mask &= ~(1UL << sb);
+        }
+        else if ((mask & (1UL << sb))
+            && sbSamples[sb] >= AUTOTUNE_MIN_SAMPLES
+            && sbLqEma[sb] < AUTOTUNE_LQ_BLOCK)
+        {
+            mask &= ~(1UL << sb);
+        }
+        else if (!(mask & (1UL << sb)) && sbLqEma[sb] > AUTOTUNE_LQ_UNBLOCK)
+        {
+            mask |= 1UL << sb;
         }
     }
     mask |= 1UL << subBandOfChannel(sync_channel);
@@ -336,8 +350,9 @@ void AutoTune_RxUpdate(uint32_t now)
     }
 
     const uint32_t inEffectMask = pendingValid ? pendingMask : activeMask;
-    if (targetMask != inEffectMask)
+    if (targetMask != inEffectMask && now - lastSwitchMs >= AUTOTUNE_MIN_DWELL_MS)
     {
+        lastSwitchMs = now;
         scheduleMask(targetMask, OtaNonce);
     }
 }

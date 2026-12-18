@@ -49,6 +49,23 @@
 # The operator picks the rate on the bench before arming.
 -DLOCK_RATE_WHEN_ARMED
 
+### DISCONNECT (link-drop timeout, MILELRS-style) ###
+# -DDISCONNECT_TIMEOUT_SEC=30 drops the link after N seconds without any valid
+# packet (stock firmware uses a per-rate timeout of a few hundred ms, which
+# makes failsafe trigger almost instantly). 0 = never drop on silence.
+#-DDISCONNECT_TIMEOUT_SEC=30
+
+### RELAY (AUX-driven LED/button outputs, MILELRS-style) ###
+# Format: -DRELAY="btnCh,btnPos,btnMode,ledCh,ledPos,ledMode"
+#   btnCh/ledCh   - absolute RC channel CH1..CH16, 0 disables the output
+#   btnPos/ledPos - posCount*10 + activePosition (31 = 3-pos switch, position 1)
+#   btnMode/ledMode - 0 = on while the position is selected, 1 = inverted
+# Drives the onboard LED pad (GPIO_PIN_LED) and repurposes the button pad as
+# an output. On the SpeedyBee Nano RX both pads exist; on targets without
+# them the corresponding output is silently inactive.
+# NOTE: while ledCh is configured the LED no longer shows link status.
+#-DRELAY="0,0,0,8,31,0"
+
 # For TX devices with fans, FAN_MIN_RUNTIME keeps the fan running even after the power level has
 # dropped below the configured Fan Threshold. This prevents the fan from turning on and off every
 # few seconds if the power level is constantly changing.

@@ -3,6 +3,7 @@
 #include "rxtx_common.h"
 
 #include "autotune.h"
+#include "relay.h"
 #include "crc.h"
 #include "stubborn_sender.h"
 #include "stubborn_receiver.h"
@@ -2069,6 +2070,9 @@ void setup()
 #if defined(AUTO_TUNE)
         AutoTune_Init();
 #endif
+#if defined(RELAY)
+        Relay_Init();
+#endif
 
         setupRadio();
 
@@ -2142,7 +2146,17 @@ void loop()
     cycleRfMode(now);
 
     uint32_t localLastValidPacket = LastValidPacket; // Required to prevent race condition due to LastValidPacket getting updated from ISR
-    if ((connectionState == connected) && ((int32_t)ExpressLRS_currAirRate_RFperfParams->DisconnectTimeoutMs < (int32_t)(now - localLastValidPacket))) // check if we lost conn.
+#if defined(DISCONNECT_TIMEOUT_SEC)
+    // MILELRS DISCONNECT: fixed link-drop timeout, 0 = never drop on silence
+    #if DISCONNECT_TIMEOUT_SEC > 0
+    const uint32_t disconnectTimeoutMs = (uint32_t)DISCONNECT_TIMEOUT_SEC * 1000U;
+    #else
+    const uint32_t disconnectTimeoutMs = 0;
+    #endif
+#else
+    const uint32_t disconnectTimeoutMs = ExpressLRS_currAirRate_RFperfParams->DisconnectTimeoutMs;
+#endif
+    if ((connectionState == connected) && disconnectTimeoutMs != 0 && ((int32_t)disconnectTimeoutMs < (int32_t)(now - localLastValidPacket))) // check if we lost conn.
     {
         LostConnection(true);
     }
@@ -2178,6 +2192,9 @@ void loop()
     DynamicPower_UpdateRx(false);
 #if defined(AUTO_TUNE)
     AutoTune_RxUpdate(now);
+#endif
+#if defined(RELAY)
+    Relay_Update(now);
 #endif
     debugRcvrLinkstats();
     debugRcvrSignalStats(now);

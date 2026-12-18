@@ -23,7 +23,9 @@
 #define AUTOTUNE_MIN_SUBBANDS    4    // never hop on fewer sub-bands than this
 #define AUTOTUNE_EVAL_PERIOD_MS  500  // how often the RX re-evaluates the mask
 #define AUTOTUNE_RECOVER_MS      30000 // re-probe all blocked sub-bands after this
-#define AUTOTUNE_LQ_THRESHOLD    50   // per-sub-band EMA LQ (%) below which it is blocked
+#define AUTOTUNE_LQ_BLOCK        50   // block a sub-band when its EMA LQ drops below this
+#define AUTOTUNE_LQ_UNBLOCK      65   // re-admit only above this (hysteresis vs oscillation)
+#define AUTOTUNE_MIN_DWELL_MS    5000 // minimum time between two mask switches
 #define AUTOTUNE_MIN_SAMPLES     12   // samples needed before a sub-band may be blocked
 #define AUTOTUNE_BURST_SENDS     6    // telemetry sends right after a mask change
 #define AUTOTUNE_HEARTBEAT_SLOTS 32   // telemetry slots between mask heartbeats

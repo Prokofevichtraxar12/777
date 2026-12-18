@@ -1437,6 +1437,9 @@ void setup()
 #if defined(AUTO_TUNE)
     AutoTune_Init();
 #endif
+#if defined(RELAY)
+    Relay_Init();
+#endif
 
     Radio.RXdoneCallback = &RXdoneISR;
     Radio.TXdoneCallback = &TXdoneISR;
@@ -1549,6 +1552,9 @@ void loop()
   CheckReadyToSend();
   CheckConfigChangePending();
   DynamicPower_Update(now);
+#if defined(RELAY)
+  Relay_Update(now);
+#endif
   VtxPitmodeSwitchUpdate();
   checkSendLinkStatsToHandset(now);
 

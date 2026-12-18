@@ -45,6 +45,30 @@ firmware_options_t firmwareOptions;
 extern bool hardware_init(EspFlashStream &strmFlash);
 
 static StreamString builtinOptions;
+
+// Must match uid_keystream() in python/build_flags.py exactly.
+// The bind UID is stored XOR-obfuscated in the appended options JSON so a
+// raw flash dump does not expose it; the per-build salt ships compiled in.
+static void deobfuscateUid(uint8_t *uid)
+{
+#if defined(UID_OBF_SALT)
+    const uint8_t salt[] = {UID_OBF_SALT};
+    uint32_t seed = (uint32_t)salt[0] | ((uint32_t)salt[1] << 8) |
+        ((uint32_t)salt[2] << 16) | ((uint32_t)salt[3] << 24);
+    if (seed == 0)
+    {
+        seed = 0x9E3779B9UL;
+    }
+    for (int i = 0; i < 6; i++)
+    {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        uid[i] ^= (uint8_t)((seed ^ salt[4 + (i % 2)]) & 0xff);
+    }
+#endif
+}
+
 String& getOptions()
 {
     return builtinOptions;
@@ -168,6 +192,10 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
     if (doc["uid"].is<JsonArray>())
     {
         copyArray(doc["uid"], firmwareOptions.uid, sizeof(firmwareOptions.uid));
+        if (doc["uid-obf"] | false)
+        {
+            deobfuscateUid(firmwareOptions.uid);
+        }
         firmwareOptions.hasUID = true;
     }
     else
