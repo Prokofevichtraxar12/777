@@ -1,0 +1,9 @@
+# MILStudio: локальные настройки, зашифрованное хранилище, артефакты сборки
+app/settings.json
+app/vault.dat
+app/assets/
+app/build/
+app/dist/
+app/__pycache__/
+__pycache__/
+*.pyc

@@ -1,0 +1,521 @@
+"""Страницы MILStudio: устройства, параметры связи, ключи, профили, консоль."""
+
+import random
+import time
+import tkinter as tk
+
+import customtkinter as ctk
+
+import theme
+from devices import DEVICES, DEVICE_ORDER
+from backend import list_ports
+
+
+def card(parent):
+    return ctk.CTkFrame(parent, fg_color=theme.BG_CARD, corner_radius=theme.CORNER,
+                        border_width=1, border_color=theme.BORDER)
+
+
+def h1(parent, text):
+    return ctk.CTkLabel(parent, text=text, font=theme.FONT_H1, text_color=theme.TEXT)
+
+
+def h2(parent, text):
+    return ctk.CTkLabel(parent, text=text, font=theme.FONT_H2, text_color=theme.TEXT)
+
+
+def muted(parent, text, **kw):
+    return ctk.CTkLabel(parent, text=text, font=theme.FONT_SMALL,
+                        text_color=theme.TEXT_MUTED, **kw)
+
+
+def accent_button(parent, text, command, **kw):
+    return ctk.CTkButton(parent, text=text, command=command,
+                         fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
+                         text_color="#14171D", font=theme.FONT_H2,
+                         corner_radius=8, **kw)
+
+
+def ghost_button(parent, text, command, **kw):
+    return ctk.CTkButton(parent, text=text, command=command,
+                         fg_color=theme.BG_CARD_HOVER, hover_color=theme.BORDER,
+                         text_color=theme.TEXT, font=theme.FONT_BODY,
+                         corner_radius=8, **kw)
+
+
+def entry(parent, **kw):
+    return ctk.CTkEntry(parent, fg_color=theme.BG_INPUT, border_color=theme.BORDER,
+                        text_color=theme.TEXT, font=theme.FONT_BODY, **kw)
+
+
+def labeled_spin(parent, label, var, from_, to):
+    row = ctk.CTkFrame(parent, fg_color="transparent")
+    ctk.CTkLabel(row, text=label, font=theme.FONT_BODY,
+                 text_color=theme.TEXT_MUTED).pack(side="left")
+    spin = tk.Spinbox(row, from_=from_, to=to, textvariable=var, width=6,
+                      bg=theme.BG_INPUT, fg=theme.TEXT, buttonbackground=theme.BG_CARD,
+                      insertbackground=theme.TEXT, relief="flat",
+                      font=(theme.FONT_FAMILY, 12))
+    spin.pack(side="right")
+    return row
+
+
+def mask_phrase(phrase):
+    if len(phrase) <= 3:
+        return "***"
+    return phrase[:2] + "*" * (len(phrase) - 3) + phrase[-1]
+
+
+class DevicesPage(ctk.CTkScrollableFrame):
+    def __init__(self, master, app):
+        super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
+        self.app = app
+        self.port_vars = {}
+        self.port_boxes = {}
+        self.method_vars = {}
+        self.addr_vars = {}
+        self.addr_entries = {}
+        self.erase_vars = {}
+
+        pair = card(self)
+        pair.pack(fill="x", pady=(0, theme.PAD))
+        h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
+                                               pady=(theme.PAD, 4))
+        muted(pair, "Оба устройства собираются с одним super_defines.txt — "
+                    "ключ биндинга и AUTO_TUNE гарантированно совпадут. "
+                    "Сначала запишите параметры на вкладке «Связь».",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        accent_button(pair, "Собрать и прошить пару",
+                      self.flash_pair, height=40).pack(padx=theme.PAD,
+                                                       pady=theme.PAD, anchor="w")
+
+        for preset in DEVICE_ORDER:
+            self._device_card(preset)
+
+    def _device_card(self, preset):
+        dev = DEVICES[preset]
+        frame = card(self)
+        frame.pack(fill="x", pady=(0, theme.PAD))
+
+        top = ctk.CTkFrame(frame, fg_color="transparent")
+        top.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
+        h1(top, dev["name"]).pack(side="left")
+        badge = ctk.CTkLabel(top, text=" " + dev["role"] + " ", font=theme.FONT_SMALL,
+                             fg_color=theme.ACCENT_DIM, text_color=theme.TEXT,
+                             corner_radius=6)
+        badge.pack(side="left", padx=10)
+        muted(top, dev["chip"]).pack(side="right")
+
+        row = ctk.CTkFrame(frame, fg_color="transparent")
+        row.pack(fill="x", padx=theme.PAD, pady=4)
+
+        self.method_vars[preset] = tk.StringVar(value="UART")
+        seg = ctk.CTkSegmentedButton(row, values=["UART", "WiFi"],
+                                     variable=self.method_vars[preset],
+                                     fg_color=theme.BG_INPUT,
+                                     selected_color=theme.ACCENT,
+                                     selected_hover_color=theme.ACCENT_HOVER,
+                                     unselected_color=theme.BG_INPUT,
+                                     text_color=theme.TEXT,
+                                     command=lambda _v, p=preset: self._sync_method(p))
+        seg.pack(side="left")
+
+        self.port_vars[preset] = tk.StringVar(value="")
+        port_box = ctk.CTkComboBox(row, values=list_ports(),
+                                   variable=self.port_vars[preset], width=160,
+                                   fg_color=theme.BG_INPUT,
+                                   border_color=theme.BORDER,
+                                   button_color=theme.BG_CARD_HOVER,
+                                   text_color=theme.TEXT,
+                                   dropdown_fg_color=theme.BG_CARD)
+        port_box.pack(side="left", padx=8)
+        self.port_boxes[preset] = port_box
+        ghost_button(row, "Обновить", lambda p=preset: self._refresh_ports(p),
+                     width=90).pack(side="left")
+
+        self.addr_vars[preset] = tk.StringVar(value="10.0.0.1")
+        addr_entry = entry(row, textvariable=self.addr_vars[preset], width=130)
+        muted(row, "IP:").pack(side="left", padx=(16, 4))
+        addr_entry.pack(side="left")
+        self.addr_entries[preset] = addr_entry
+
+        self.erase_vars[preset] = tk.BooleanVar(value=False)
+        ctk.CTkCheckBox(row, text="Полное стирание", variable=self.erase_vars[preset],
+                        fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
+                        text_color=theme.TEXT_MUTED,
+                        font=theme.FONT_SMALL).pack(side="right")
+
+        btns = ctk.CTkFrame(frame, fg_color="transparent")
+        btns.pack(fill="x", padx=theme.PAD, pady=(4, theme.PAD))
+        ghost_button(btns, "Собрать", lambda p=preset: self.app.build(p),
+                     width=120).pack(side="left")
+        accent_button(btns, "Прошить", lambda p=preset: self.app.flash(p, self),
+                      width=120).pack(side="left", padx=8)
+        ghost_button(btns, "Собрать и прошить",
+                     lambda p=preset: self.app.build_and_flash(p, self),
+                     width=170).pack(side="left")
+        muted(btns, dev["wifi_hint"]).pack(side="right")
+        self._sync_method(preset)
+
+    def _sync_method(self, preset):
+        wifi = self.method_vars[preset].get() == "WiFi"
+        state = "normal" if wifi else "disabled"
+        self.addr_entries[preset].configure(state=state)
+
+    def _refresh_ports(self, preset):
+        ports = list_ports()
+        self.port_boxes[preset].configure(values=ports)
+        if ports and self.port_vars[preset].get() not in ports:
+            self.port_vars[preset].set(ports[0])
+
+    def selected_port(self, preset):
+        return self.port_vars[preset].get().strip()
+
+    def use_wifi(self, preset):
+        return self.method_vars[preset].get() == "WiFi"
+
+    def address(self, preset):
+        return self.addr_vars[preset].get().strip() or "10.0.0.1"
+
+    def erase(self, preset):
+        return self.erase_vars[preset].get()
+
+    def flash_pair(self):
+        self.app.flash_pair(self)
+
+
+class LinkPage(ctk.CTkScrollableFrame):
+    def __init__(self, master, app):
+        super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
+        self.app = app
+        cfg = app.cfg
+
+        key_card = card(self)
+        key_card.pack(fill="x", pady=(0, theme.PAD))
+        h1(key_card, "Ключ биндинга").pack(anchor="w", padx=theme.PAD,
+                                           pady=(theme.PAD, 4))
+        muted(key_card, "Заменяет bind-фразу: из неё выводятся UID, FHSS-последовательность "
+                        "и CRC-инициализатор пары. В прошивку попадает только в "
+                        "обфусцированном виде (соль на каждую сборку).",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        row = ctk.CTkFrame(key_card, fg_color="transparent")
+        row.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.key_var = tk.StringVar(value=cfg.get("binding_label", ""))
+        self.key_box = ctk.CTkComboBox(row, variable=self.key_var, width=260,
+                                       values=["— откройте хранилище —"],
+                                       fg_color=theme.BG_INPUT, border_color=theme.BORDER,
+                                       button_color=theme.BG_CARD_HOVER,
+                                       text_color=theme.TEXT,
+                                       dropdown_fg_color=theme.BG_CARD,
+                                       command=self._key_picked)
+        self.key_box.pack(side="left")
+        self.key_preview = muted(row, "")
+        self.key_preview.pack(side="left", padx=12)
+        ghost_button(row, "Обновить список", self.refresh_keys,
+                     width=140).pack(side="right")
+
+        at = card(self)
+        at.pack(fill="x", pady=(0, theme.PAD))
+        head = ctk.CTkFrame(at, fg_color="transparent")
+        head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
+        h1(head, "AUTO_TUNE — автоподбор рабочих частот").pack(side="left")
+        self.at_var = tk.BooleanVar(value=cfg.get("autotune_enabled", True))
+        ctk.CTkSwitch(head, text="", variable=self.at_var,
+                      progress_color=theme.ACCENT).pack(side="right")
+        muted(at, "RX делит диапазон на 24 поддиапазона, меряет качество каждого и "
+                  "шлёт маску исключений на TX по телеметрии. Гистерезис 50/65% и "
+                  "пауза 5 с между перестройками защищают от дребезга маски. "
+                  "Нужна телеметрия не реже 1:16.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        grid = ctk.CTkFrame(at, fg_color="transparent")
+        grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 7))
+        labeled_spin(grid, "AUX-канал режима (0 = всегда авто)", self.at_ch, 0, 12
+                     ).grid(row=0, column=0, sticky="w", pady=3)
+        self.b1min = tk.IntVar(value=cfg.get("band1_min", 2400))
+        self.b1max = tk.IntVar(value=cfg.get("band1_max", 2480))
+        self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
+        self.b2max = tk.IntVar(value=cfg.get("band2_max", 0))
+        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, 2100, 2700
+                     ).grid(row=1, column=0, sticky="w", pady=3)
+        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, 2100, 2700
+                     ).grid(row=2, column=0, sticky="w", pady=3)
+        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, 2700
+                     ).grid(row=3, column=0, sticky="w", pady=3)
+        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2700
+                     ).grid(row=4, column=0, sticky="w", pady=3)
+
+        guard = card(self)
+        guard.pack(fill="x", pady=(0, theme.PAD))
+        h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        self.lock_var = tk.BooleanVar(value=cfg.get("lock_rate_armed", True))
+        ctk.CTkCheckBox(guard, text="Запрет смены пакетрейта при армированном аппарате "
+                                    "(LOCK_RATE_WHEN_ARMED)",
+                        variable=self.lock_var, fg_color=theme.ACCENT,
+                        hover_color=theme.ACCENT_HOVER, text_color=theme.TEXT,
+                        font=theme.FONT_BODY).pack(anchor="w", padx=theme.PAD, pady=4)
+        self.disc_var = tk.IntVar(value=cfg.get("disconnect_sec", 0))
+        row = labeled_spin(guard, "DISCONNECT: таймаут потери связи, сек "
+                                  "(0 = штатный, по пакетрейту)", self.disc_var, 0, 600)
+        row.pack(anchor="w", padx=theme.PAD, pady=(4, theme.PAD))
+
+        relay = card(self)
+        relay.pack(fill="x", pady=(0, theme.PAD))
+        head = ctk.CTkFrame(relay, fg_color="transparent")
+        head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
+        h1(head, "RELAY — LED приёмника по AUX").pack(side="left")
+        self.relay_var = tk.BooleanVar(value=cfg.get("relay_enabled", False))
+        ctk.CTkSwitch(head, text="", variable=self.relay_var,
+                      progress_color=theme.ACCENT).pack(side="right")
+        muted(relay, "LED SpeedyBee Nano (GPIO16) загорается на выбранной позиции "
+                     "канала: маяк для поиска модели или индикатор режима. "
+                     "Пока RELAY активен, LED не показывает статус связи.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        rgrid = ctk.CTkFrame(relay, fg_color="transparent")
+        rgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.relay_ch = tk.IntVar(value=cfg.get("relay_led_channel", 8))
+        self.relay_pos = tk.IntVar(value=cfg.get("relay_led_pos", 31))
+        labeled_spin(rgrid, "Канал CH1..CH16", self.relay_ch, 1, 16
+                     ).grid(row=0, column=0, sticky="w", pady=3)
+        labeled_spin(rgrid, "Позиция (N*10+позиция, 31 = 3-поз., поз.1)",
+                     self.relay_pos, 11, 99).grid(row=1, column=0, sticky="w", pady=3)
+        self.relay_inv = tk.BooleanVar(value=cfg.get("relay_led_mode", 0) == 1)
+        ctk.CTkCheckBox(rgrid, text="Инверсия", variable=self.relay_inv,
+                        fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
+                        text_color=theme.TEXT,
+                        font=theme.FONT_BODY).grid(row=2, column=0, sticky="w", pady=3)
+
+        bottom = ctk.CTkFrame(self, fg_color="transparent")
+        bottom.pack(fill="x", pady=(0, theme.PAD))
+        self.error_label = ctk.CTkLabel(bottom, text="", font=theme.FONT_SMALL,
+                                        text_color=theme.DANGER, justify="left")
+        self.error_label.pack(anchor="w", pady=(0, 6))
+        accent_button(bottom, "Записать super_defines.txt", self.save,
+                      height=40).pack(anchor="w")
+        self.refresh_keys()
+
+    def refresh_keys(self):
+        labels = self.app.vault_key_labels()
+        if labels:
+            self.key_box.configure(values=labels)
+            if self.key_var.get() not in labels:
+                self.key_var.set(labels[0])
+            self._key_picked(self.key_var.get())
+        else:
+            self.key_box.configure(values=["— откройте хранилище —"])
+
+    def _key_picked(self, label):
+        phrase = self.app.vault_phrase(label)
+        self.key_preview.configure(
+            text=mask_phrase(phrase) if phrase else "ключ не найден")
+
+    def collect(self):
+        return {
+            "binding_label": self.key_var.get(),
+            "binding_phrase": self.app.vault_phrase(self.key_var.get()) or "",
+            "autotune_enabled": self.at_var.get(),
+            "autotune_channel": self.at_ch.get(),
+            "band1_min": self.b1min.get(),
+            "band1_max": self.b1max.get(),
+            "band2_min": self.b2min.get(),
+            "band2_max": self.b2max.get(),
+            "lock_rate_armed": self.lock_var.get(),
+            "disconnect_sec": self.disc_var.get(),
+            "relay_enabled": self.relay_var.get(),
+            "relay_led_channel": self.relay_ch.get(),
+            "relay_led_pos": self.relay_pos.get(),
+            "relay_led_mode": 1 if self.relay_inv.get() else 0,
+        }
+
+    def save(self):
+        self.error_label.configure(text="")
+        self.app.save_link_config(self.collect(), self.error_label)
+
+
+class VaultPage(ctk.CTkFrame):
+    def __init__(self, master, app):
+        super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
+        self.app = app
+        self._body = None
+        self.refresh()
+
+    def refresh(self):
+        if self._body is not None:
+            self._body.destroy()
+        self._body = ctk.CTkFrame(self, fg_color="transparent")
+        self._body.pack(fill="both", expand=True)
+        if self.app.vault.is_open:
+            self._open_view()
+        else:
+            self._locked_view()
+
+    def _locked_view(self):
+        box = card(self._body)
+        box.pack(pady=40, padx=40, fill="x")
+        exists = self.app.vault.exists()
+        h1(box, "Хранилище ключей" if exists else "Создание хранилища").pack(
+            anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        muted(box, "AES-256-GCM, ключ из парольной фразы (PBKDF2, 300k итераций) "
+                   "с привязкой к этому ПК. Украденный файл на другой машине "
+                   "не расшифровывается.",
+              wraplength=640, justify="left").pack(anchor="w", padx=theme.PAD)
+        self._pass = entry(box, show="•", placeholder_text="Парольная фраза")
+        self._pass.pack(padx=theme.PAD, pady=theme.PAD, fill="x")
+        self._pass.bind("<Return>", lambda _e: self._unlock())
+        self._msg = ctk.CTkLabel(box, text="", text_color=theme.DANGER,
+                                 font=theme.FONT_SMALL)
+        self._msg.pack(anchor="w", padx=theme.PAD)
+        accent_button(box, "Открыть" if exists else "Создать",
+                      self._unlock, height=38).pack(padx=theme.PAD,
+                                                    pady=theme.PAD, anchor="w")
+
+    def _unlock(self):
+        try:
+            if self.app.vault.exists():
+                self.app.vault.open(self._pass.get())
+            else:
+                self.app.vault.create(self._pass.get())
+        except Exception as exc:
+            self._msg.configure(text=str(exc))
+            return
+        self.app.on_vault_opened()
+        self.refresh()
+
+    def _open_view(self):
+        top = ctk.CTkFrame(self._body, fg_color="transparent")
+        top.pack(fill="x", pady=(0, theme.PAD))
+        h1(top, "Ключи биндинга").pack(side="left")
+        ghost_button(top, "Закрыть хранилище", self._lock).pack(side="right")
+
+        add = card(self._body)
+        add.pack(fill="x", pady=(0, theme.PAD))
+        h2(add, "Новый ключ").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        row = ctk.CTkFrame(add, fg_color="transparent")
+        row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
+        self._label = entry(row, placeholder_text="Название (например «основная пара»)",
+                            width=220)
+        self._label.pack(side="left")
+        self._phrase = entry(row, placeholder_text="Фраза биндинга", width=320)
+        self._phrase.pack(side="left", padx=8)
+        ghost_button(row, "Сгенерировать", self._generate, width=130).pack(side="left")
+        accent_button(row, "Добавить", self._add, width=110).pack(side="left", padx=8)
+
+        self._list = ctk.CTkScrollableFrame(self._body, fg_color="transparent")
+        self._list.pack(fill="both", expand=True)
+        self._reload_list()
+
+    def _reload_list(self):
+        for child in self._list.winfo_children():
+            child.destroy()
+        for i, key in enumerate(self.app.vault.keys()):
+            row = card(self._list)
+            row.pack(fill="x", pady=4)
+            h2(row, key["label"]).pack(side="left", padx=theme.PAD, pady=10)
+            muted(row, time.strftime("%d.%m.%Y", time.localtime(key["created"]))
+                  ).pack(side="left", padx=6)
+            preview = muted(row, mask_phrase(key["phrase"]))
+            preview.pack(side="left", padx=12)
+            ghost_button(row, "Удалить", lambda n=i: self._delete(n),
+                         width=90).pack(side="right", padx=theme.PAD)
+            btn = ghost_button(row, "Показать", None, width=100)
+            btn.pack(side="right")
+            btn.configure(command=lambda b=btn, p=preview, k=key:
+                          self._reveal(b, p, k["phrase"]))
+
+    def _reveal(self, btn, label, phrase):
+        label.configure(text=phrase)
+        btn.configure(text="Скрыть",
+                      command=lambda: self._hide(btn, label, phrase))
+
+    def _hide(self, btn, label, phrase):
+        label.configure(text=mask_phrase(phrase))
+        btn.configure(text="Показать",
+                      command=lambda: self._reveal(btn, label, phrase))
+
+    def _generate(self):
+        phrase = "-".join("%04d" % random.SystemRandom().randint(0, 9999)
+                          for _ in range(4))
+        self._phrase.delete(0, "end")
+        self._phrase.insert(0, phrase)
+
+    def _add(self):
+        try:
+            self.app.vault.add_key(self._label.get().strip(),
+                                   self._phrase.get().strip())
+        except Exception as exc:
+            self.app.log("Хранилище: %s" % exc)
+            return
+        self.app.on_vault_opened()
+        self.refresh()
+
+    def _delete(self, index):
+        self.app.vault.delete_key(index)
+        self.app.on_vault_opened()
+        self.refresh()
+
+    def _lock(self):
+        self.app.vault.lock()
+        self.app.on_vault_opened()
+        self.refresh()
+
+
+class ProfilesPage(ctk.CTkScrollableFrame):
+    PROFILES = [
+        ("Гонка", "Минимальная задержка. AUTO_TUNE выключен, штатный таймаут "
+                  "разрыва. Рекомендуемый пакетрейт: 500 Hz / F1000.",
+         {"autotune_enabled": False, "lock_rate_armed": True,
+          "disconnect_sec": 0, "relay_enabled": False}),
+        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по AUX7, разрыв "
+                      "только через 30 с тишины. Рекомендуемый пакетрейт: "
+                      "100 Hz Full, телеметрия 1:16.",
+         {"autotune_enabled": True, "autotune_channel": 7,
+          "band1_min": 2400, "band1_max": 2480, "band2_min": 0, "band2_max": 0,
+          "lock_rate_armed": True, "disconnect_sec": 30, "relay_enabled": False}),
+        ("РЕБ-город", "Разрезанный пул: пропуск загаженной середины WiFi "
+                      "(2443–2456). AUTO_TUNE сам выкинет шумные поддиапазоны. "
+                      "Рекомендуемый пакетрейт: 250 Hz, телеметрия 1:16.",
+         {"autotune_enabled": True, "autotune_channel": 7,
+          "band1_min": 2400, "band1_max": 2442, "band2_min": 2457, "band2_max": 2480,
+          "lock_rate_armed": True, "disconnect_sec": 30, "relay_enabled": False}),
+    ]
+
+    def __init__(self, master, app):
+        super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
+        self.app = app
+        for name, desc, values in self.PROFILES:
+            frame = card(self)
+            frame.pack(fill="x", pady=(0, theme.PAD))
+            h1(frame, name).pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+            muted(frame, desc, wraplength=720, justify="left").pack(
+                anchor="w", padx=theme.PAD)
+            accent_button(frame, "Применить",
+                          lambda v=values: self._apply(v), width=160
+                          ).pack(anchor="w", padx=theme.PAD, pady=theme.PAD)
+
+    def _apply(self, values):
+        self.app.apply_profile(values)
+
+
+class ConsolePage(ctk.CTkFrame):
+    def __init__(self, master, app):
+        super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.pack(fill="x", pady=(0, 8))
+        h1(top, "Консоль").pack(side="left")
+        ghost_button(top, "Очистить", self.clear, width=110).pack(side="right")
+        self.text = ctk.CTkTextbox(self, fg_color=theme.BG_INPUT,
+                                   text_color=theme.TEXT, font=theme.FONT_MONO,
+                                   corner_radius=theme.CORNER, wrap="none")
+        self.text.pack(fill="both", expand=True)
+        self.text.configure(state="disabled")
+
+    def append(self, line):
+        self.text.configure(state="normal")
+        self.text.insert("end", line + "\n")
+        self.text.see("end")
+        self.text.configure(state="disabled")
+
+    def clear(self):
+        self.text.configure(state="normal")
+        self.text.delete("1.0", "end")
+        self.text.configure(state="disabled")
