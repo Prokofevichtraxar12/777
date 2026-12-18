@@ -631,6 +631,15 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
   if (idx >= RATE_MAX)
     return;
 
+#if defined(LOCK_RATE_WHEN_ARMED)
+  // Packet rate is selected by the operator before arming only
+  if (isArmed)
+  {
+    setWarningFlag(LUA_FLAG_ISARMED, true);
+    return;
+  }
+#endif
+
   uint8_t actualRate = adjustPacketRateForBaud(idx);
   // No change, don't do anything
   if (actualRate == ExpressLRS_currAirRate_Modparams->index)

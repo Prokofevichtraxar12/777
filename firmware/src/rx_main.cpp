@@ -2,6 +2,7 @@
 #include "LowPassFilter.h"
 #include "rxtx_common.h"
 
+#include "autotune.h"
 #include "crc.h"
 #include "stubborn_sender.h"
 #include "stubborn_receiver.h"
@@ -370,6 +371,11 @@ static void ICACHE_RAM_ATTR HandleFHSS()
         return;
     }
 
+#if defined(AUTO_TUNE)
+    // Switch the channel map at the nonce the TX is switching it too
+    AutoTune_MaybeApply(OtaNonce);
+#endif
+
     if (geminiMode)
     {
         if (((OtaNonce / ExpressLRS_currAirRate_Modparams->FHSShopInterval) % 2 == 0) || FHSSuseDualBand) // When in DualBand do not switch between radios.  The OTA modulation paramters and HighFreq/LowFreq Tx amps are set during Config.
@@ -474,6 +480,24 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         tlmQueued = DataDlSender.IsActive();
     }
 
+#if defined(AUTO_TUNE)
+    OTA_AutoTune_s autoTunePkt;
+    if (AutoTune_RxGetTelemetry(&autoTunePkt))
+    {
+        // Send the AUTO_TUNE sub-band mask instead of a LinkStats packet;
+        // the LINKSTATS/DATA rotation is left undisturbed for the next slot
+        otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+        if (OtaIsFullRes)
+        {
+            otaPkt.full.autotune.autotune = autoTunePkt;
+        }
+        else
+        {
+            otaPkt.std.autotune = autoTunePkt;
+        }
+    }
+    else
+#endif
     if (NextTelemetryType == PACKET_TYPE_LINKSTATS || !tlmQueued)
     {
         otaPkt.std.type = PACKET_TYPE_LINKSTATS;
@@ -777,6 +801,11 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
 
     // For any serial drivers that need to send on a regular cadence (i.e. CRSF to betaflight)
     sendImmediateRC();
+
+#if defined(AUTO_TUNE)
+    // Account this slot against the sub-band it was received on
+    AutoTune_RxSlot(LQCalc.currentIsSet());
+#endif
 
     OtaNonce++;
     HandleFHSS();
@@ -2037,6 +2066,9 @@ void setup()
         setupBindingFromConfig();
 
         FHSSrandomiseFHSSsequence(OtaGetUidSeed());
+#if defined(AUTO_TUNE)
+        AutoTune_Init();
+#endif
 
         setupRadio();
 
@@ -2144,6 +2176,9 @@ void loop()
     updateSwitchMode();
     checkGeminiMode();
     DynamicPower_UpdateRx(false);
+#if defined(AUTO_TUNE)
+    AutoTune_RxUpdate(now);
+#endif
     debugRcvrLinkstats();
     debugRcvrSignalStats(now);
 }

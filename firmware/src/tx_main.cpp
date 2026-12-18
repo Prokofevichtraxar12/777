@@ -1,5 +1,6 @@
 #include "rxtx_common.h"
 
+#include "autotune.h"
 #include "CRSFHandset.h"
 #include "CRSFParameters.h"
 #include "dynpower.h"
@@ -292,6 +293,12 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
           );
         }
         break;
+
+#if defined(AUTO_TUNE)
+      case PACKET_TYPE_AUTOTUNE:
+        AutoTune_TxReceive(&ota8->autotune.autotune);
+        break;
+#endif
     }
   }
   // Std res mode
@@ -327,6 +334,12 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
           );
         }
         break;
+
+#if defined(AUTO_TUNE)
+      case PACKET_TYPE_AUTOTUNE:
+        AutoTune_TxReceive(&otaPktPtr->std.autotune);
+        break;
+#endif
     }
   }
 
@@ -856,6 +869,9 @@ void ICACHE_RAM_ATTR TXdoneISR()
     // If the next packet should be on the next FHSS frequency, do the hop
     if (!InBindingMode && modResult == 0)
     {
+#if defined(AUTO_TUNE)
+      AutoTune_MaybeApply(OtaNonce + 1);
+#endif
       // Gemini mode
       // If using DualBand always set the correct frequency band to the radios.  The HighFreq/LowFreq Tx amp is set during config.
       if (inGeminiMode() || FHSSuseDualBand)
@@ -1418,6 +1434,9 @@ void setup()
 
     setupBindingFromConfig();
     FHSSrandomiseFHSSsequence(OtaGetUidSeed());
+#if defined(AUTO_TUNE)
+    AutoTune_Init();
+#endif
 
     Radio.RXdoneCallback = &RXdoneISR;
     Radio.TXdoneCallback = &TXdoneISR;

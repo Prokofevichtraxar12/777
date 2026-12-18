@@ -22,6 +22,7 @@
 #define PACKET_TYPE_SYNC        0b10
 // Downlink only header types
 #define PACKET_TYPE_LINKSTATS   0b00
+#define PACKET_TYPE_AUTOTUNE    0b10
 
 // Mask used to XOR the ModelId into the SYNC packet for ModelMatch
 #define MODELMATCH_MASK 0x3f
@@ -52,6 +53,17 @@ typedef struct {
 typedef struct {
     uint8_t raw[5]; // 4x 10-bit channels, see PackUInt11ToChannels4x10 for encoding
 } PACKED OTA_Channels_4x10;
+
+// PACKET_TYPE_AUTOTUNE downlink payload (RX -> TX).
+// Carries the AUTO_TUNE sub-band mask the link must switch to.
+// mask bit i = sub-band i allowed (0 = jammed/blocked).
+typedef struct {
+    uint8_t version:4,      // mask version, incremented on every mask change
+            reserved:4;
+    uint8_t applyNonce;     // OtaNonce value at which both sides install the new map
+    uint8_t mask[3];        // 24 sub-bands, LSB = sub-band 0
+    uint8_t free[1];
+} PACKED OTA_AutoTune_s;
 
 typedef struct {
     // The packet type must always be the low two bits of the first byte of the
@@ -90,6 +102,8 @@ typedef struct {
                 uint8_t payload[ELRS4_DATA_DL_BYTES_PER_CALL];
             };
         } data_dl;
+        /** PACKET_TYPE_AUTOTUNE downlink (to TX) **/
+        OTA_AutoTune_s autotune;
         /** PACKET_TYPE_DATA w/ firmwareOptions.is_airport **/
         struct {
             uint8_t free:2,
@@ -147,6 +161,13 @@ typedef struct {
                 uint8_t payload[ELRS8_DATA_DL_BYTES_PER_CALL];
             };
         } PACKED data_dl;
+        /** PACKET_TYPE_AUTOTUNE downlink (to TX) **/
+        struct {
+            uint8_t packetType: 2,
+                    free: 6;
+            OTA_AutoTune_s autotune;
+            uint8_t free2[ELRS8_DATA_DL_BYTES_PER_CALL - sizeof(OTA_AutoTune_s)];
+        } PACKED autotune;
         /** PACKET_TYPE_DATA w/ firmwareOptions.is_airport **/
         struct {
             uint8_t packetType: 2,

@@ -80,6 +80,10 @@ uint32_t freq_spread_DualBand;
 bool FHSSusePrimaryFreqBand = true;
 bool FHSSuseDualBand = false;
 
+// AUTO_TUNE channel remapping table (identity when inactive)
+bool FHSSremapActive = false;
+uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
+
 uint16_t primaryBandCount;
 uint16_t secondaryBandCount;
 

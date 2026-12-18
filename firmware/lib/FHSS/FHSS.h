@@ -50,6 +50,13 @@ extern uint8_t FHSSsequence_DualBand[];
 extern uint_fast8_t sync_channel_DualBand;
 extern const fhss_config_t *FHSSconfigDualBand;
 
+// AUTO_TUNE channel remapping. When active, logical channels from the FHSS
+// sequence are translated through FHSSchannelRemap so that jammed sub-bands
+// are avoided. The table is a pure function of the RX-issued sub-band mask,
+// so TX and RX always compute identical mappings. Primary band only.
+extern bool FHSSremapActive;
+extern uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
+
 // version/domain string
 extern char version_domain[];
 
@@ -108,12 +115,27 @@ static inline uint16_t FHSSgetSequenceCount()
     }
 }
 
+// Translate a logical channel through the AUTO_TUNE remap table.
+// Identity when the feature is disabled or not compiled in.
+static inline uint8_t FHSSmapChannel(uint8_t channel)
+{
+#if defined(AUTO_TUNE)
+    if (FHSSremapActive)
+    {
+        return FHSSchannelRemap[channel];
+    }
+#endif
+    return channel;
+}
+
 // get the initial frequency, which is also the sync channel
 static inline uint32_t FHSSgetInitialFreq()
 {
     if (FHSSusePrimaryFreqBand)
     {
-        return FHSSconfig->freq_start + (sync_channel * freq_spread / FREQ_SPREAD_SCALE) - FreqCorrection;
+        // The sync channel is never remapped (AUTO_TUNE keeps it usable),
+        // apply the map anyway for symmetry with the hop path.
+        return FHSSconfig->freq_start + (FHSSmapChannel(sync_channel) * freq_spread / FREQ_SPREAD_SCALE) - FreqCorrection;
     }
     else
     {
@@ -153,7 +175,7 @@ static inline uint32_t FHSSgetNextFreq()
 
     if (FHSSusePrimaryFreqBand)
     {
-        return FHSSconfig->freq_start + (freq_spread * FHSSsequence[FHSSptr] / FREQ_SPREAD_SCALE) - FreqCorrection;
+        return FHSSconfig->freq_start + (freq_spread * FHSSmapChannel(FHSSsequence[FHSSptr]) / FREQ_SPREAD_SCALE) - FreqCorrection;
     }
     else
     {
@@ -178,11 +200,11 @@ static inline uint32_t FHSSGeminiFreq(uint8_t FHSSsequenceIdx)
 {
     uint32_t freq;
     uint32_t numfhss = FHSSgetChannelCount();
-    uint8_t offSetIdx = (FHSSsequenceIdx + (numfhss / 2)) % numfhss; 
+    uint8_t offSetIdx = (FHSSsequenceIdx + (numfhss / 2)) % numfhss;
 
     if (FHSSusePrimaryFreqBand)
     {
-        freq = FHSSconfig->freq_start + (freq_spread * offSetIdx / FREQ_SPREAD_SCALE) - FreqCorrection_2;
+        freq = FHSSconfig->freq_start + (freq_spread * FHSSmapChannel(offSetIdx) / FREQ_SPREAD_SCALE) - FreqCorrection_2;
     }
     else
     {

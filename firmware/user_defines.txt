@@ -32,6 +32,23 @@
 
 -DLOCK_ON_FIRST_CONNECTION
 
+### AUTO_TUNE (automatic control-frequency selection, MILELRS-style) ###
+# Format: -DAUTO_TUNE="ch,f1min,f1max,f2min,f2max" (frequencies in MHz)
+#   ch      - AUX channel (1-12, i.e. AUX1..AUX12) selecting the mode:
+#             low = AUTO_TUNE off (full pool), mid = auto (quality-driven),
+#             high = forced (always widest allowed domain)
+#   f1min/f1max - primary sub-band (MHz), f2min/f2max - secondary sub-band
+#             (0,0 disables the secondary sub-band)
+# The 2.4GHz ISM band is split into 24 sub-bands; the RX measures per-sub-band
+# link quality and sends an exclusion mask to the TX over the telemetry link.
+# Both TX and RX must be built with the SAME AUTO_TUNE value.
+# Example below: AUX7, full 2400-2480 MHz pool, no secondary sub-band.
+-DAUTO_TUNE="7,2400,2480,0,0"
+
+# Forbid changing the packet rate from the handset while the craft is armed.
+# The operator picks the rate on the bench before arming.
+-DLOCK_RATE_WHEN_ARMED
+
 # For TX devices with fans, FAN_MIN_RUNTIME keeps the fan running even after the power level has
 # dropped below the configured Fan Threshold. This prevents the fan from turning on and off every
 # few seconds if the power level is constantly changing.
