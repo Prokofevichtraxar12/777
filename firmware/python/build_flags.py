@@ -115,6 +115,14 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DRELAY=" + string_to_ascii(parts.group(2))
+        if "FAILSAFE=" in define:
+            parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
+            if parts and parts.group(2):
+                define = "-DFAILSAFE=" + string_to_ascii(parts.group(2))
+        if "TX_POWER=" in define:
+            parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
+            if parts and parts.group(2):
+                define = "-DTX_POWER=" + string_to_ascii(parts.group(2))
         if "DEVICE_NAME=" in define:
             parts = re.search(r"(.*)=\w*'?\"(.*)\"'?$", define)
             if parts and parts.group(2):

@@ -7,8 +7,8 @@
 
 // AUTO_TUNE - automatic control-frequency retuning (MILELRS-compatible).
 // Enabled by adding e.g. -DAUTO_TUNE="7,2400,2480,0,0" to user_defines.txt:
-//   1: AUX channel (1-12) controlling the mode, 0 = always off,
-//      >12 = always in AUTO mode
+//   1: absolute channel CH1..CH16 (AUXn = CH(n+4)) controlling the mode,
+//      0 = always off, >16 = always in AUTO mode
 //   2/3: min/max frequency (MHz) of the first usable pool band
 //   4/5: min/max frequency (MHz) of the second usable pool band (0,0 = unused)
 // Channel positions: low = restrict hopping to the pool bands,

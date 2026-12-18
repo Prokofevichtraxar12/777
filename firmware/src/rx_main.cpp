@@ -4,6 +4,7 @@
 
 #include "autotune.h"
 #include "relay.h"
+#include "failsafe.h"
 #include "crc.h"
 #include "stubborn_sender.h"
 #include "stubborn_receiver.h"

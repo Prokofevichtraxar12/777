@@ -231,16 +231,17 @@ typedef enum { atModeOff, atModeAuto, atModeForced } atMode_e;
 
 static atMode_e currentMode()
 {
+    // MILELRS semantics: 0 = feature off, 1..16 = absolute channel CH1..CH16
+    // (AUXn = CH(n+4)), >16 = always auto
     if (autoTuneConfig.channel == 0)
     {
         return atModeOff;
     }
-    if (autoTuneConfig.channel > 12)
+    if (autoTuneConfig.channel > 16)
     {
         return atModeAuto;
     }
-    // ChannelData[0..3] = CH1..CH4, AUXn lives at index n + 3
-    const uint32_t chValue = ChannelData[autoTuneConfig.channel + 3];
+    const uint32_t chValue = ChannelData[autoTuneConfig.channel - 1];
     if (chValue < 592)  // ~1250us
     {
         return atModeOff;
@@ -373,26 +374,25 @@ bool ICACHE_RAM_ATTR AutoTune_RxGetTelemetry(OTA_AutoTune_s *pkt)
     }
     tlmSlotsSinceSend = 0;
 
+    const uint32_t reportMask = pendingValid ? pendingMask : activeMask;
     if (pendingValid)
     {
         // Not yet applied: repeat the scheduled switch so the TX catches it
         pkt->version = pendingVersion;
         pkt->applyNonce = pendingApplyNonce;
-        pkt->mask[0] = (uint8_t)(pendingMask & 0xff);
-        pkt->mask[1] = (uint8_t)((pendingMask >> 8) & 0xff);
-        pkt->mask[2] = (uint8_t)((pendingMask >> 16) & 0xff);
     }
     else
     {
         // Heartbeat of the active mask; a TX that missed the switch applies it now
         pkt->version = activeVersion;
         pkt->applyNonce = OtaNonce + 8;
-        pkt->mask[0] = (uint8_t)(activeMask & 0xff);
-        pkt->mask[1] = (uint8_t)((activeMask >> 8) & 0xff);
-        pkt->mask[2] = (uint8_t)((activeMask >> 16) & 0xff);
     }
+    pkt->mask[0] = (uint8_t)(reportMask & 0xff);
+    pkt->mask[1] = (uint8_t)((reportMask >> 8) & 0xff);
+    pkt->mask[2] = (uint8_t)((reportMask >> 16) & 0xff);
     pkt->reserved = 0;
-    pkt->free[0] = 0;
+    // Status for the TX side: how many pool sub-bands are currently blocked
+    pkt->free[0] = (uint8_t)__builtin_popcount(poolMask & ~reportMask);
     return true;
 }
 
@@ -410,6 +410,7 @@ void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt)
     pendingVersion = pkt->version;
     pendingApplyNonce = pkt->applyNonce;
     pendingValid = true;
+    DBGLN("AUTO_TUNE mask v%u blocked=%u", pkt->version, pkt->free[0]);
 }
 
 #endif // TARGET_TX

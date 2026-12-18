@@ -1,6 +1,8 @@
 #include "rxtx_common.h"
 
 #include "autotune.h"
+#include "relay.h"
+#include "txpower.h"
 #include "CRSFHandset.h"
 #include "CRSFParameters.h"
 #include "dynpower.h"
@@ -1440,6 +1442,9 @@ void setup()
 #if defined(RELAY)
     Relay_Init();
 #endif
+#if defined(TX_POWER)
+    TxPower_Init();
+#endif
 
     Radio.RXdoneCallback = &RXdoneISR;
     Radio.TXdoneCallback = &TXdoneISR;
@@ -1554,6 +1559,9 @@ void loop()
   DynamicPower_Update(now);
 #if defined(RELAY)
   Relay_Update(now);
+#endif
+#if defined(TX_POWER)
+  TxPower_Update(now);
 #endif
   VtxPitmodeSwitchUpdate();
   checkSendLinkStatsToHandset(now);
