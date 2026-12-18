@@ -199,7 +199,7 @@ class LinkPage(ctk.CTkScrollableFrame):
                         "обфусцированном виде (соль на каждую сборку).",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         row = ctk.CTkFrame(key_card, fg_color="transparent")
-        row.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        row.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
         self.key_var = tk.StringVar(value=cfg.get("binding_label", ""))
         self.key_box = ctk.CTkComboBox(row, variable=self.key_var, width=260,
                                        values=["— откройте хранилище —"],
@@ -213,6 +213,13 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.key_preview.pack(side="left", padx=12)
         ghost_button(row, "Обновить список", self.refresh_keys,
                      width=140).pack(side="right")
+
+        cs_row = ctk.CTkFrame(key_card, fg_color="transparent")
+        cs_row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
+        muted(cs_row, "Позывной владельца (водяной знак в прошивке, до 16 лат. символов):"
+              ).pack(side="left")
+        self.callsign_var = tk.StringVar(value=cfg.get("callsign", ""))
+        entry(cs_row, textvariable=self.callsign_var, width=180).pack(side="right")
 
         at = card(self)
         at.pack(fill="x", pady=(0, theme.PAD))
@@ -230,8 +237,8 @@ class LinkPage(ctk.CTkScrollableFrame):
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 7))
-        labeled_spin(grid, "AUX-канал режима (0 = всегда авто)", self.at_ch, 0, 12
-                     ).grid(row=0, column=0, sticky="w", pady=3)
+        labeled_spin(grid, "Канал режима CH1..CH16 (0 = выкл, 17+ = всегда авто)",
+                     self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
         self.b1min = tk.IntVar(value=cfg.get("band1_min", 2400))
         self.b1max = tk.IntVar(value=cfg.get("band1_max", 2480))
         self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
@@ -285,6 +292,79 @@ class LinkPage(ctk.CTkScrollableFrame):
                         text_color=theme.TEXT,
                         font=theme.FONT_BODY).grid(row=2, column=0, sticky="w", pady=3)
 
+        fs = card(self)
+        fs.pack(fill="x", pady=(0, theme.PAD))
+        head = ctk.CTkFrame(fs, fg_color="transparent")
+        head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
+        h1(head, "FAILSAFE — поведение при потере связи").pack(side="left")
+        self.fs_var = tk.BooleanVar(value=cfg.get("failsafe_enabled", False))
+        ctk.CTkSwitch(head, text="", variable=self.fs_var,
+                      progress_color=theme.ACCENT).pack(side="right")
+        muted(fs, "Две стадии: сначала удержание последних значений (hold), через "
+                  "задержку — подмена до 4 каналов (абсолют 988–2012 мкс или дельта "
+                  "±900). Канал управления: низ = фейлсейф выкл (работает фейлсейф "
+                  "полётника), середина = по потере связи, верх = принудительно "
+                  "(проверка на столе).",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        fgrid = ctk.CTkFrame(fs, fg_color="transparent")
+        fgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.fs_ch = tk.IntVar(value=cfg.get("failsafe_channel", 12))
+        self.fs_delay = tk.IntVar(value=cfg.get("failsafe_delay_ms", 5000))
+        labeled_spin(fgrid, "Канал управления CH1..CH16", self.fs_ch, 1, 16
+                     ).grid(row=0, column=0, sticky="w", pady=3)
+        labeled_spin(fgrid, "Задержка hold, мс", self.fs_delay, 0, 60000
+                     ).grid(row=1, column=0, sticky="w", pady=3)
+        self.fs_pairs = []
+        for i in range(4):
+            ch_var = tk.IntVar(value=cfg.get("fs_ch%d" % (i + 1), 0))
+            val_var = tk.IntVar(value=cfg.get("fs_val%d" % (i + 1), 0))
+            self.fs_pairs.append((ch_var, val_var))
+            pair = ctk.CTkFrame(fgrid, fg_color="transparent")
+            muted(pair, "Канал %d (0 = выкл):" % (i + 1)).pack(side="left")
+            tk.Spinbox(pair, from_=0, to=16, textvariable=ch_var, width=4,
+                       bg=theme.BG_INPUT, fg=theme.TEXT, relief="flat",
+                       buttonbackground=theme.BG_CARD,
+                       insertbackground=theme.TEXT,
+                       font=(theme.FONT_FAMILY, 12)).pack(side="left", padx=4)
+            muted(pair, "значение:").pack(side="left")
+            tk.Spinbox(pair, from_=-900, to=2012, textvariable=val_var, width=7,
+                       bg=theme.BG_INPUT, fg=theme.TEXT, relief="flat",
+                       buttonbackground=theme.BG_CARD,
+                       increment=25,
+                       insertbackground=theme.TEXT,
+                       font=(theme.FONT_FAMILY, 12)).pack(side="left", padx=4)
+            pair.grid(row=2 + i, column=0, sticky="w", pady=2)
+
+        tp = card(self)
+        tp.pack(fill="x", pady=(0, theme.PAD))
+        head = ctk.CTkFrame(tp, fg_color="transparent")
+        head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
+        h1(head, "TX_POWER — мощность по переключателю").pack(side="left")
+        self.tp_var = tk.BooleanVar(value=cfg.get("txpower_enabled", False))
+        ctk.CTkSwitch(head, text="", variable=self.tp_var,
+                      progress_color=theme.ACCENT).pack(side="right")
+        muted(tp, "До 6 позиций, мВт на позицию; число позиций = значения до "
+                  "первого нуля. Отрицательное = динамическая мощность с потолком "
+                  "(включите Dynamic Power в LUA; для фиксированных — выключите).",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        tgrid = ctk.CTkFrame(tp, fg_color="transparent")
+        tgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.tp_ch = tk.IntVar(value=cfg.get("txpower_channel", 12))
+        labeled_spin(tgrid, "Канал управления CH1..CH16", self.tp_ch, 1, 16
+                     ).grid(row=0, column=0, sticky="w", pady=3)
+        self.tp_vals = []
+        prow = ctk.CTkFrame(tgrid, fg_color="transparent")
+        for i in range(6):
+            var = tk.IntVar(value=cfg.get("txpower_p%d" % (i + 1), 0))
+            self.tp_vals.append(var)
+            muted(prow, "П%d:" % (i + 1)).pack(side="left", padx=(8 if i else 0, 2))
+            tk.Spinbox(prow, from_=-10000, to=10000, textvariable=var, width=7,
+                       bg=theme.BG_INPUT, fg=theme.TEXT, relief="flat",
+                       buttonbackground=theme.BG_CARD, increment=50,
+                       insertbackground=theme.TEXT,
+                       font=(theme.FONT_FAMILY, 12)).pack(side="left")
+        prow.grid(row=1, column=0, sticky="w", pady=3)
+
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.pack(fill="x", pady=(0, theme.PAD))
         self.error_label = ctk.CTkLabel(bottom, text="", font=theme.FONT_SMALL,
@@ -310,9 +390,10 @@ class LinkPage(ctk.CTkScrollableFrame):
             text=mask_phrase(phrase) if phrase else "ключ не найден")
 
     def collect(self):
-        return {
+        cfg = {
             "binding_label": self.key_var.get(),
             "binding_phrase": self.app.vault_phrase(self.key_var.get()) or "",
+            "callsign": self.callsign_var.get(),
             "autotune_enabled": self.at_var.get(),
             "autotune_channel": self.at_ch.get(),
             "band1_min": self.b1min.get(),
@@ -325,7 +406,18 @@ class LinkPage(ctk.CTkScrollableFrame):
             "relay_led_channel": self.relay_ch.get(),
             "relay_led_pos": self.relay_pos.get(),
             "relay_led_mode": 1 if self.relay_inv.get() else 0,
+            "failsafe_enabled": self.fs_var.get(),
+            "failsafe_channel": self.fs_ch.get(),
+            "failsafe_delay_ms": self.fs_delay.get(),
+            "txpower_enabled": self.tp_var.get(),
+            "txpower_channel": self.tp_ch.get(),
         }
+        for i, (ch_var, val_var) in enumerate(self.fs_pairs):
+            cfg["fs_ch%d" % (i + 1)] = ch_var.get()
+            cfg["fs_val%d" % (i + 1)] = val_var.get()
+        for i, var in enumerate(self.tp_vals):
+            cfg["txpower_p%d" % (i + 1)] = var.get()
+        return cfg
 
     def save(self):
         self.error_label.configure(text="")

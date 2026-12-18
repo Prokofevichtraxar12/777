@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""MILStudio — десктопное приложение для сборки и прошивки пары
+"""«Зарница» — десктопное приложение для сборки и прошивки пары
 RadioMaster TX12 (TX) + SpeedyBee Nano (RX) с функциями AUTO_TUNE,
-LOCK_RATE_WHEN_ARMED, DISCONNECT и RELAY.
+LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY, FAILSAFE и TX_POWER.
 
 Запуск из репозитория:  python app/milstudio.py
 Сборка .exe:            app\\build_exe.bat
@@ -23,7 +23,7 @@ from vault import Vault
 from devices import DEVICE_ORDER
 from pages import DevicesPage, LinkPage, VaultPage, ProfilesPage, ConsolePage
 
-APP_NAME = "MILStudio"
+APP_NAME = "Зарница"
 SETTINGS_NAME = "settings.json"
 VAULT_NAME = "vault.dat"
 
