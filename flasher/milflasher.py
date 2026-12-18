@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""
+milflasher — сборка и прошивка прошивки с AUTO_TUNE для:
+  tx12    — RadioMaster TX12 MK2 Internal 2.4GHz TX (ESP32 + SX1280)
+  sb_nano — SpeedyBee Nano 2.4GHz RX (ESP8285 + SX1280)
+
+Примеры:
+  python milflasher.py build tx12
+  python milflasher.py flash tx12 --port COM5
+  python milflasher.py flash sb_nano --port /dev/ttyUSB0 --erase
+  python milflasher.py flash tx12 --wifi --address 10.0.0.1
+  python milflasher.py all sb_nano --port COM7
+"""
+
+import argparse
+import gzip
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+FLASHER_DIR = os.path.dirname(os.path.abspath(__file__))
+FIRMWARE_DIR = os.path.normpath(os.path.join(FLASHER_DIR, '..', 'firmware'))
+OUT_DIR = os.path.join(FLASHER_DIR, 'out')
+
+PRESETS = {
+    'tx12': {
+        'description': 'RadioMaster TX12 MK2 Internal 2.4GHz TX',
+        'pio_env': 'Unified_ESP32_2400_TX_via_UART',
+        'target': 'radiomaster.tx_2400.tx12',
+        'platform': 'esp32',
+    },
+    'sb_nano': {
+        'description': 'SpeedyBee Nano 2.4GHz RX',
+        'pio_env': 'Unified_ESP8285_2400_RX_via_UART',
+        'target': 'speedybee.rx_2400.ss24d',
+        'platform': 'esp8266',
+    },
+}
+
+BAUD_RATE = 460800
+
+
+def die(msg):
+    sys.stderr.write('\nОШИБКА: %s\n' % msg)
+    sys.exit(1)
+
+
+def run(cmd, cwd=None):
+    print('+ %s' % ' '.join(cmd))
+    result = subprocess.run(cmd, cwd=cwd)
+    if result.returncode != 0:
+        die('команда завершилась с кодом %d' % result.returncode)
+
+
+def find_pio():
+    for name in ('pio', 'platformio'):
+        path = shutil.which(name)
+        if path:
+            return path
+    die('PlatformIO не найден. Установите зависимости: pip install -r requirements.txt')
+
+
+def build_dir(preset):
+    return os.path.join(FIRMWARE_DIR, '.pio', 'build', PRESETS[preset]['pio_env'])
+
+
+def read_options_json(firmware_bin):
+    """Вычитывает блок опций (512 байт JSON), который pio-сборка дописала в конец
+    unified-прошивки, чтобы переписать его обратно вместе с конфигурацией железа."""
+    sys.path.insert(0, os.path.join(FIRMWARE_DIR, 'python'))
+    from UnifiedConfiguration import findFirmwareEnd
+    with open(firmware_bin, 'r+b') as f:
+        end = findFirmwareEnd(f)
+        f.seek(end + 128 + 16)  # product_name + device_name
+        raw = f.read(512)
+    return raw.split(b'\0', 1)[0].decode('utf-8') or '{}'
+
+
+def build(preset):
+    env = PRESETS[preset]['pio_env']
+    print('=== Сборка %s (%s) ===' % (preset, PRESETS[preset]['description']))
+    run([find_pio(), 'run', '-e', env], cwd=FIRMWARE_DIR)
+
+    firmware_bin = os.path.join(build_dir(preset), 'firmware.bin')
+    if not os.path.isfile(firmware_bin):
+        die('не найден %s' % firmware_bin)
+
+    options = read_options_json(firmware_bin)
+    run([sys.executable,
+         os.path.join('python', 'UnifiedConfiguration.py'),
+         '--target', PRESETS[preset]['target'],
+         '--options', options,
+         firmware_bin], cwd=FIRMWARE_DIR)
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
+    shutil.copyfile(firmware_bin, out_bin)
+
+    gz_src = firmware_bin + '.gz'
+    if os.path.isfile(gz_src):
+        shutil.copyfile(gz_src, out_bin + '.gz')
+
+    print('=== Готово: %s ===' % out_bin)
+    return out_bin
+
+
+def esptool_cmd(args):
+    try:
+        import esptool
+        esptool.main(args)
+        return
+    except ImportError:
+        pass
+    except SystemExit as e:
+        if e.code not in (0, None):
+            die('esptool завершился с кодом %s' % e.code)
+        return
+    tool = shutil.which('esptool') or shutil.which('esptool.py')
+    if not tool:
+        die('esptool не найден. Установите зависимости: pip install -r requirements.txt')
+    run([tool] + args)
+
+
+def flash_uart(preset, port, erase):
+    out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
+    if not os.path.isfile(out_bin):
+        die('сначала выполните: python milflasher.py build %s' % preset)
+
+    platform = PRESETS[preset]['platform']
+    print('=== Прошивка %s через UART (%s) ===' % (preset, port))
+    if platform == 'esp8266':
+        args = ['--chip', 'esp8266', '--port', port, '--baud', str(BAUD_RATE),
+                '--after', 'soft_reset', 'write_flash']
+        if erase:
+            args.append('--erase-all')
+        args += ['0x0000', out_bin]
+    else:
+        bdir = build_dir(preset)
+        for extra in ('bootloader.bin', 'partitions.bin', 'boot_app0.bin'):
+            if not os.path.isfile(os.path.join(bdir, extra)):
+                die('не найден %s в %s — выполните build заново' % (extra, bdir))
+        args = ['--chip', 'esp32', '--port', port, '--baud', str(BAUD_RATE),
+                '--after', 'hard_reset', 'write_flash', '-z',
+                '--flash_mode', 'dio', '--flash_freq', '40m', '--flash_size', 'detect',
+                '0x1000', os.path.join(bdir, 'bootloader.bin'),
+                '0x8000', os.path.join(bdir, 'partitions.bin'),
+                '0xe000', os.path.join(bdir, 'boot_app0.bin'),
+                '0x10000', out_bin]
+        if erase:
+            args.insert(args.index('write_flash') + 1, '--erase-all')
+    esptool_cmd(args)
+    print('=== Прошивка завершена ===')
+
+
+def post_update(address, file_path, force):
+    import requests
+    size = os.path.getsize(file_path)
+    fields = {'data': ('firmware.bin', open(file_path, 'rb'), 'application/octet-stream')}
+    if force:
+        fields['force'] = (None, '1')
+    url = 'http://%s/update' % address
+    print(' ** Загрузка на %s (%d байт)%s' % (url, size, ' [force]' if force else ''))
+    resp = requests.post(url, files=fields, headers={'X-FileSize': str(size)}, timeout=120)
+    resp.raise_for_status()
+    return resp.json()
+
+
+def flash_wifi(preset, address, force):
+    out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
+    if not os.path.isfile(out_bin):
+        die('сначала выполните: python milflasher.py build %s' % preset)
+
+    upload_file = out_bin
+    tmp = None
+    if PRESETS[preset]['platform'] == 'esp8266':
+        # ESP8285 принимает только gzip-образ по WiFi
+        gz = out_bin + '.gz'
+        if not os.path.isfile(gz):
+            tmp = tempfile.NamedTemporaryFile(suffix='.gz', delete=False)
+            with open(out_bin, 'rb') as f_in, gzip.open(tmp.name, 'wb', compresslevel=9) as f_out:
+                shutil.copyfileobj(f_in, f_out)
+            gz = tmp.name
+        upload_file = gz
+
+    print('=== Прошивка %s по WiFi ===' % preset)
+    print('Устройство должно быть в режиме WiFi-обновления (сеть ExpressLRS TX/RX).')
+    try:
+        result = post_update(address, upload_file, force)
+        status = result.get('status')
+        msg = result.get('msg', '')
+        if status == 'mismatch' and not force:
+            print('Несовпадение таргета, повтор с force=1...')
+            result = post_update(address, upload_file, True)
+            status = result.get('status')
+            msg = result.get('msg', '')
+        if status != 'ok':
+            die('устройство ответило: %s' % msg)
+        print('=== Успешно: %s ===' % msg)
+    finally:
+        if tmp is not None:
+            os.unlink(tmp.name)
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / SpeedyBee Nano (AUTO_TUNE)')
+    parser.add_argument('action', choices=['build', 'flash', 'all'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка')
+    parser.add_argument('preset', choices=list(PRESETS.keys()), help='tx12 — RadioMaster TX12, sb_nano — SpeedyBee Nano RX')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--port', help='COM-порт для прошивки по UART (например COM5 или /dev/ttyUSB0)')
+    group.add_argument('--wifi', action='store_true', help='прошивка по WiFi вместо UART')
+    parser.add_argument('--address', default='10.0.0.1', help='IP устройства в режиме WiFi-обновления (по умолчанию 10.0.0.1)')
+    parser.add_argument('--erase', action='store_true', help='полное стирание flash перед прошивкой (только UART)')
+    parser.add_argument('--force', action='store_true', help='принудительная прошивка при несовпадении таргета (только WiFi)')
+    args = parser.parse_args()
+
+    if args.action in ('build', 'all'):
+        build(args.preset)
+    if args.action in ('flash', 'all'):
+        if args.wifi:
+            flash_wifi(args.preset, args.address, args.force)
+        else:
+            if not args.port:
+                die('укажите --port для UART или --wifi для прошивки по воздуху')
+            flash_uart(args.preset, args.port, args.erase)
+
+
+if __name__ == '__main__':
+    main()
