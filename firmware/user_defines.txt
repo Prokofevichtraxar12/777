@@ -40,7 +40,8 @@
 #   f1min/f1max - primary sub-band (MHz), f2min/f2max - secondary sub-band
 #             (0,0 disables the secondary sub-band)
 # Pool limits apply to channel centres. Sync (2440.4 MHz) always stays in.
-# Include at least 4 of 24 sub-bands or the firmware falls back to the domain.
+# TX12 / Nano: choose 2400..2480 MHz and at least 4 of 24 bins including SYNC.
+# These ranges form one pool, not CUSTOM_FREQ2 SWITCH/AUTOSWITCH/GEMINI.
 # Changes require 1:2..1:16 telemetry and a TX confirmation. Without telemetry
 # the current map stays in use. Flash BOTH ends with the same version and
 # AUTO_TUNE and CUSTOM_FREQ values; don't mix with older AUTO_TUNE builds.
@@ -54,7 +55,7 @@
 # The TX12 / Nano 2.4 GHz builds enable ZARNITSA_RATES in their target INIs:
 # Lua Packet Rate = 7/14/24 Hz, always locked while armed. Binding stays 50 Hz.
 # This flag also enables the handset lock on standard-rate builds.
-# The operator picks the rate on the bench before arming.
+# The operator picks the rate after RX connects and waits for link recovery before ARM.
 -DLOCK_RATE_WHEN_ARMED
 
 ### DISCONNECT (link-drop timeout, MILELRS-style) ###

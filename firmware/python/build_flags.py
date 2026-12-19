@@ -97,6 +97,21 @@ def process_json_flag(define):
     if define == "-DLOCK_ON_FIRST_CONNECTION" and isRX:
         json_flags['lock-on-first-connection'] = True
 
+def check_radio_ranges(name, ranges):
+    if "-DZARNITSA_RATES" not in build_flags:
+        return
+    # The TX12/Nano grid has 80 centres starting at 2400.4 MHz; SYNC stays
+    # at index 40. Reject an unusable pool instead of silently hopping outside it.
+    bins = {40 * 24 // 80}
+    for i, (low, high) in enumerate(ranges):
+        if i == 1 and low == high == 0:
+            continue
+        if not 2400 <= low < high <= 2480:
+            raise ValueError(f"{name}: expected 2400 <= min < max <= 2480 MHz")
+        bins.update(ch * 24 // 80 for ch in range(low - 2400, high - 2400))
+    if len(bins) < 4:
+        raise ValueError(f"{name}: need at least four sub-bands including SYNC")
+
 def process_build_flag(define):
     if define.startswith("-D") or define.startswith("!-D"):
         # Only process_json_flag needs the phrase. Do not pass it or the
@@ -111,6 +126,8 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DHOME_WIFI_PASSWORD=" + string_to_ascii(parts.group(2))
+        if re.match(r"-D\s*CUSTOM_FREQ2\b", define):
+            raise ValueError("CUSTOM_FREQ2 is unsupported; AUTO_TUNE can pool two ranges, not switch radio modes")
         if define == "!-DAUTO_TUNE" or define.startswith("-DAUTO_TUNE="):
             # A valueless !-D must remove the *whole* ASCII list, not just
             # the macro name. The last profile wins over user_defines.txt.
@@ -120,7 +137,10 @@ def process_build_flag(define):
             parts = re.fullmatch(r'-DAUTO_TUNE="(\d+(?:,\d+){4})"', define)
             if not parts:
                 raise ValueError('Expected -DAUTO_TUNE="ch,min1,max1,min2,max2"')
-            define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(1))
+            channel, low1, high1, low2, high2 = map(int, parts[1].split(","))
+            check_radio_ranges("AUTO_TUNE", [(low1, high1), (low2, high2)])
+            # Every value above 16 means always on, never wrap back to CH1..16.
+            define = "-DAUTO_TUNE=" + string_to_ascii(f"{min(channel, 17)},{low1},{high1},{low2},{high2}")
         if define == "!-DCUSTOM_FREQ" or define.startswith("-DCUSTOM_FREQ="):
             build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DCUSTOM_FREQ"]
             if define == "!-DCUSTOM_FREQ":
@@ -128,6 +148,7 @@ def process_build_flag(define):
             parts = re.fullmatch(r'-DCUSTOM_FREQ="([0-9]+),([0-9]+),0"', define)
             if not parts or not 0 < int(parts[1]) < int(parts[2]) <= 4294:
                 raise ValueError('Expected -DCUSTOM_FREQ="min,max,0" in MHz')
+            check_radio_ranges("CUSTOM_FREQ", [(int(parts[1]), int(parts[2]))])
             define = f"-DCUSTOM_FREQ={int(parts[1])},{int(parts[2])},0"
         if "RELAY=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)

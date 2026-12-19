@@ -22,12 +22,12 @@ class BuildEnv(dict):
         return False
 
 
-def build_flags(profile):
+def build_flags(profile, extra=""):
     """Run the real PlatformIO flag parser against the shipped defaults."""
-    env = BuildEnv(PIOENV="Unified_ESP32_2400_TX_via_UART")
+    env = BuildEnv(PIOENV="Unified_ESP32_2400_TX_via_UART", BUILD_FLAGS=["-DZARNITSA_RATES"])
     with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
         os.symlink(ROOT / "firmware/user_defines.txt", "user_defines.txt")
-        Path("super_defines.txt").write_text(config_gen.render(profile), encoding="utf-8")
+        Path("super_defines.txt").write_text(config_gen.render(profile) + extra, encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()), patch("elrs_helpers.get_git_version",
                 return_value={"sha": "000000", "version": "test"}):
             runpy.run_path(str(ROOT / "firmware/python/build_flags.py"),
@@ -70,6 +70,15 @@ class ConfigTest(unittest.TestCase):
                         dict(autotune_channel=33)):
             with self.subTest(changes=changes):
                 self.assertTrue(config_gen.validate(dict(self.profile, **changes)))
+
+    def test_manual_flags(self):
+        for flag in ('-DCUSTOM_FREQ2="2450,2480,0,70"', '-DCUSTOM_FREQ="800,850,0"',
+                     '-DAUTO_TUNE="7,2100,2600,0,0"', '-DAUTO_TUNE="7,2400,2401,0,0"',
+                     '-DAUTO_TUNE="7,2400,2440,750,1020"'):
+            with self.subTest(flag=flag), self.assertRaises(ValueError):
+                build_flags(self.profile, flag)
+        self.assertEqual(build_flags(self.profile, '-DAUTO_TUNE="263,2400,2442,2457,2480"'),
+                         build_flags(self.profile))
 
 
 if __name__ == "__main__":
