@@ -98,20 +98,33 @@ def process_json_flag(define):
     if define == "-DLOCK_ON_FIRST_CONNECTION" and isRX:
         json_flags['lock-on-first-connection'] = True
 
-def check_radio_ranges(name, ranges):
+def check_radio_ranges():
     if "-DZARNITSA_RATES" not in build_flags:
         return
-    # Match the actual SX1280 grid and its permanent midpoint SYNC bin.
-    channels = 80 if "-DRegulatory_Domain_EU_CE_2400" in build_flags else 100
-    bins = {channels // 2 * 24 // channels}
-    for i, (low, high) in enumerate(ranges):
-        if i == 1 and low == high == 0:
-            continue
-        if not 2400 <= low < high <= 2500:
-            raise ValueError(f"{name}: expected 2400 <= min < max <= 2500 MHz")
-        bins.update(ch * 24 // channels for ch in range(low - 2400, min(channels, high - 2400)))
-    if len(bins) < 4:
-        raise ValueError(f"{name}: need at least four sub-bands including SYNC")
+    # Match zarnitsa_link.h in kHz. Preserve the finer grid for existing
+    # narrow profiles; otherwise they could cover too few bins for AUTO_TUNE.
+    selected = [pair for ranges in radio_ranges.values() for pair in ranges if pair != (0, 0)]
+    if "-DRegulatory_Domain_EU_CE_2400" in build_flags:
+        first, step, channels = 2400400, 1000, 80
+    elif selected and all(2400 <= low < high <= 2500 for low, high in selected):
+        build_flags.append("-DZARNITSA_ZN2500")
+        first, step, channels = 2400400, 1000, 100
+    else:
+        first, step, channels = 2103125, 6250, 96
+    for name, ranges in radio_ranges.items():
+        bins = {12}  # permanent midpoint SYNC bin
+        for i, (low, high) in enumerate(ranges):
+            if i == 1 and low == high == 0:
+                continue
+            if not 2100 <= low < high <= 2700:
+                raise ValueError(f"{name}: expected 2100 <= min < max <= 2700 MHz")
+            band = {ch * 24 // channels for ch in range(channels)
+                    if low * 1000 <= first + step * ch < high * 1000}
+            if not band:
+                raise ValueError(f"{name}: no channel centres in {low}..{high} MHz")
+            bins.update(band)
+        if len(bins) < 4:
+            raise ValueError(f"{name}: need at least four sub-bands including SYNC")
 
 def process_build_flag(define):
     if define.startswith("-D") or define.startswith("!-D"):
@@ -240,8 +253,7 @@ build_flags.append("-DTARGET_NAME=" + re.sub("_VIA_.*", "", target_name))
 condense_flags()
 
 # Check the effective plan only after super_defines and domain overrides.
-for name, ranges in radio_ranges.items():
-    check_radio_ranges(name, ranges)
+check_radio_ranges()
 
 if '-DRADIO_SX127X=1' in build_flags or '-DRADIO_LR1121=1' in build_flags:
     # disallow setting 2400s for 900

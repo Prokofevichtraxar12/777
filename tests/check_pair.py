@@ -24,9 +24,9 @@ def check(board, image, private=False):
     assert b"\xbe\xef\xca\xfe" + targets["firmware"].upper().encode() + b"\0" in image[:end]
     # Check the compiled fhss_config_t, not just the text of the build flags.
     # SX1280 tuning words use a 52 MHz crystal and an 18-bit divisor.
-    grid = struct.pack("<4I", 2400400000 * (1 << 18) // 52000000,
-                       2499400000 * (1 << 18) // 52000000, 100, 2450000000)
-    assert grid in image[:end], "Expected the 100-channel ZN2500 firmware profile"
+    grid = struct.pack("<4I", 2103125000 * (1 << 18) // 52000000,
+                       2696875000 * (1 << 18) // 52000000, 96, 2400000000)
+    assert grid in image[:end], "Expected the 96-channel ZN2700 firmware profile"
     assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
     assert image[end + 128:end + 144].rstrip(b"\0").decode() == targets["lua_name"]
     options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))

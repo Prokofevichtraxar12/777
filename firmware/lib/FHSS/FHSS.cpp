@@ -46,8 +46,10 @@ const fhss_config_t domains[] = {
     {
     #if defined(Regulatory_Domain_EU_CE_2400)
         "CE_LBT",
-    #elif defined(ZARNITSA_SLOW_LINK)
+    #elif defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_ZN2500)
         "ZN2500",
+    #elif defined(ZARNITSA_SLOW_LINK)
+        "ZN2700",
     #elif defined(Regulatory_Domain_ISM_2400)
         "ISM2G4",
     #endif
@@ -116,7 +118,7 @@ void FHSSrandomiseFHSSsequence(const uint32_t seed)
     FHSSrandomiseFHSSsequenceBuild(seed, FHSSconfig->freq_count, sync_channel, FHSSsequence);
 
 #if defined(ZARNITSA_SLOW_LINK)
-    // Keep the rendezvous gap short even with a 100-channel grid at 7 Hz.
+    // Keep the rendezvous gap short even at 7 Hz.
     static_assert(Zarnitsa::sequenceLength <= FHSS_SEQUENCE_LEN, "FHSS sequence too long");
     if (FHSSconfig->freq_count == Zarnitsa::channels)
     {
