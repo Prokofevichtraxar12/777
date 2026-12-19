@@ -399,3 +399,26 @@ class FirmwareTest(unittest.TestCase):
             if board["platform"] == "esp32":
                 for address, name in zip((0x1000, 0x8000, 0xe000), private.BOOT_FILES):
                     self.assertEqual(seen[address], files[name])
+
+    def test_export_writes_bin_and_keeps_gz_compressed(self):
+        for preset, role in (("tx12", "tx"), ("sb_nano", "rx")):
+            board = PRESETS[preset]
+            folder, path = self.prepare(preset)
+            private.seal(path, board, folder, self.key, UID)
+            dest = self.root / "proshivka" / role
+            private.export_flashable(path, board, self.key, dest, preset)
+            image = private.unseal(path, board, self.key)["firmware.bin"]
+            bin_path = dest / (preset + ".bin")
+            gz_path = dest / (preset + ".bin.gz")
+            self.assertEqual(bin_path.read_bytes(), image)
+            self.assertEqual(bin_path.name.split(".")[-1], "bin")
+            self.assertTrue(gz_path.read_bytes().startswith(b"\x1f\x8b"))
+            self.assertEqual(gzip.decompress(gz_path.read_bytes()), image)
+            self.assertEqual(gz_path.name.split(".")[-1], "gz")
+            if os.name == "posix":
+                self.assertEqual(bin_path.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(gz_path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(InvalidTag):
+                private.export_flashable(path, board, os.urandom(32), dest / "nope", preset)
+            self.assertFalse((dest / "nope").exists())
+        self.assertFalse(list(self.out.glob("*.bin")) or list(self.out.glob("*.gz")))

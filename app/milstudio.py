@@ -10,11 +10,14 @@ LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY и TX_POWER.
 import ipaddress
 import json
 import os
+import struct
 import sys
 import textwrap
 import time
 import tkinter as tk
 from tkinter import messagebox
+
+from cryptography.exceptions import InvalidTag
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
@@ -26,6 +29,7 @@ import backend
 import config_gen
 import icon_gen
 from controls import Button, ghost_button, row, rule
+from devices import TRANSMITTERS
 from diagnostics import BlackBox, build_expectation, twin
 from bench_page import BenchPage
 from motion import Motion, Shimmer
@@ -58,6 +62,7 @@ def app_dir():
 
 class MilStudio(ctk.CTk):
     _step_count = 0
+    _publish_preset = None
 
     def __init__(self):
         super().__init__()
@@ -89,6 +94,7 @@ class MilStudio(ctk.CTk):
         self._queue = []
         self._queue_cancelled = False
         self._running = False
+        self._publish_preset = None
 
         self.runner = backend.Runner(
             self.repo_root or os.getcwd(),
@@ -439,7 +445,7 @@ class MilStudio(ctk.CTk):
         return True
 
     def build(self, preset):
-        self._start([preset])
+        self._start([preset], publish=True)
 
     def flash(self, preset, page):
         self._start([preset], page, build=False)
@@ -453,7 +459,7 @@ class MilStudio(ctk.CTk):
     def check_pair(self):
         self._start(self.pages["devices"].selected_pair(), build=False)
 
-    def _start(self, presets, page=None, build=True):
+    def _start(self, presets, page=None, build=True, publish=False):
         selected = {d.preset for d in self.pages["devices"].selected.values() if d.preset}
         if not selected.issuperset(presets):
             self.log("!! Выберите устройство с профилем прошивки")
@@ -485,9 +491,12 @@ class MilStudio(ctk.CTk):
         for preset in presets:
             if build:
                 steps.append(lambda p=preset: self.runner.build(p))
-                steps.append(lambda p=preset: self.runner.seal(
-                    p, self.vault.firmware_key(label, p),
-                    bytes.fromhex(config_gen.binding_id(self.vault_phrase(label))), settings))
+                if publish:
+                    steps.append(lambda p=preset: self._seal_for_folder(p, label, settings))
+                else:
+                    steps.append(lambda p=preset: self.runner.seal(
+                        p, self.vault.firmware_key(label, p),
+                        bytes.fromhex(config_gen.binding_id(self.vault_phrase(label))), settings))
         # Finish BOTH builds and authenticate both images before either write.
         # A failed second build must not leave the first module updated.
         if len(presets) == 2:
@@ -550,14 +559,61 @@ class MilStudio(ctk.CTk):
             self.progress.set(self._step_count - len(self._queue), self._step_count)
         self._set_status("Выполняется операция…", theme.ACCENT)
 
+    def _seal_for_folder(self, preset, label, settings):
+        self._publish_preset = preset
+        started = self.runner.seal(
+            preset, self.vault.firmware_key(label, preset),
+            bytes.fromhex(config_gen.binding_id(self.vault_phrase(label))), settings)
+        if not started:
+            self._publish_preset = None
+        return started
+
+    def _flash_tools(self):
+        root = self.repo_root or os.getcwd()
+        for path in (os.path.join(root, "firmware", "python"), os.path.join(root, "flasher")):
+            if path not in sys.path:
+                sys.path.insert(0, path)
+        import milflasher
+        import private_firmware
+        return milflasher, private_firmware
+
+    def _publish_firmware(self, preset):
+        # Веб-страница ESP8285 принимает только сжатый .bin.gz, ESP32 — .bin.
+        role = "tx" if preset in TRANSMITTERS else "rx"
+        root = self.repo_root or os.getcwd()
+        try:
+            flasher, private = self._flash_tools()
+            private.export_flashable(
+                os.path.join(root, "flasher", "out", preset + ".znfw"),
+                flasher.PRESETS[preset],
+                self.vault.firmware_key(self.cfg.get("binding_label"), preset),
+                os.path.join(root, "proshivka", role),
+                preset)
+        except (OSError, ValueError, KeyError, TypeError, struct.error, InvalidTag):
+            self.log("!! Не удалось записать proshivka/%s/%s.bin и .bin.gz" % (role, preset))
+            return False
+        side = "TX" if role == "tx" else "RX"
+        if role == "rx":
+            self.log("Прошивка %s: выберите proshivka/%s/%s.bin.gz и не распаковывайте его. "
+                     "Рядом лежит %s.bin." % (side, role, preset, preset))
+        else:
+            self.log("Прошивка %s: выберите proshivka/%s/%s.bin. Рядом лежит %s.bin.gz."
+                     % (side, role, preset, preset))
+        return True
+
     def _step_done(self, ok, summary):
         self._running = False
+        preset = self._publish_preset
+        self._publish_preset = None
         self.log(("== " if ok else "!! ") + summary)
         if not ok or self._queue_cancelled:
             self._queue.clear()
             self._queue_cancelled = False
             self._end_progress()
             self._set_status("Операция отменена" if ok else "Ошибка · откройте консоль", theme.DANGER)
+            return
+        if preset and not self._publish_firmware(preset):
+            self._end_progress()
             return
         if self._queue:
             self._pump()

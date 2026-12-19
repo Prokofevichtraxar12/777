@@ -85,6 +85,42 @@ class QueueTests(unittest.TestCase):
         self.app.status.configure.assert_called_with(text="● Операция завершена", text_color=theme.SUCCESS)
 
 
+class PublishTests(unittest.TestCase):
+    def test_only_a_successful_build_publishes_tx_and_rx_separately(self):
+        app = desktop()
+        app._publish_preset = "sb_nano"
+        with patch.object(app, "_publish_firmware") as publish:
+            app._step_done(False, "Шифрование sb_nano.znfw — ошибка")
+        publish.assert_not_called()
+        self.assertIsNone(app._publish_preset)
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        app.repo_root = str(root)
+        app.cfg = {"binding_label": "pair"}
+        app.vault.firmware_key.return_value = b"k" * 32
+        calls = []
+
+        def export(path, board, key, folder, name):
+            calls.append((Path(folder), name, board["pio_env"]))
+            Path(folder).mkdir(parents=True, exist_ok=True)
+            (Path(folder) / (name + ".bin")).write_bytes(b"\xe9bin")
+            (Path(folder) / (name + ".bin.gz")).write_bytes(b"\x1f\x8bgz")
+
+        boards = {"tx12": {"pio_env": "TX_ENV"}, "sb_nano": {"pio_env": "RX_ENV"}}
+        with patch.object(app, "_flash_tools", return_value=(Mock(PRESETS=boards), Mock(export_flashable=export))):
+            app._publish_firmware("tx12")
+            app._publish_firmware("sb_nano")
+        self.assertEqual(calls, [
+            (root / "proshivka" / "tx", "tx12", "TX_ENV"),
+            (root / "proshivka" / "rx", "sb_nano", "RX_ENV"),
+        ])
+        logged = "\n".join(call.args[0] for call in app.pages["console"].append.call_args_list)
+        self.assertIn("proshivka/tx/tx12.bin", logged)
+        self.assertIn("tx12.bin.gz", logged)
+        self.assertIn("proshivka/rx/sb_nano.bin.gz", logged)
+        self.assertIn("не распаковывайте", logged)
+
+
 class SaveTests(unittest.TestCase):
     phrase = "synthetic-private-phrase"
     draft = dict(binding_label="Пара", binding_phrase=phrase, callsign="New")
