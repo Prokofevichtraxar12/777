@@ -59,10 +59,10 @@ extern bool options_init();
 #if !defined(UNIT_TEST)
 extern char product_name[];
 extern uint32_t logo_image;
-extern String& getOptions();
+extern const String& getPrivateOptions();
 extern String& getHardware();
 extern void saveOptions();
-void setOptions(String &options);
+bool storePrivateOptions(const String &options);
 
 #include "EspFlashStream.h"
 bool options_HasStringInFlash(EspFlashStream &strmFlash);

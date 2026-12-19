@@ -47,8 +47,8 @@ extern bool hardware_init(EspFlashStream &strmFlash);
 static StreamString builtinOptions;
 
 // Must match uid_keystream() in python/build_flags.py exactly.
-// The bind UID is stored XOR-obfuscated in the appended options JSON so a
-// raw flash dump does not expose it; the per-build salt ships compiled in.
+// This is obfuscation, not protection from physical access: the salt is
+// compiled into the same image and local options can contain the decoded UID.
 static void deobfuscateUid(uint8_t *uid)
 {
 #if defined(UID_OBF_SALT)
@@ -69,15 +69,28 @@ static void deobfuscateUid(uint8_t *uid)
 #endif
 }
 
-String& getOptions()
+const String& getPrivateOptions()
 {
     return builtinOptions;
 }
 
-void setOptions(String &options)
+bool storePrivateOptions(const String &options)
 {
+    // Keep the last complete configuration if writing the replacement fails.
+    if (!builtinOptions.reserve(options.length()))
+        return false;
+    File file = LittleFS.open("/options.tmp", "w");
+    if (!file)
+        return false;
+    const size_t bytes = file.print(options);
+    file.close();
+    if (bytes != options.length() || !LittleFS.rename("/options.tmp", "/options.json"))
+    {
+        LittleFS.remove("/options.tmp");
+        return false;
+    }
     builtinOptions.clear();
-    builtinOptions.concat(options);
+    return builtinOptions.concat(options);
 }
 
 void saveOptions(Stream &stream, bool customised)

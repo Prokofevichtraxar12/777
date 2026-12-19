@@ -9,7 +9,6 @@ class WifiPanel extends LitElement {
 
     @query('#sethome') accessor form
     @query('[name="network"]') accessor network
-    @query('[name="password"]') accessor password
 
     @state() accessor selectedValue = '0'
     @state() accessor showLoader = true
@@ -26,9 +25,8 @@ class WifiPanel extends LitElement {
     }
 
     createRenderRoot() {
-        this.wifiOnInterval = elrsState.options['wifi-on-interval'] === undefined ? 60 : elrsState.options['wifi-on-interval']
+        this.wifiOnInterval = elrsState.options['wifi-on-interval']
         this.wifiSsid = elrsState.options['wifi-ssid'] ?? ''
-        this.wifiPassword = elrsState.options['wifi-password'] ?? ''
         return this
     }
 
@@ -61,9 +59,10 @@ class WifiPanel extends LitElement {
                 <p>
                     Here you can join a network, and save it as your Home network. When you enable WiFi in range of your
                     Home network, ExpressLRS will automatically connect to it. In Access Point (AP) mode, the network
-                    name is ExpressLRS TX or ExpressLRS RX with password "expresslrs".
+                    name is ExpressLRS TX or ExpressLRS RX.
+                    Leave the password blank to keep it for the same home network. To remove it, forget the network first.
                 </p>
-                <form id="sethome" class="mui-form">
+                <form id="sethome" class="mui-form" method="post" @submit="${this._setupNetwork}">
                     <div class="mui-radio">
                         <input id="home" type="radio" name="networktype" value="0" checked @change="${this._handleChange}">
                         <label for="home">Set new home network</label>
@@ -100,7 +99,7 @@ class WifiPanel extends LitElement {
                             <label for="ssid">WiFi SSID</label>
                         </div>
                         <div class="mui-textfield">
-                            <input id="pwd" size='64' name='password' type=${this.passwordVisible ? 'text' : 'password'}
+                            <input id="pwd" size='64' name='password' autocomplete="new-password" type=${this.passwordVisible ? 'text' : 'password'}
                                 .value="${this.wifiPassword}"
                                 @input="${(e) => this.wifiPassword = e.target.value}"
                             />
@@ -123,7 +122,7 @@ class WifiPanel extends LitElement {
                             </span>
                         </div>
                     </div>
-                    <button class="mui-btn mui-btn--primary" @click="${this._setupNetwork}" ?disabled="${!(this.checkChanged() || this.selectedValue!=='0')}">Save</button>
+                    <button class="mui-btn mui-btn--primary" ?disabled="${!(this.checkChanged() || this.selectedValue!=='0')}">Save</button>
                 </form>
             </div>
             <div class="mui-panel" ?hidden="${elrsState.settings.mode === 'STA'}">
@@ -142,15 +141,22 @@ class WifiPanel extends LitElement {
     _setupNetwork(event) {
         event.preventDefault()
         const self = this
+        const clearPassword = () => {
+            self.wifiPassword = ''
+            self.passwordVisible = false
+        }
         switch (this.selectedValue) {
             case '0':
                 postWithFeedback('Set Home Network', 'An error occurred setting the home network', '/sethome?save', function () {
-                    return new FormData(self.form)
+                    const data = new FormData(self.form)
+                    self.wifiSsid = data.get('network')
+                    if (!data.get('password')) data.delete('password')
+                    return data
                 }, function () {
+                    clearPassword()
                     elrsState.options = {
                         ...elrsState.options,
                         'wifi-ssid': self.wifiSsid,
-                        'wifi-password': self.wifiPassword,
                         'wifi-on-interval': self.wifiOnInterval,
                         customised: true
                     }
@@ -160,17 +166,22 @@ class WifiPanel extends LitElement {
             case '1':
                 postWithFeedback('Connect To Network', 'An error occurred connecting to the network', '/sethome', function () {
                     return new FormData(self.form)
-                })(event)
+                }, clearPassword)(event)
                 break
             case '2':
                 postWithFeedback('Start Access Point', 'An error occurred starting the Access Point', '/access', null)(event)
                 break
             case '3':
                 postWithFeedback('Forget Home Network', 'An error occurred forgetting the home network', '/forget', function () {
-                    return new FormData(self.form)
+                    const data = new FormData()
+                    data.set('wifi-on-interval', self.wifiOnInterval ?? '')
+                    return data
                 }, function () {
+                    clearPassword()
+                    self.wifiSsid = ''
                     elrsState.options = {
                         ...elrsState.options,
+                        'wifi-ssid': '',
                         'wifi-on-interval': self.wifiOnInterval,
                         customised: true
                     }
@@ -211,7 +222,7 @@ class WifiPanel extends LitElement {
         const currentPassword = this.wifiPassword
         changed |= this.wifiOnInterval !== elrsState.options['wifi-on-interval']
         changed |= currentNetwork !== (elrsState.options['wifi-ssid'] ?? '')
-        changed |= currentPassword !== (elrsState.options['wifi-password'] ?? '')
+        changed |= currentPassword !== ''
         return !!changed
     }
 }

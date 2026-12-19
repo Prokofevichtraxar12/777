@@ -989,8 +989,6 @@ void ICACHE_RAM_ATTR OnELRSBindMSP(uint8_t* newUid4)
         UID[i + 2] = newUid4[i];
     }
 
-    DBGLN("New UID = %u, %u, %u, %u, %u, %u", UID[0], UID[1], UID[2], UID[3], UID[4], UID[5]);
-
     // Set new UID in eeprom
     // EEPROM commit will happen on the main thread in ExitBindingMode()
     config.SetUID(UID);
@@ -1160,7 +1158,7 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     // modelId = 0xff indicates modelMatch is disabled, the XOR does nothing in that case
     uint8_t modelXor = (~config.GetModelId()) & MODELMATCH_MASK;
     bool modelMatched = otaSync->UID5 == (UID[5] ^ modelXor);
-    DBGVLN("MM %u=%u %d", otaSync->UID5, UID[5], modelMatched);
+    DBGVLN("MM %d", modelMatched);
 
     if (connectionState == disconnected
         || OtaNonce != otaSync->nonce
@@ -1657,8 +1655,7 @@ static void setupBindingFromConfig()
         memcpy(UID, config.GetUID(), UID_LEN);
     }
 
-    DBGLN("UID=(%u, %u, %u, %u, %u, %u) ModelId=%u",
-        UID[0], UID[1], UID[2], UID[3], UID[4], UID[5], config.GetModelId());
+    DBGLN("ModelId=%u", config.GetModelId());
 
     OtaUpdateCrcInitFromUid();
 }

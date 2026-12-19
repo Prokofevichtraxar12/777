@@ -11,8 +11,6 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <Update.h>
-#include <esp_partition.h>
-#include <esp_ota_ops.h>
 #include <soc/uart_pins.h>
 #else
 #include <ESP8266WiFi.h>
@@ -44,6 +42,7 @@
 #endif
 
 #include "WebContent.h"
+#include "WebOptions.h"
 
 #include "config.h"
 
@@ -190,15 +189,29 @@ static void putFile(AsyncWebServerRequest *request, uint8_t *data, size_t len, s
   }
 }
 
-static void getFile(AsyncWebServerRequest *request)
+static bool loadPublicOptions(JsonDocument &options)
 {
-  if (request->url() == "/options.json") {
-    request->send(200, "application/json", getOptions());
-  } else if (request->url() == "/hardware.json") {
-    request->send(200, "application/json", getHardware());
-  } else {
-    request->send(LittleFS, request->url().c_str(), "text/plain", true);
+  if (deserializeJson(options, getPrivateOptions()))
+    return false;
+  WebOptions::redact(options);
+  return true;
+}
+
+static void getPublicOptions(AsyncWebServerRequest *request)
+{
+  JsonDocument options;
+  if (!loadPublicOptions(options)) {
+    request->send(500);
+    return;
   }
+  String body;
+  serializeJson(options, body);
+  request->send(200, "application/json", body);
+}
+
+static void getHardwareFile(AsyncWebServerRequest *request)
+{
+  request->send(200, "application/json", getHardware());
 }
 
 static void HandleReboot(AsyncWebServerRequest *request)
@@ -234,19 +247,37 @@ static void HandleReset(AsyncWebServerRequest *request)
   scheduleRebootTime(100);
 }
 
+static bool persistOptions(const JsonDocument &options)
+{
+  String encoded;
+  const size_t length = measureJson(options);
+  return !options.overflowed() && encoded.reserve(length)
+    && serializeJson(options, encoded) == length && storePrivateOptions(encoded);
+}
+
 static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
 {
-  if (firmwareOptions.flash_discriminator != json["flash-discriminator"].as<uint32_t>()) {
+  if (!json["flash-discriminator"].is<uint32_t>() ||
+      firmwareOptions.flash_discriminator != json["flash-discriminator"].as<uint32_t>()) {
     request->send(409, "text/plain", "Mismatched device identifier, refresh the page and try again.");
     return;
   }
 
-  File file = LittleFS.open("/options.json", "w");
-  serializeJson(json, file);
-  file.close();
-  String options;
-  serializeJson(json, options);
-  setOptions(options);
+  JsonDocument options;
+  if (deserializeJson(options, getPrivateOptions())) {
+    request->send(500);
+    return;
+  }
+  WebOptions::merge(options, json.as<JsonObjectConst>());
+  if (!persistOptions(options)) {
+    request->send(500, "text/plain", "Could not save options");
+    return;
+  }
+  if (options["uid"].is<JsonArray>()) {
+    copyArray(options["uid"], firmwareOptions.uid, sizeof(firmwareOptions.uid));
+    firmwareOptions.hasUID = true;
+  }
+  strlcpy(firmwareOptions.home_wifi_password, options["wifi-password"] | "", sizeof(firmwareOptions.home_wifi_password));
   request->send(200);
 }
 
@@ -376,13 +407,15 @@ static void GetConfiguration(AsyncWebServerRequest *request)
   if (!exportMode)
   {
     JsonDocument options;
-    deserializeJson(options, getOptions());
+    if (!loadPublicOptions(options)) {
+      delete response;
+      request->send(500);
+      return;
+    }
     json["options"] = options;
   }
 
   const auto cfg = json["config"].to<JsonObject>();
-  const auto uid = cfg["uid"].to<JsonArray>();
-  copyArray(UID, UID_LEN, uid);
 
 #if defined(TARGET_TX)
   int button_count = 0;
@@ -628,19 +661,14 @@ static void WebUpdateButtonColors(AsyncWebServerRequest *request, JsonVariant &j
 */
 static void JsonUidToConfig(JsonVariant &json)
 {
-  const auto juid = json["uid"].as<JsonArray>();
-  size_t juidLen = constrain(juid.size(), 0, UID_LEN);
   uint8_t newUid[UID_LEN] = { 0 };
-
-  // Copy only as many bytes as were included, right-justified
-  // This supports 6-digit UID as well as 4-digit (OTA bound) UID
-  copyArray(juid, &newUid[UID_LEN-juidLen], juidLen);
+  if (!WebOptions::readUid(json["uid"], newUid))
+    return;
 
   if (memcmp(newUid, config.GetUID(), UID_LEN) != 0)
   {
     config.SetUID(newUid);
     config.Commit();
-    // Also copy it to the global UID in case the page is reloaded
     memcpy(UID, newUid, UID_LEN);
   }
 }
@@ -664,7 +692,8 @@ static void UpdateConfiguration(AsyncWebServerRequest *request, JsonVariant &jso
   long forceTlm = json["force-tlm"] | false;
   config.SetForceTlmOff(forceTlm != 0);
 
-  config.SetBindStorage((rx_config_bindstorage_t)(json["vbind"] | 0));
+  if (json["vbind"].is<uint8_t>())
+    config.SetBindStorage((rx_config_bindstorage_t)json["vbind"].as<uint8_t>());
   JsonUidToConfig(json);
 
   JsonArray pwm = json["pwm"].as<JsonArray>();
@@ -733,7 +762,7 @@ static void sendResponse(AsyncWebServerRequest *request, const String &msg, WiFi
 static void WebUpdateAccessPoint(AsyncWebServerRequest *request)
 {
   DBGLN("Starting Access Point");
-  String msg = String("Access Point starting, please connect to access point '") + wifi_ap_ssid + "' with password '" + wifi_ap_password + "'";
+  String msg = String("Access Point starting, please connect to access point '") + wifi_ap_ssid + "'";
   sendResponse(request, msg, WIFI_AP);
 }
 
@@ -745,35 +774,65 @@ static void WebUpdateConnect(AsyncWebServerRequest *request)
   sendResponse(request, msg, WIFI_STA);
 }
 
+// Start with the latest saved options, including changes awaiting a reboot.
+static bool saveHome(const char *ssid, const char *password, const String &onInterval)
+{
+  JsonDocument options;
+  if (deserializeJson(options, getPrivateOptions()))
+    return false;
+
+  if (*ssid) {
+    options["wifi-ssid"] = ssid;
+    options["wifi-password"] = password;
+  } else {
+    options.remove("wifi-ssid");
+    options.remove("wifi-password");
+  }
+  if (onInterval.isEmpty())
+    options.remove("wifi-on-interval");
+  else
+    options["wifi-on-interval"] = onInterval.toInt();
+  options["customised"] = true;
+  if (!persistOptions(options))
+    return false;
+
+  strlcpy(firmwareOptions.home_wifi_ssid, ssid, sizeof(firmwareOptions.home_wifi_ssid));
+  if (password != firmwareOptions.home_wifi_password)
+    strlcpy(firmwareOptions.home_wifi_password, password, sizeof(firmwareOptions.home_wifi_password));
+  firmwareOptions.wifi_auto_on_interval = onInterval.isEmpty() ? -1 : onInterval.toInt() * 1000;
+  return true;
+}
+
 static void WebUpdateSetHome(AsyncWebServerRequest *request)
 {
-  String ssid = request->arg("network");
-  String password = request->arg("password");
-  String onInterval = request->arg("wifi-on-interval");
-
-  DBGLN("Setting network %s", ssid.c_str());
-  strcpy(station_ssid, ssid.c_str());
-  strcpy(station_password, password.c_str());
-  if (request->hasArg("save")) {
-    strlcpy(firmwareOptions.home_wifi_ssid, ssid.c_str(), sizeof(firmwareOptions.home_wifi_ssid));
-    strlcpy(firmwareOptions.home_wifi_password, password.c_str(), sizeof(firmwareOptions.home_wifi_password));
-    firmwareOptions.wifi_auto_on_interval = (onInterval.isEmpty() ? -1 : onInterval.toInt()) * 1000;
-    saveOptions();
+  const bool save = request->hasArg("save");
+  const String ssid = save && !request->hasArg("network") ? String(firmwareOptions.home_wifi_ssid) : request->arg("network");
+  const String password = request->arg("password");
+  if (ssid.length() >= sizeof(station_ssid) || password.length() >= sizeof(station_password)) {
+    request->send(400, "text/plain", "Invalid network settings");
+    return;
   }
+  const char *effectivePassword = WebOptions::homePassword(ssid.c_str(), password.c_str(),
+    firmwareOptions.home_wifi_ssid, firmwareOptions.home_wifi_password);
+  if (save && !saveHome(ssid.c_str(), effectivePassword, request->arg("wifi-on-interval"))) {
+    request->send(500, "text/plain", "Could not save network settings");
+    return;
+  }
+  strlcpy(station_ssid, ssid.c_str(), sizeof(station_ssid));
+  strlcpy(station_password, effectivePassword, sizeof(station_password));
   WebUpdateConnect(request);
 }
 
 static void WebUpdateForget(AsyncWebServerRequest *request)
 {
   DBGLN("Forget network");
-  String onInterval = request->arg("wifi-on-interval");
-  firmwareOptions.home_wifi_ssid[0] = 0;
-  firmwareOptions.home_wifi_password[0] = 0;
-  firmwareOptions.wifi_auto_on_interval = (onInterval.isEmpty() ? -1 : onInterval.toInt()) * 1000;
-  saveOptions();
+  if (!saveHome("", "", request->arg("wifi-on-interval"))) {
+    request->send(500, "text/plain", "Could not forget network settings");
+    return;
+  }
   station_ssid[0] = 0;
   station_password[0] = 0;
-  String msg = String("Home network forgotten, please connect to access point '") + wifi_ap_ssid + "' with password '" + wifi_ap_password + "'";
+  String msg = String("Home network forgotten, please connect to access point '") + wifi_ap_ssid + "'";
   sendResponse(request, msg, WIFI_AP);
 }
 
@@ -783,20 +842,7 @@ static void WebUpdateHandleNotFound(AsyncWebServerRequest *request)
   { // If captive portal redirect instead of displaying the error page.
     return;
   }
-  String message = F("File Not Found\n\n");
-  message += F("URI: ");
-  message += request->url();
-  message += F("\nMethod: ");
-  message += (request->method() == HTTP_GET) ? "GET" : "POST";
-  message += F("\nArguments: ");
-  message += request->args();
-  message += F("\n");
-
-  for (uint8_t i = 0; i < request->args(); i++)
-  {
-    message += String(F(" ")) + request->argName(i) + F(": ") + request->arg(i) + F("\n");
-  }
-  AsyncWebServerResponse *response = request->beginResponse(404, "text/plain", message);
+  AsyncWebServerResponse *response = request->beginResponse(404, "text/plain", "File Not Found");
   response->addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
   response->addHeader("Pragma", "no-cache");
   response->addHeader("Expires", "-1");
@@ -934,50 +980,6 @@ static void WebUdpControl(AsyncWebServerRequest *request)
   }
 }
 #endif
-
-static size_t firmwareOffset = 0;
-static size_t getFirmwareChunk(uint8_t *data, size_t len, size_t pos)
-{
-  uint8_t *dst;
-  uint8_t alignedBuffer[7];
-  if ((uintptr_t)data % 4 != 0)
-  {
-    // If data is not aligned, read aligned byes using the local buffer and hope the next call will be aligned
-    dst = (uint8_t *)((uint32_t)alignedBuffer / 4 * 4);
-    len = 4;
-  }
-  else
-  {
-    // Otherwise just make sure len is a multiple of 4 and smaller than a sector
-    dst = data;
-    len = constrain((len / 4) * 4, 4, SPI_FLASH_SEC_SIZE);
-  }
-
-  ESP.flashRead(firmwareOffset + pos, (uint32_t *)dst, len);
-
-  // If using local stack buffer, move the 4 bytes into the passed buffer
-  // data is known to not be aligned so it is moved byte-by-byte instead of as uint32_t*
-  if ((void *)dst != (void *)data)
-  {
-    for (unsigned b=len; b>0; --b)
-      *data++ = *dst++;
-  }
-  return len;
-}
-
-static void WebUpdateGetFirmware(AsyncWebServerRequest *request) {
-  #if defined(PLATFORM_ESP32)
-  const esp_partition_t *running = esp_ota_get_running_partition();
-  if (running) {
-      firmwareOffset = running->address;
-  }
-  #endif
-  const size_t firmwareTrailerSize = 4096;  // max number of bytes for the options/hardware layout json
-  AsyncWebServerResponse *response = request->beginResponse("application/octet-stream", (size_t)ESP.getSketchSize() + firmwareTrailerSize, &getFirmwareChunk);
-  String filename = String("attachment; filename=\"") + (const char *)&target_name[4] + "_" + VERSION + ".bin\"";
-  response->addHeader("Content-Disposition", filename);
-  request->send(response);
-}
 
 static void HandleContinuousWave(AsyncWebServerRequest *request) {
   if (request->hasArg("radio")) {
@@ -1198,7 +1200,6 @@ static void startServices()
   server.on("/connect", WebUpdateConnect);
   server.on("/config", HTTP_GET, GetConfiguration);
   server.on("/access", WebUpdateAccessPoint);
-  server.on("/firmware.bin", WebUpdateGetFirmware);
 
   server.on("/update", HTTP_POST, WebUploadResponseHandler, WebUploadDataHandler);
   server.on("/update", HTTP_OPTIONS, corsPreflightResponse);
@@ -1211,8 +1212,8 @@ static void startServices()
   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Methods", "POST,GET,OPTIONS");
   DefaultHeaders::Instance().addHeader("Access-Control-Allow-Headers", "*");
 
-  server.on("/hardware.json", HTTP_GET | HTTP_POST, getFile, nullptr, putFile);
-  server.on("/options.json", HTTP_GET, getFile);
+  server.on("/hardware.json", HTTP_GET | HTTP_POST, getHardwareFile, nullptr, putFile);
+  server.on("/options.json", HTTP_GET, getPublicOptions);
   server.on("/reboot", HandleReboot);
   server.on("/reset", HandleReset);
   #if defined(TARGET_TX) && defined(PLATFORM_ESP32)
