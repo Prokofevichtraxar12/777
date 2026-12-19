@@ -4,7 +4,6 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include "device.h"
 #include "FHSS.h"
 #include "device.h" // PlatformIO does not discover this through include/common.h
 #include "common.h"
