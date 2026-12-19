@@ -9,6 +9,13 @@
 #include "OTA.h"
 #include <cassert>
 
+#if (defined(TARGET_TX) || defined(UNIT_TEST)) && defined(ZARNITSA_SLOW_LINK) && defined(ZN_FAST_MASK) && ZN_FAST_MASK
+#include "common.h"
+#define ZN_FAST_HYBRID
+static_assert(ZN_FAST_MASK > 0 && ZN_FAST_MASK <= 127 && __builtin_popcount(ZN_FAST_MASK) <= 4,
+              "ZN_FAST_MASK must select at most four of CH6..12");
+#endif
+
 static_assert(sizeof(OTA_Packet4_s) == OTA4_PACKET_SIZE, "OTA4 packet struct is invalid!");
 static_assert(sizeof(OTA_Packet8_s) == OTA8_PACKET_SIZE, "OTA8 packet struct is invalid!");
 
@@ -153,22 +160,72 @@ static void ICACHE_RAM_ATTR PackChannelDataHybridCommon(OTA_Packet4_s * const ot
 #endif /* !DEBUG_RCVR_LINKSTATS */
 }
 
-/**
- * Hybrid switches packet encoding for sending over the air
- *
- * Analog channels are reduced to 10 bits to allow for switch encoding
- * Switch[0] is sent on every packet.
- * A 3 bit switch index and 3-4 bit value is used to send the remaining switches
- * in a round-robin fashion.
- *
- * Inputs: channelData, stubbornAck
- * Outputs: OTA_Packet4_s, side-effects the sentSwitch value
- */
 // The next switch index to send, where 0=AUX2 and 6=AUX8
 static uint8_t Hybrid8NextSwitchIndex;
+
+static inline uint8_t ICACHE_RAM_ATTR Hybrid8SwitchToOta(const uint32_t *channelData, uint8_t index)
+{
+    const uint16_t ch = channelData[index + 5];
+    return index == 6 ? CRSF_to_N(ch, 16) : CRSF_to_SWITCH3b(ch);
+}
+
+#if defined(ZN_FAST_HYBRID)
+static struct
+{
+    volatile uint8_t warmup = 7;
+    uint8_t last[7] = {};
+    uint8_t cursor = 0;
+    uint16_t insertions = 0;
+    uint8_t count = 0;
+} fastHybrid;
+
+static void ICACHE_RAM_ATTR PrioritizeHybridChange(const uint32_t *channelData, uint8_t &index, uint8_t &value)
+{
+    // Keep the normal sweep during acquisition and for seven RC frames after
+    // link-up. With telemetry off the TX cannot observe a receiver joining.
+    const bool acquiring = ExpressLRS_currTlmDenom > 1 && connectionState != connected;
+    if (acquiring || fastHybrid.warmup)
+    {
+        fastHybrid.warmup = acquiring ? 7 : fastHybrid.warmup - 1;
+        fastHybrid.cursor = 0;
+    }
+    else if (fastHybrid.count < 4)
+    {
+        // Compare wire positions, not raw stick jitter. A second change before
+        // a turn replaces the first; never replay a queued, obsolete position.
+        uint8_t candidate = fastHybrid.cursor;
+        for (unsigned i = 0; i < 7; ++i)
+        {
+            if (ZN_FAST_MASK & (1U << candidate))
+            {
+                const uint8_t current = candidate == index ? value : Hybrid8SwitchToOta(channelData, candidate);
+                if (current != fastHybrid.last[candidate])
+                {
+                    index = candidate;
+                    value = current;
+                    fastHybrid.cursor = (candidate + 1) % 7;
+                    break;
+                }
+            }
+            candidate = (candidate + 1) % 7;
+        }
+    }
+
+    // Count extras in the preceding ten Hybrid RC frames. At most four in
+    // any eleven leaves seven ordinary turns, even with continuous movement.
+    const bool extra = index != Hybrid8NextSwitchIndex;
+    fastHybrid.count -= fastHybrid.insertions >> 9;
+    fastHybrid.count += extra;
+    fastHybrid.insertions = ((fastHybrid.insertions << 1) | extra) & 0x3ff;
+    fastHybrid.last[index] = value;
+}
+#endif
+
 #if defined(UNIT_TEST)
 void OtaSetHybrid8NextSwitchIndex(uint8_t idx) { Hybrid8NextSwitchIndex = idx; }
 #endif
+
+// Hybrid: sticks and ARM in every RC packet, plus one indexed AUX sample.
 void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, const uint32_t *channelData,
                                                 bool const stubbornAck)
 {
@@ -179,12 +236,10 @@ void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, 
     // If the two high bits are 0b11, the receiver knows it is the last switch and can use
     // that bit to store data
     uint8_t bitclearedSwitchIndex = Hybrid8NextSwitchIndex;
-    uint8_t value;
-    // AUX8 is High Resolution 16-pos (4-bit)
-    if (bitclearedSwitchIndex == 6)
-        value = CRSF_to_N(channelData[6 + 1 + 4], 16);
-    else
-        value = CRSF_to_SWITCH3b(channelData[bitclearedSwitchIndex + 1 + 4]);
+    uint8_t value = Hybrid8SwitchToOta(channelData, bitclearedSwitchIndex);
+#if defined(ZN_FAST_HYBRID)
+    PrioritizeHybridChange(channelData, bitclearedSwitchIndex, value);
+#endif
 
     ota4->rc.switches =
         stubbornAck << 6 |
@@ -193,8 +248,9 @@ void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, 
         // include the switch value
         value;
 
-    // update the sent value
-    Hybrid8NextSwitchIndex = (bitclearedSwitchIndex + 1) % 7;
+    // Insertions leave the ordinary turn pending.
+    if (bitclearedSwitchIndex == Hybrid8NextSwitchIndex)
+        Hybrid8NextSwitchIndex = (bitclearedSwitchIndex + 1) % 7;
 }
 
 /**
@@ -620,6 +676,9 @@ void OtaUpdateSerializers(OtaSwitchMode_e const switchMode, uint8_t packetSize)
         else
         {
             #if defined(TARGET_TX) || defined(UNIT_TEST)
+            #if defined(ZN_FAST_HYBRID)
+            fastHybrid.warmup = 7;
+            #endif
             OtaPackChannelData = &GenerateChannelDataHybrid8;
             #endif
             #if defined(TARGET_RX) || defined(UNIT_TEST)
