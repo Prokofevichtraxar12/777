@@ -669,7 +669,7 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
     return;
 
 #if defined(ZARNITSA_SLOW_LINK)
-  // All three rates use the same OTA format and antenna mode, but different SF.
+  // These rates use the same OTA format and antenna mode, but different SF.
   // Do not stage a model write or a deferred callback that can outlive ARM.
   const bool linked = RateLinkReady();
   setWarningFlag(LUA_FLAG_WARNING1, !linked);
@@ -815,11 +815,10 @@ static void recalculatePacketRateOptions(int minInterval)
         }
     }
 
-    // trim off trailing semicolons (assumes luastrPacketRates has at least 1 non-semicolon)
-    for (auto lastPos = strlen(luastrPacketRates)-1; luastrPacketRates[lastPos] == ';'; lastPos--)
-    {
-        luastrPacketRates[lastPos] = '\0';
-    }
+    // A handset can filter out even the slowest rate.
+    size_t length = strlen(luastrPacketRates);
+    while (length && luastrPacketRates[length - 1] == ';')
+        luastrPacketRates[--length] = '\0';
 }
 
 void TXModuleEndpoint::registerParameters()

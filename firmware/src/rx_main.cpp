@@ -1812,7 +1812,7 @@ static void EnterBindingMode()
     config.ReturnLoan();
     config.Commit();
 
-    // Binding uses 50Hz, and InvertIQ
+    // Binding uses the dedicated pair profile and InvertIQ.
     OtaCrcInitializer = OTA_VERSION_ID;
     OtaNonce = 0;
     InBindingMode = true;

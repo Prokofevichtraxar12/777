@@ -116,24 +116,23 @@ expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
 #endif
 #endif
 
+static inline uint8_t ICACHE_RAM_ATTR boundedRate(uint8_t index)
+{
+#if defined(ZARNITSA_SLOW_LINK)
+    return Zarnitsa::validRate(index);
+#else
+    return index < RATE_MAX ? index : RATE_MAX - 1;
+#endif
+}
+
 expresslrs_mod_settings_s * ICACHE_RAM_ATTR get_elrs_airRateConfig(uint8_t index)
 {
-    if (RATE_MAX <= index)
-    {
-        // Set to last usable entry in the array
-        index = RATE_MAX - 1;
-    }
-    return &ExpressLRS_AirRateConfig[index];
+    return &ExpressLRS_AirRateConfig[boundedRate(index)];
 }
 
 expresslrs_rf_pref_params_s * ICACHE_RAM_ATTR get_elrs_RFperfParams(uint8_t index)
 {
-    if (RATE_MAX <= index)
-    {
-        // Set to last usable entry in the array
-        index = RATE_MAX - 1;
-    }
-    return &ExpressLRS_AirRateRFperf[index];
+    return &ExpressLRS_AirRateRFperf[boundedRate(index)];
 }
 
 uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval)
@@ -196,9 +195,13 @@ uint8_t enumRatetoIndexSafe(expresslrs_RFrates_e const eRate)
     if (enumRatetoIndex(eRate, idx))
         return idx;
 
+#if defined(ZARNITSA_SLOW_LINK)
+    return Zarnitsa::defaultRate;
+#else
     // If 25Hz selected and not available, return the slowest rate available
     // else return the fastest rate available (500Hz selected but not available)
     return (eRate == RATE_LORA_900_25HZ) ? RATE_MAX - 1 : 0;
+#endif
 }
 
 // Connection state information
