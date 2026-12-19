@@ -99,6 +99,8 @@ def build(preset, generic=False):
     print('=== Сборка %s (%s) ===' % (preset, PRESETS[preset]['description']))
     env = os.environ.copy()
     env.pop('ZARNITSA_BINDING_ID', None)
+    if preset in ('tx12', 'micro1w'):
+        env['ZARNITSA_SINGLE_TX'] = '1'
     if generic:
         env['ZARNITSA_GENERIC_BUILD'] = '1'
     run([find_pio(), 'run', '-e', pio_env], cwd=FIRMWARE_DIR, env=env)

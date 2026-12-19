@@ -56,6 +56,8 @@ def fast_mask(cfg):
     mask = cfg.get("fast_mask", 0)
     if type(mask) is not int or not 0 <= mask <= 127 or bin(mask).count("1") > 4:
         raise ValueError("FAST_SWITCH: выберите до четырёх каналов CH6–12.")
+    if type(cfg.get("snapshot", False)) is not bool or (cfg.get("snapshot") and mask):
+        raise ValueError("SNAPSHOT заменяет Hybrid. Снимите флажки FAST_SWITCH.")
     return mask
 
 
@@ -83,6 +85,8 @@ def validate(cfg):
     if type(bind) is not int or bind not in BIND_RATES:
         errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц")
     for ch, labels in switch_assignments(cfg).items():
+        if cfg.get("snapshot") and ch == 9 and ("AUTO_TUNE" in labels or "CUSTOM_FREQ2" in labels):
+            errors.append("SNAPSHOT: CH9 двухпозиционный. Выберите другой канал для управления частотами.")
         if not 6 <= ch <= 12 and ("AUTO_TUNE" in labels or "CUSTOM_FREQ2" in labels):
             errors.append(f"CH{ch}: для {', '.join(labels)} нужен свободный AUX "
                           "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
@@ -142,6 +146,8 @@ def validate(cfg):
         if not 6 <= led_ch <= 12:
             errors.append("RELAY: выберите канал LED CH6..CH12")
         count, position = divmod(int(cfg.get("relay_led_pos", 31)), 10)
+        if cfg.get("snapshot") and count != (2 if led_ch == 9 else 3):
+            errors.append("SNAPSHOT: укажите для RELAY два положения на CH9, три на остальных AUX.")
         if not (1 <= count <= 9 and 1 <= position <= count):
             errors.append("RELAY: неверная позиция LED (например, 31, 32 или 33 для трёх положений)")
         if int(cfg.get("relay_led_mode", 0)) not in (0, 1):
@@ -197,6 +203,7 @@ def render(cfg):
     lines.append(f'-DCUSTOM_FREQ2="{low2},{high2},0,{code}"\n' if low2 else '!-DCUSTOM_FREQ2\n')
     mask = fast_mask(cfg)
     lines.append(f"-DZN_FAST_MASK={mask}\n" if mask else "!-DZN_FAST_MASK\n")
+    lines.append("-DZN_SNAPSHOT\n" if cfg.get("snapshot") else "!-DZN_SNAPSHOT\n")
 
     lines.append("-DLOCK_RATE_WHEN_ARMED\n")
 

@@ -42,6 +42,10 @@ inline const char *read(JsonVariantConst value, Values &out)
     }
     if (v[0] != 0 && v[0] != 17 && (v[0] < 6 || v[0] > 12))
         return "Choose Off, CH6 through CH12, or Always Auto.";
+#if defined(ZN_SNAPSHOT)
+    if (v[0] == 9)
+        return "Snapshot CH9 only has two positions. Choose another channel.";
+#endif
 
     constexpr uint32_t sync = 1UL << 12; // bin of the permanent midpoint hop
     const uint32_t first = bandMask(v[1], v[2]);

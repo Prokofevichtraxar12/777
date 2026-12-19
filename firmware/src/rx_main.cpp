@@ -18,6 +18,12 @@
 #include "msp.h"
 #include "msptypes.h"
 #include "options.h"
+#if defined(ZARNITSA_SLOW_LINK)
+#include "zarnitsa_trace.h"
+#if defined(ZN_SNAPSHOT)
+#include "zarnitsa_snapshot.h"
+#endif
+#endif
 
 #include "rx-serial/SerialIO.h"
 #include "rx-serial/SerialNOOP.h"
@@ -159,7 +165,7 @@ MeanAccumulator<int32_t, int8_t, -16> SnrMean;
 
 static uint8_t scanIndex;
 uint8_t ExpressLRS_nextAirRateIndex;
-int8_t SwitchModePending;
+volatile int8_t SwitchModePending;
 
 int32_t PfdPrevRawOffset;
 RXtimerState_e RXtimerState;
@@ -171,6 +177,10 @@ bool doStartTimer = false;
 
 static bool alreadyTLMresp = false;
 #if defined(ZARNITSA_SLOW_LINK)
+Zarnitsa::Trace Zarnitsa::trace;
+static volatile Zarnitsa::TraceKind traceKind = Zarnitsa::missed;
+static volatile bool traceHasRc = false;
+static volatile uint32_t traceRcMs = 0;
 static Zarnitsa::RateReadiness rateReadiness;
 #endif
 #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
@@ -886,8 +896,8 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     // For any serial drivers that need to send on a regular cadence (i.e. CRSF to betaflight)
     sendImmediateRC();
 
-#if defined(AUTO_TUNE)
 #if defined(ZARNITSA_SLOW_LINK)
+    int8_t noise = -128;
     // Tick now falls inside a packet. Read RSSI before changing frequency,
     // in the short gap following the completed uplink.
     if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport)
@@ -898,9 +908,25 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
         const int32_t late = int32_t(micros() - boundary);
         if (late >= -500 && Zarnitsa::quietWindow(late > 0 ? late : 0, ExpressLRS_currAirRate_Modparams->interval,
                                                 ExpressLRS_currAirRate_RFperfParams->TOA, lastPacketWasTelemetry))
-            AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
-    }
+        {
+            noise = Radio.GetRssiInst(SX12XX_Radio_1);
+#if defined(AUTO_TUNE)
+            AutoTune_RxNoise(noise);
 #endif
+        }
+    }
+    if (!InBindingMode && !firmwareOptions.is_airport)
+    {
+        const uint32_t now = millis();
+        const auto kind = lastPacketWasTelemetry ? Zarnitsa::telemetry :
+                          LQCalc.currentIsSet() ? traceKind : Zarnitsa::missed;
+        Zarnitsa::trace.record(now, OtaNonce, ExpressLRS_currAirRate_Modparams->interval,
+            ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(), noise,
+            traceHasRc ? Zarnitsa::traceAge(now - traceRcMs) : UINT16_MAX);
+    }
+    traceKind = Zarnitsa::missed;
+#endif
+#if defined(AUTO_TUNE)
     // Tick clears alreadyTLMresp and leaves the LQ bit unchanged for a
     // downlink. Remember the previous Tock's decision across that Tick.
     AutoTune_RxSlot(LQCalc.currentIsSet(), lastPacketWasTelemetry);
@@ -977,6 +1003,7 @@ void LostConnection(bool resumeRx)
 void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 {
 #if defined(ZARNITSA_SLOW_LINK)
+    traceHasRc = false;
     rateReadiness.cancel();
 #endif
 #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
@@ -1047,6 +1074,12 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_RC(OTA_Packet_s const * const otaPkt
     bool const channelDataComplete = OtaIsChannelDataComplete(ChannelData);
 #if defined(ZARNITSA_SLOW_LINK)
     rateReadiness.receivedRC(isArmed, channelDataComplete && connectionHasModelMatch && teamraceHasModelMatch);
+    if (channelDataComplete && connectionHasModelMatch && teamraceHasModelMatch)
+    {
+        traceRcMs = millis();
+        traceHasRc = true;
+        traceKind = Zarnitsa::rc;
+    }
 #endif
 
     // No channels packets to the FC or PWM pins if no model match
@@ -1176,6 +1209,14 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     // and hardware frontend for it. Ignore the mode switch if not valid.
     uint8_t proposedRateIdx;
     expresslrs_RFrates_e proposedRateEnum = (expresslrs_RFrates_e)otaSync->rfRateEnum;
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    if (otaSync->switchEncMode)
+    {
+        if ((otaSync->rfRateEnum & 0xc0) != 0xc0)
+            return false;
+        proposedRateEnum = (expresslrs_RFrates_e)Zarnitsa::snapshotRate(otaSync->rfRateEnum);
+    }
+#endif
     if (!enumRatetoIndex(proposedRateEnum, proposedRateIdx)
         || !isSupportedRFRate(proposedRateIdx))
     {
@@ -1233,6 +1274,10 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     // modelId = 0xff indicates modelMatch is disabled, the XOR does nothing in that case
     uint8_t modelXor = (~config.GetModelId()) & MODELMATCH_MASK;
     bool modelMatched = otaSync->UID5 == (UID[5] ^ modelXor);
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    if (modelMatched && otaSync->switchEncMode)
+        linkStats.uplink_TX_Power = Zarnitsa::snapshotPower(otaSync->rfRateEnum);
+#endif
     DBGVLN("MM %d", modelMatched);
 
     if (connectionState == disconnected
@@ -1286,6 +1331,13 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     // CTR keystream now turns the payload back into plaintext in place
     AirCrypto_CryptPacket(otaPktPtr);
 #endif
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    // Unpack's return value is an ACK, not a validity bit. Reject before
+    // updating LQ, channel ages or releasing an old RC frame to the FC.
+    if (otaPktPtr->std.type == PACKET_TYPE_RCDATA && OtaSwitchModeCurrent == smHybridOr16ch &&
+        (otaPktPtr->std.rc.switches & 63) == Zarnitsa::snapshotInvalid)
+        return false;
+#endif
 
     // The extEvent defines where TOCK timer ISR is to be synced to, i.e. where the packet period begins.
     // For rates where the TOA is longer than half the packet period schedule the TOCK for rougly 1x TOA before
@@ -1319,6 +1371,11 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
 #endif
     }
 
+#if defined(ZARNITSA_SLOW_LINK)
+    traceKind = otaPktPtr->std.type == PACKET_TYPE_RCDATA ? Zarnitsa::inhibited :
+                otaPktPtr->std.type == PACKET_TYPE_SYNC ? Zarnitsa::sync :
+                otaPktPtr->std.type == PACKET_TYPE_DATA ? Zarnitsa::data : Zarnitsa::control;
+#endif
     switch (otaPktPtr->std.type)
     {
     case PACKET_TYPE_RCDATA: //Standard RC Data Packet
@@ -2162,13 +2219,19 @@ static void updateSwitchMode()
     if (SwitchModePending <= 0)
         return;
 
-    OtaUpdateSerializers((OtaSwitchMode_e)(SwitchModePending - 1), ExpressLRS_currAirRate_Modparams->PayloadLength);
 #if defined(ZARNITSA_SLOW_LINK)
-    // The immediate serial ISR must never see reset channels while the
-    // previous mode's completeness flag is still cached.
+    // SYNC can cancel the pending change after the fast-path check.
+    // Apply decoder, mode and completeness together on the single-core RX.
     noInterrupts();
+    if (SwitchModePending <= 0)
+    {
+        interrupts();
+        return;
+    }
     rateReadiness.cancel();
+    traceHasRc = false;
 #endif
+    OtaUpdateSerializers((OtaSwitchMode_e)(SwitchModePending - 1), ExpressLRS_currAirRate_Modparams->PayloadLength);
     ChannelDataReset();
     OtaResetChannelDataComplete();
     SwitchModePending = 0;

@@ -13,8 +13,9 @@ import theme
 from bench_msp import Reader
 from config_gen import RATES, switch_assignments
 from devices import DEVICES
-from diagnostics import Passport, POSITIONS, twin
+from diagnostics import Passport, POSITIONS, position, twin
 from pages import accent_button, card, ghost_button, h1, muted
+from verify import LIMITS, analyze, describe, positions
 
 CHANNELS = ["Крен", "Тангаж", "Рыскание", "Газ"] + [f"CH{i}" for i in range(5, 13)]
 
@@ -44,20 +45,23 @@ class BenchPage(ctk.CTkScrollableFrame):
 
         panel = card(self)
         panel.pack(fill="x", pady=(0, 12))
-        h1(panel, "Паспорт пары  /  MSP по USB").pack(anchor="w", padx=16, pady=(12, 2))
-        muted(panel, "Без винтов. Газ внизу, ARM выключен. Выберите свободный трёхпозиционный AUX "
-                     "без функций ARM, режимов и исполнительных устройств. Только чтение MSP.",
+        h1(panel, "VERIFY  /  Betaflight по USB").pack(anchor="w", padx=16, pady=(12, 2))
+        muted(panel, "Снимите винты. Газ внизу, ARM выключен. Только чтение MSP. "
+                     "«Снять данные» — без движения. Для теста выберите выше свободный AUX, "
+                     "проверьте миксы и отключите исполнительные устройства. Не меняйте модель TX.",
               justify="left", wraplength=580).pack(anchor="w", padx=16)
         row = self._row(panel)
         self.port = ctk.CTkComboBox(row, width=135, values=[], fg_color=theme.BG_INPUT,
                                     border_color=theme.BORDER)
         self.port.pack(side="left")
         ghost_button(row, "Порты", self._ports, width=70).pack(side="left", padx=6)
-        accent_button(row, "Начать USB", self.start_usb, width=110).pack(side="left")
+        accent_button(row, "Снять данные", self.scan_usb, width=122).pack(side="left")
+        ghost_button(row, "Тест AUX", self.start_usb, width=94).pack(side="left", padx=(6, 0))
         ghost_button(row, "Стоп", self.stop, width=70).pack(side="left", padx=6)
         ghost_button(row, "Демо", self.start_demo, width=78).pack(side="right")
         self.message = self._note(panel)
         self.message.configure(text="Выберите порт контроллера или запустите демо без плат.")
+        self.evidence = self._note(panel)
         self.channels = []
         grid = self._row(panel)
         for i in range(12):
@@ -66,8 +70,10 @@ class BenchPage(ctk.CTkScrollableFrame):
                                  text_color=theme.TEXT, font=theme.FONT_BODY, corner_radius=6)
             field.grid(row=i // 4, column=i % 4, padx=2, pady=2, sticky="ew")
             self.channels.append(field)
-        muted(panel, "мкс · ниже — время с изменения ≥20 мкс (— нет изменения). "
-                     "Возраст принятых команд смотрите на RX → RC age (ms).",
+        self.stats = self._note(panel)
+        muted(panel, "мкс · ниже — минимум…максимум и время с изменения ≥20 мкс. "
+                     "Паузы опроса MSP — не потери пакетов. Возраст команд: RX → RC age (ms). "
+                     + LIMITS,
               wraplength=580, justify="left").pack(anchor="w", padx=16, pady=(0, 8))
         box = card(self)
         box.pack(fill="x")
@@ -76,6 +82,12 @@ class BenchPage(ctk.CTkScrollableFrame):
         ghost_button(row, "Повторить", self.replay, width=105).pack(side="left", padx=12)
         ghost_button(row, "Сохранить паспорт", self.export, width=160).pack(side="right")
         self.history = self._note(box)
+        ghost_button(box, "Журналы SELF-SCAN / BLACKBOX", self._lab).pack(
+            anchor="w", padx=16, pady=(0, 12))
+
+    def _lab(self):
+        from radio_lab import open_lab
+        open_lab(self)
 
     def _row(self, parent):
         row = ctk.CTkFrame(parent, fg_color="transparent")
@@ -96,30 +108,59 @@ class BenchPage(ctk.CTkScrollableFrame):
         if self.port.get() not in ports:
             self.port.set(ports[0] if ports else "")
 
+    def _selection(self):
+        # In-memory guard only. Never put the settings or key label in a report.
+        return (self.app.pages["devices"].selected_pair(), self.app.settings_error,
+                {k: v for k, v in self.app.cfg.items() if k != "binding_phrase"},
+                tuple(box.get() for box in self.selectors), id(self.app.pages["link"]),
+                self.port.get().strip())
+
+    def _invalidate(self):
+        self.stop()
+        self.run = self.report = None
+        self.evidence.configure(text="")
+        self.stats.configure(text="")
+        self.message.configure(text="Модель или профиль изменились. Повторите VERIFY.",
+                               text_color=theme.WARNING)
+        for i, field in enumerate(self.channels):
+            field.configure(text=f"{CHANNELS[i]}  —", text_color=theme.TEXT)
+
     def refresh(self, _value=None):
         pair = self.app.pages["devices"].selected_pair()
-        if not self.active and self.run and (pair != self.context["pair"] or _value is not None):
-            self.run = self.report = None
-            self.message.configure(text="Выбор изменился. Запустите новый тест.", text_color=theme.TEXT_MUTED)
-            for i, field in enumerate(self.channels):
-                field.configure(text=f"{CHANNELS[i]}  —", text_color=theme.TEXT)
-        self.title.configure(text="  →  ".join(DEVICES[name]["name"] for name in pair)
-                             if all(pair) else "Цифровой двойник")
         if _value is None:
             self._ports()
             self.replay()
+        if self.run and (self.selection != self._selection() or _value == "start"):
+            self._invalidate()
+        self.title.configure(text="  →  ".join(DEVICES[name]["name"] for name in pair)
+                             if all(pair) else "Цифровой двойник")
         rate, mode, ratio, aux = [box.get() for box in self.selectors]
+        alternative = "SNAPSHOT" if self.app.cfg.get("snapshot") else "Hybrid"
+        self.selectors[1].configure(values=["Wide", alternative])
+        if mode in ("Hybrid", "SNAPSHOT"):
+            self.selectors[1].set(alternative)
+            mode = "Hybrid"
         try:
             p = twin(pair, self.app.cfg, int(rate.split()[0]), mode, int(ratio[2:]), int(aux[2:]))
         except (ValueError, TypeError) as exc:
             self.summary.configure(text=str(exc), text_color=theme.DANGER)
             return None
         note = " FAST_SWITCH: верхняя оценка при непрерывном движении AUX." if p["priority"] else ""
+        if p.get("snapshot"):
+            mode = "SNAPSHOT"
+            note += " CH9 — двухпозиционный, остальные CH6–12 — трёхпозиционные."
+        loss = ""
+        warning = False
+        if "rc_loss_ms" in p and "margin_ms" in p:
+            warning = p["margin_ms"] < 0
+            loss = (f"RC с одной потерей: {p['rc_loss_ms']} мс · запас до порога "
+                    f"Betaflight 2026.12.2 (150 мс): {p['margin_ms']:+} мс. "
+                    + ("Внимание: порог превышен! " if warning else ""))
         self.summary.configure(text=(
-            f"SF{p['sf']} · в сценарии: RC до {p['rc_ms']} мс, {aux} до {p['aux_ms']} мс, "
-            f"с одной потерей — {p['loss_ms']} мс.\n"
+            f"{mode} · SF{p['sf']} · в сценарии: RC до {p['rc_ms']} мс, {aux} до {p['aux_ms']} мс, "
+            f"с одной потерей AUX — {p['loss_ms']} мс.\n{loss}"
             f"Сбор CH1–12 после паузы: до {p['reacquire_ms']} мс после синхронизации. "
-            "Это расчёт, не измерение связи." + note), text_color=theme.TEXT)
+            "Это расчёт, не измерение связи." + note), text_color=theme.WARNING if warning else theme.TEXT)
         return p
 
     def _verify(self):
@@ -133,7 +174,7 @@ class BenchPage(ctk.CTkScrollableFrame):
             cases = self.app.blackbox.replay()
             last = ""
             if cases:
-                ch, _, _, other, _ = cases[-1]
+                ch, _, _, other, _ = cases[-1][:5]
                 last = f" Последний: CH{ch} → CH{other}." if other else f" Последний: таймаут CH{ch}."
             self.history.configure(text=f"Повторено ошибок диагностики: {len(cases)}.{last} "
                                    "Для проверки исправления повторите тест USB.", text_color=theme.TEXT_MUTED)
@@ -144,10 +185,13 @@ class BenchPage(ctk.CTkScrollableFrame):
     def start_usb(self):
         self._begin(False)
 
+    def scan_usb(self):
+        self._begin(False, monitor=True)
+
     def start_demo(self):
         self._begin(True)
 
-    def _begin(self, demo):
+    def _begin(self, demo, monitor=False):
         if self.active:
             return
         if self.app._running or self.app.runner.busy or self.app._queue:
@@ -166,15 +210,17 @@ class BenchPage(ctk.CTkScrollableFrame):
             except (ValueError, TypeError):
                 self.message.configure(text="Проверьте назначения в «Связь».", text_color=theme.DANGER)
                 return
-            if assigned:
+            if assigned and not monitor:
                 self.message.configure(text=f"CH{model['channel']} занят: {', '.join(assigned)}. "
                                        "Для USB-теста выберите свободный AUX.", text_color=theme.DANGER)
                 return
-        self.report = None
-        self.demo = demo
-        self.run = Passport(model["channel"])
+        self.report = self.audit = None
+        self.demo, self.monitor = demo, monitor
+        self.run = Passport(model["channel"], positions(model))
+        self.selection = self._selection()
         self.context = dict(source="demo" if demo else "MSP", model=model,
-                            pair=self.app.pages["devices"].selected_pair())
+                            pair=self.selection[0], positions=self.run.positions,
+                            check="statistics" if monitor else "aux")
         for i, field in enumerate(self.channels):
             field.configure(text=f"{CHANNELS[i]}  —")
         if not demo:
@@ -190,45 +236,99 @@ class BenchPage(ctk.CTkScrollableFrame):
         self.active = True
         for selector in [*self.selectors, self.port]:
             selector.configure(state="disabled")
-        self.message.configure(text="Чтение состояния контроллера…", text_color=theme.ACCENT)
+        self.message.configure(text="Чтение состояния FC и назначений. Не двигайте переключатели.",
+                               text_color=theme.ACCENT)
         self._tick()
 
     def _tick(self):
         self.timer = None
+        if self._selection() != self.selection:
+            self._invalidate()
+            return
         now = time.monotonic_ns() // 1000000
         run = self.run
         try:
             if self.demo:
                 values = [1500, 1500, 1500, 1000, 1000] + [1000] * 7
                 if run.values:
-                    target = run.target if now - run.started >= 750 else (run.target - 1) % 3
-                    values[run.channel - 1] = 1000 + 500 * target
+                    values[run.channel - 1] = (1000 + 500 * run.target if now - run.started >= 750
+                                                else run.values[run.channel - 1])
             else:
                 values = self.reader.poll(now)
             if values is not None:
-                run.observe(now, values)
-                for i, field in enumerate(self.channels):
-                    age = "—" if run.changed[i] is None else f"{now - run.changed[i]} мс"
-                    field.configure(text=f"{CHANNELS[i]}  {run.values[i]} мкс\n{age}",
-                                    text_color=theme.ACCENT if i + 1 == run.channel else theme.TEXT)
-                if run.result != "waiting":
-                    self._finish()
-                    return
-                self.message.configure(text=("ДЕМО · " if self.demo else "USB · ") +
-                                       f"Шаг {len(run.steps)+1}/3 · CH{run.channel} → "
-                                       f"{POSITIONS[run.target]} · удерживайте 0,2 с")
+                self._sample(now, values)
         except (OSError, ValueError) as exc:
             self.stop()
-            self.message.configure(text=str(exc) if isinstance(exc, ValueError) else "Порт недоступен.",
+            self.evidence.configure(text="")
+            reason = str(exc) if isinstance(exc, ValueError) else "Порт недоступен."
+            self.message.configure(text=f"Проверка не завершена. {reason}",
                                    text_color=theme.DANGER)
             return
-        self.timer = self.after(50 if self.demo else 15, self._tick)
+        if self.active:
+            self.timer = self.after(50 if self.demo else 15, self._tick)
+
+    def _sample(self, now, values):
+        run = self.run
+        # Two recognized positions can be just 200 µs apart. Don't let a
+        # transition during inventory start a hold before the first prompt.
+        if not self.demo and not self.monitor and not self.audit and run.values:
+            index = run.channel - 1
+            initial, current = run.baseline[index], values[index]
+            if abs(current - initial) >= 250 or position(current) != position(initial):
+                raise ValueError("AUX изменился до начала теста. Проверьте модель TX.")
+        run.observe(now, values, monitor=self.monitor)
+        for i, field in enumerate(self.channels):
+            age = "—" if run.changed[i] is None else f"{now - run.changed[i]} мс"
+            field.configure(text=f"{CHANNELS[i]}  {run.values[i]} мкс\n"
+                                 f"{run.minimum[i]}…{run.maximum[i]} · {age}",
+                            text_color=theme.ACCENT if i + 1 == run.channel else theme.TEXT)
+        self.stats.configure(text=f"{'ДЕМО' if self.demo else 'MSP'} · отсчётов: {run.samples} · "
+                                  f"{now - run.first} мс · макс. пауза опроса: {run.max_gap} мс")
+        if run.incident:
+            self._finish()
+            return
+        if not self.demo and not self.audit:
+            if run.samples <= 2:
+                if run.samples == 2:
+                    self.reader.scan()
+                return
+            self.audit = analyze(self.reader, self.app.cfg, None if self.monitor else run.channel,
+                                 snapshot=self.context["model"]["snapshot"])
+            blocked = self.audit["conflicts"] or self.audit["unknown"]
+            self.evidence.configure(text=describe(self.audit),
+                                    text_color=theme.WARNING if blocked else theme.TEXT)
+            if not self.monitor and blocked:
+                self._finish()
+                return
+            run.started = now
+        if self.monitor:
+            self.message.configure(text="Сбор статистики MSP · 2 с. Не двигайте переключатели.")
+            if now - run.started >= 2000:
+                self._finish()
+        elif run.result != "waiting":
+            self._finish()
+        else:
+            self.message.configure(text=("ДЕМО · " if self.demo else "USB · ") +
+                                   f"Шаг {len(run.steps)+1}/{run.positions} · только CH{run.channel} → "
+                                   f"{POSITIONS[run.target]} · удерживайте 0,2 с")
 
     def _finish(self):
         run = self.run
         self.stop()
-        self.report = dict(self.context, result=run.result, steps=run.steps, incident=run.incident)
-        text = "3/3 положения подтверждены. Проверен только выбранный AUX."
+        result = run.result
+        color = theme.SUCCESS
+        text = f"Наблюдалось положений: {run.positions}/{run.positions}. Проверен только выбранный AUX."
+        if self.monitor or result == "waiting":
+            color = theme.WARNING
+            if self.audit["conflicts"]:
+                result, text = "conflict", "Конфликт назначений. Устраните его и повторите VERIFY."
+            elif self.audit["unknown"]:
+                result, text = "unknown", "Недостаточно данных. Не переключайте AUX."
+            else:
+                result, text = "statistics", "Снята статистика. Движение AUX не проверялось."
+                color = theme.TEXT
+        self.report = dict(self.context, result=result, steps=run.steps, incident=run.incident,
+                           statistics=run.statistics(), fc=self.audit)
         if run.incident:
             other = run.incident[3]
             text = f"Обнаружено движение CH{other}. Проверьте назначение AUX." if other else "Нет подтверждения за 15 с."
@@ -238,8 +338,9 @@ class BenchPage(ctk.CTkScrollableFrame):
                     self.replay()
                 except (OSError, ValueError, RecursionError):
                     text += " Не удалось записать журнал."
-        self.message.configure(text=("ДЕМО · " if self.demo else "USB · ") + f"CH{run.channel}: " + text,
-                               text_color=theme.DANGER if run.incident else theme.SUCCESS)
+        self.message.configure(text=("ДЕМО · " if self.demo else "USB · ") +
+                               ("" if self.monitor else f"CH{run.channel}: ") + text,
+                               text_color=theme.DANGER if run.incident else color)
 
     def stop(self):
         if not self.active:
@@ -256,6 +357,9 @@ class BenchPage(ctk.CTkScrollableFrame):
         self.message.configure(text="Тест остановлен. Данные не обновляются.", text_color=theme.TEXT_MUTED)
 
     def export(self):
+        if self.report and self._selection() != self.selection:
+            self._invalidate()
+            return
         if not self.report:
             self.history.configure(text="Сначала завершите тест USB или демо.", text_color=theme.WARNING)
             return

@@ -7,10 +7,13 @@
 #include "device.h"
 #include "logging.h"
 #include "SX1280_Regs.h"
+#include "SX1280_signal.h"
 #if defined(ZARNITSA_SLOW_LINK)
 #include "../firmware/lib/CONFIG/volatile_binding.h"
 #define RADIO_SNR_SCALE 4 // SX1280.h is not included in the native driver stub
 #include "zarnitsa_profiles.h"
+#include "zarnitsa_trace.h"
+#include <string>
 #endif
 
 static uint32_t nowMs;
@@ -169,6 +172,17 @@ static void reset(uint8_t denom = 16, bool startInAuto = true)
     ChannelData[6] = CRSF_CHANNEL_VALUE_MID;
     rx::AutoTune_Init();
     tx::AutoTune_Init();
+    // During a flash write the slot timer advances without SPI. Retuning
+    // at handoff must resolve exactly the normal hop, without advancing it.
+    for (unsigned i = 0; i < primaryBandCount; ++i)
+    {
+        FHSSsetCurrIndex(i);
+        const auto expected = FHSSgetNextFreq();
+        FHSSsetCurrIndex(i);
+        FHSSsetCurrIndex(FHSSgetCurrIndex() + 1);
+        assert(FHSSgetCurrFreq() == expected);
+        assert(FHSSgetCurrIndex() == (i + 1) % primaryBandCount);
+    }
     if (startInAuto)
     {
         // Quality and loss tests begin after the first manual -> AUTO switch.
@@ -601,6 +615,49 @@ static void testRateSelection()
 static void testMissedDisarm()
 {
     using namespace Zarnitsa;
+    for (uint8_t oldRatio : {2, 4, 8, 16})
+    for (uint8_t ratio : {2, 4, 8, 16})
+    for (unsigned start = 0; start < 256; ++start)
+    {
+        RatioRecovery recovery;
+        recovery.changed(oldRatio, ratio); // RX missed the first SYNC
+        assert(recovery.pending() == (ratio > oldRatio));
+        if (!recovery.pending())
+            continue;
+        RateReadiness receiver;
+        unsigned attempts = 0;
+        uint8_t echo;
+        bool maySend = false;
+        for (unsigned i = 1; i < 160 && recovery.pending(); ++i)
+        {
+            const uint8_t nonce = start + i;
+            if (nonce % ratio == 0)
+            {
+                if (receiver.reply(nonce, echo) && attempts >= 3) // drop first echo too
+                {
+                    recovery.confirm(echo + 1, nonce);
+                    assert(recovery.pending());
+                    recovery.confirm(echo, nonce);
+                }
+                continue;
+            }
+            if (maySend && recovery.due(nonce, ratio))
+            {
+                assert(nonce % oldRatio && nonce % 2);
+                recovery.poll(nonce);
+                if (++attempts > 1) receiver.poll(nonce); // drop first retry
+                maySend = false;
+            }
+            else if (maySend && serviceSlot(nonce, ratio))
+                maySend = false;
+            else
+            {
+                maySend = true;
+                receiver.receivedRC(false, true);
+            }
+        }
+        assert(attempts == 3 && !recovery.pending());
+    }
     assert(!handsetReady(0, 50000)); // no handset frame yet
     assert(handsetReady(1, 1000001) && !handsetReady(1, 1000002));
     assert(handsetReady(UINT32_MAX - 49, 50)); // micros() wrapped
@@ -714,11 +771,19 @@ static void testBenchChannels()
         for (auto &value : ChannelData)
             value = CRSF_CHANNEL_VALUE_UNSET;
         unsigned count = 0, last = 0, previous = 0, longest = 0, lost = 0;
+        bool maySend = true;
         for (unsigned slot = 0; slot < 512; ++slot)
         {
             OtaNonce = slot;
-            if (OtaNonce % denom == 0 || slot % 22 == 1)
+            if (OtaNonce % denom == 0)
                 continue;
+            if (maySend && Zarnitsa::serviceSlot(OtaNonce, denom) &&
+                !Zarnitsa::reserveWideRc(OtaNonce, denom, mode == smWideOr8ch, false))
+            {
+                maySend = false;
+                continue;
+            }
+            maySend = true;
             OTA_Packet_s frame = {};
             OtaPackChannelData(&frame, input, false);
             OtaGeneratePacketCrc(&frame);
@@ -741,14 +806,90 @@ static void testBenchChannels()
         }
         assert(count >= 3 && lost > longest);
         if (mode == smWideOr8ch && denom == 4 && selected == 6)
-            assert(longest == 32 && lost == 48); // 4571 / 6857 ms at 7 Hz
+            assert(longest == 16 && lost == 32);
     }
     OtaResetChannelDataComplete();
+}
+
+static std::string streamTrace(const Zarnitsa::Trace &log, size_t chunk)
+{
+    Zarnitsa::TraceStream stream(log, "RX");
+    std::string json;
+    uint8_t out[1024];
+    while (auto size = stream(out, chunk, json.size()))
+    {
+        assert(size <= chunk && json.size() < 16000);
+        json.append(reinterpret_cast<char *>(out), size);
+    }
+    return json;
 }
 
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    struct RegisterBus
+    {
+        uint8_t registers[2] = {0x15, 0x2a};
+        unsigned writes = 0;
+        uint8_t ReadRegister(uint16_t address, int radio)
+        {
+            assert(address == 0x891);
+            return registers[radio];
+        }
+        void WriteRegister(uint16_t address, uint8_t value, int radio)
+        {
+            assert(address == 0x891);
+            if (++writes == 2) registers[radio] = value; // drop first write
+        }
+    } bus;
+    assert(sx1280HighSensitivity(bus, 0) && bus.registers[0] == 0xd5);
+    assert(!sx1280HighSensitivity(bus, 1) && bus.registers[1] == 0x2a);
+    for (int raw = 0; raw <= 255; ++raw)
+        for (int snr = -128; snr <= 127; ++snr)
+            assert(sx1280PacketRssi(raw, snr) == std::max(-127, -raw / 2 + std::min(0, snr / 4)));
+    Trace log = {};
+    assert(streamTrace(log, 1).find("\"events\":[]}") != std::string::npos);
+    for (unsigned i = 0; i <= 256; ++i)
+        log.record(i, uint8_t(i), periodUs(14), 4, rc, 0, -128, traceAge(i));
+    const auto json = streamTrace(log, 1024);
+    assert(json == streamTrace(log, 1) && json == streamTrace(log, 47));
+    assert(json.find("\"total\":257,\"events\":[[1,1,14,4,1,0,-128,1],") != std::string::npos);
+    assert(json.find(",[256,0,14,4,1,0,-128,256]]}") != std::string::npos);
+    assert(traceAge(UINT32_MAX) == 65534 && traceAge(1U - UINT32_MAX) == 2);
+    for (unsigned hz : {7, 14, 24, 44})
+    {
+        const unsigned mixer = mixerPeriod(periodUs(hz), 5000);
+        assert(mixer >= 5000 && mixer < 6000 && periodUs(hz) % mixer < 32);
+        const unsigned bytes = 11520 / (1000000 / mixer) * 87 / 100;
+        assert(replyBudget(bytes, 27, 24) >= 15);
+        for (unsigned rx = 4; rx <= 64; ++rx)
+        {
+            const auto tx = replyBudget(bytes, rx, 24);
+            assert(!tx || (tx >= 10 && tx <= 24 && rx + tx <= bytes));
+        }
+    }
+    assert(replyBudget(50, 50, 24) == 0);
+    for (uint8_t denom : {4, 8, 16})
+    {
+        // For any single RC loss a wider gap is impossible even with the
+        // service queue permanently full. Check telemetry and nonce wrap.
+        unsigned last = 0, prev = 0, service = 0, longest = 0, loss = 0;
+        for (unsigned slot = 1; slot <= 1024; ++slot)
+        {
+            if (slot % denom == 0) continue;
+            if (serviceSlot(uint8_t(slot), denom))
+            {
+                assert(slot - service <= 8);
+                service = slot;
+                continue;
+            }
+            if (last) longest = std::max(longest, slot - last);
+            if (prev) loss = std::max(loss, slot - prev);
+            prev = last;
+            last = slot;
+        }
+        assert(longest == 2 && loss == (denom == 4 ? 4U : 3U));
+    }
     // Native millis() is fixed at zero. Seed old timestamps and verify that
     // even repeated values refresh exactly the switch present in this frame.
     for (auto mode : {smWideOr8ch, smHybridOr16ch})
@@ -797,6 +938,15 @@ static void testSlowLink()
         assert(mod.bw == SX1280_LORA_BW_0800 && mod.cr == SX1280_LORA_CR_LI_4_8);
         assert(mod.FHSShopInterval == 2 && mod.PayloadLength == 8 && mod.TLMinterval == TLM_RATIO_1_4);
         assert(interval == periodUs(rates[i]) && toa == airtimes[i]);
+        // SX1280 Rev 3.3 §7.4.4.3, implicit 8-byte LI 4/8, no radio CRC.
+        // Use quarter symbols to account for the 4.25-symbol overhead.
+        const uint32_t bits = sf[i] <= 10 ? 144 : 128;
+        const uint32_t perSymbol = sf[i] <= 10 ? sf[i] : sf[i] - 2;
+        const uint32_t symbols = mod.PreambleLen + (bits + perSymbol - 1) / perSymbol;
+        const uint64_t duration = (4 * symbols + 17) * (1ULL << sf[i]) * 1000000ULL;
+        const uint32_t minimumUs = (duration + 3249999) / 3250000; // 4 × 812500 Hz
+        assert(toa >= minimumUs && toa - minimumUs < 100);
+        assert(2 * minimumUs > interval); // halving BW wouldn't fit
         assert(quietWindow(100, interval, toa, false));
         assert(!quietWindow(0, interval, toa, true));
         assert(!quietWindow(interval / 2, interval, toa, false));

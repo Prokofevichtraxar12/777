@@ -68,8 +68,13 @@ static constexpr char tlmRatios[] = "Std;;;;;1:16;1:8;1:4;1:2";
 static constexpr char tlmRatios[] = "Std;Off;1:128;1:64;1:32;1:16;1:8;1:4;1:2;Race";
 #endif
 static constexpr char tlmRatiosMav[] = ";;;;;;;;1:2;";
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+static constexpr char switchmodeOpts4ch[] = "Wide;Snapshot";
+static constexpr char switchmodeOpts4chMav[] = ";Snapshot";
+#else
 static constexpr char switchmodeOpts4ch[] = "Wide;Hybrid";
 static constexpr char switchmodeOpts4chMav[] = ";Hybrid";
+#endif
 static constexpr char switchmodeOpts8ch[] = "8ch;16ch Rate/2;12ch Mixed";
 static constexpr char switchmodeOpts8chMav[] = ";16ch Rate/2;";
 static constexpr char antennamodeOpts[] = "Gemini;Ant 1;Ant 2;Switch";
@@ -391,7 +396,10 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
   setWarningFlag(LUA_FLAG_ISARMED, isArmed);
 #if defined(ZARNITSA_SLOW_LINK)
   const bool readyForRate = RateLinkReady();
-  if (readyForRate || isArmed)
+  const bool waitingRatio = connectionState == connected && connectionHasModelMatch && TlmRatioPending();
+  if (waitingRatio)
+    setWarningFlag(LUA_FLAG_WARNING1, !isArmed);
+  else if (readyForRate || isArmed)
     setWarningFlag(LUA_FLAG_WARNING1, !isArmed && (operatorRate.pending() || operatorRate.expired()));
   else if (connectionState == connected && !connectionHasModelMatch)
     setWarningFlag(LUA_FLAG_WARNING1, false); // do not mask Model Mismatch
@@ -404,7 +412,9 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
 #if defined(ZARNITSA_SLOW_LINK)
           if (i == LUA_FLAG_WARNING1)
           {
-            if (readyForRate)
+            if (waitingRatio)
+              warningInfo = "TLM: wait RX";
+            else if (readyForRate)
               warningInfo = operatorRate.expired() ? "Rate unchanged" : "Rate: wait RX";
 #if defined(ZARNITSA_AIR_CRYPTO) && defined(ZARNITSA_SESSION_LINK)
             else if (connectionState == connected && !SessionLink_IsActive())
@@ -772,7 +782,11 @@ void TXModuleEndpoint::SetSwitchMode(uint8_t idx)
   if (isDisconnected && !isMavlinkMode)
   {
     config.SetSwitchMode(idx);
+#if !defined(ZARNITSA_SLOW_LINK)
     OtaUpdateSerializers((OtaSwitchMode_e)config.GetSwitchMode(), ExpressLRS_currAirRate_Modparams->PayloadLength);
+#endif
+    // Zarnitsa's config commit applies the serializer with the RF timer
+    // stopped. Never reset the Snapshot cursor from the handset task.
   }
   else if (!isMavlinkMode) // No need to display warning as no switch change can be made while in Mavlink mode.
   {

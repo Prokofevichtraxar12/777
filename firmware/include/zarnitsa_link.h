@@ -9,7 +9,11 @@
 namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 4;
-constexpr uint8_t wireRevision = 4; // zn-link: new hop order, update TX and RX together
+#if defined(ZN_SNAPSHOT)
+constexpr uint8_t wireRevision = 5; // switchEncMode=1 means Snapshot, not Hybrid
+#else
+constexpr uint8_t wireRevision = 4;
+#endif
 
 // Personalised images already have a complete, locally provisioned UID.
 // The five-byte Bind payload is a request to restore it, never a partial UID.
@@ -42,6 +46,31 @@ constexpr uint8_t validRate(uint8_t index)
 constexpr uint32_t periodUs(uint8_t hz)
 {
     return (1000000UL + hz / 2) / hz;
+}
+
+// TIME: reserve every odd slot for control (every Wide AUX has an odd
+// turn). A dedicated telemetry slot at phase zero already breaks the RC
+// stream. Keep a guard on both sides, including across nonce wrap. At 1:2
+// there is no such slot; use the existing alternating sweep instead.
+constexpr bool serviceSlot(uint8_t nonce, uint8_t denom)
+{
+    return denom < 4 || (denom == 4 ? (nonce & 3) == 2 :
+                         (nonce & 3) == 0 && (nonce & (denom - 1)) != 0);
+}
+
+// Subdivide each RF period into nearly 5 ms mixer ticks, not an unrelated
+// 20 ms cadence. Respect the slower half-duplex CRSF UART limit.
+constexpr uint32_t mixerPeriod(uint32_t interval, uint32_t minimum)
+{
+    return interval < minimum ? minimum : interval / (interval / minimum);
+}
+
+// A long handset request consumes this window; it cannot borrow bytes
+// from the following RC period. Avoid switching direction for tiny tails.
+constexpr unsigned replyBudget(unsigned periodBytes, unsigned received, unsigned limit)
+{
+    return received + 10 > periodBytes ? 0 :
+           periodBytes - received < limit ? periodBytes - received : limit;
 }
 
 constexpr bool maySelect(uint8_t index, bool armed)
@@ -118,6 +147,42 @@ public:
 };
 
 #if defined(TARGET_TX) || defined(UNIT_TEST)
+// If RX missed a move from 1:4 to 1:8, *every* new service slot falls
+// inside its old downlink. An ordinary downlink is not an acknowledgement:
+// multiples of eight still work. Reuse the disarmed SYNC echo on an odd
+// uplink common to all ratios. Never spend odd slots in steady state.
+class RatioRecovery
+{
+    static constexpr uint32_t retry = 1, sent = 0x100;
+    std::atomic<uint32_t> state{0};
+
+public:
+    bool pending() const { return state.load() != 0; }
+
+    void changed(uint8_t previous, uint8_t next)
+    {
+        if (previous != next)
+            state.store(next >= 4 && ((previous > 1 && next > previous) || pending()) ? retry : 0);
+    }
+
+    bool due(uint8_t nonce, uint8_t denom) const
+    {
+        const uint32_t value = state.load();
+        // Pick a phase where normal service cannot occupy the prior uplink.
+        return (nonce & 3) == (denom == 4 ? 1 : 3) &&
+               (value == retry || (value >= sent && uint8_t(nonce - value) >= pollWindow));
+    }
+
+    void poll(uint8_t nonce) { state.store(sent | nonce); }
+
+    void confirm(uint8_t echo, uint8_t now)
+    {
+        uint32_t expected = sent | echo;
+        if (uint8_t(now - echo) >= 2 && uint8_t(now - echo) < pollWindow)
+            state.compare_exchange_strong(expected, 0);
+    }
+};
+
 // Model Match reads the live ID even before settings are committed. Reject
 // the command before publishing either copy, including the warm-boot ID.
 inline bool selectModel(unsigned id, unsigned count, bool armed, uint8_t &live, int *rtc = nullptr)

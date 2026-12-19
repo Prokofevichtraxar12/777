@@ -16,3 +16,6 @@ for mask in stock default 0 2 64 85 106; do
     "${CXX:-g++}" "${flags[@]}" "${args[@]}" ../tests/fast_switch.cpp lib/OTA/OTA.cpp lib/CRC/crc.cpp -o "$binary"
     "$binary"
 done
+"${CXX:-g++}" "${flags[@]}" -pthread -DZARNITSA_RATES -DZN_SNAPSHOT \
+    ../tests/snapshot.cpp lib/OTA/OTA.cpp lib/CRC/crc.cpp -o "$binary"
+"$binary"
