@@ -7,13 +7,17 @@ local ENTER, NEXT, PREV, EXIT = 1, 2, 3, 4
 local now, queue, screen, writes = 0, {}, {}, {}
 local pings, polls, reads, chunks, pops = 0, 0, 0, 0, 0
 local rate, ratio, power, pending = 2, 0, 1
+local txReads, deferRatio, waitingRatio = {}, false, false
+local showStd = false
 local busy, popup, protocol = false, nil, true
 
 local function fields()
   -- TXModuleParameters.cpp order/encoding for the first two slow-link fields.
+  local unit = showStd and ratio == 0 and (rate == 4 and " (1:8)" or " (1:4)") or ""
   return {
     bytes(0, 9, "Packet Rate", "7Hz;14Hz;24Hz;44Hz;3Hz", rate, 0, 4, 0, ""),
-    bytes(0, 9, "Telem Ratio", "Std;;;;;1:16;1:8;1:4;1:2", ratio, 0, 8, 0, ""),
+    ratio and bytes(0, 9, "Telem Ratio", "Std;;;;;1:16;1:8;1:4;1:2", ratio, 0, 8, 0, unit)
+          or bytes(0, 12, "Other", "Legacy"),
     bytes(0, 11, "TX Power", 4, 255),
     bytes(3, 9, "Max Power", "10;25;50", power, 0, 2, 0, "mW"),
     bytes(0, 9, "Locked", ";Hybrid", 1, 0, 1, 0, ""),
@@ -55,6 +59,7 @@ local function push(cmd, data)
       reply(0x2B, mock.chunk(RX, id, bytes(0, 12, "Receiver", "OK"), arg, 56))
     else
       assert(data[1] == TX)
+      if arg == 0 then txReads[#txReads+1] = id end
       if arg > 0 then
         chunks = chunks + 1
         reply(0x2B, {RADIO, RX, id, 0, 0}) -- unrelated device, same ID
@@ -67,12 +72,14 @@ local function push(cmd, data)
     if id == 0 then
       assert(arg == 0)
       polls = polls + 1
-      reply(0x2E, bytes(RADIO, TX, 1, 1, 44, pending and 17 or 1, pending and "Rate: wait RX" or ""))
+      local warning = pending and "Rate: wait RX" or waitingRatio and "TLM: wait RX"
+      reply(0x2E, bytes(RADIO, TX, 1, 1, 44, warning and 17 or 1, warning or ""))
     else
       if busy then return false end
       writes[#writes+1] = data
       if id == 1 then pending = arg
-      elseif id == 2 then ratio = arg
+      elseif id == 2 then
+        if not deferRatio then ratio = arg end
       elseif id == 4 then power = arg
       elseif id == 7 then
         local state = ({[1]=3, [4]=2, [5]=0, [6]=0})[arg]
@@ -232,4 +239,65 @@ settle()
 assert(screen["Zarnitsa 1"] and screen["44Hz"])
 tick(PREV)
 assert(screen["[EXIT]"] and tick(ENTER) ~= 0 and #writes == 9)
+
+-- The first field reload finishes before the paired RX replies. The
+-- subsequent status must refresh the rate AND its dependent Std suffix.
+showStd = true
+rate, ratio, writes, queue = 4, 0, {}, {}
+tick = start()
+settle()
+assert(screen["3Hz"] and screen["Std (1:8)"])
+for _, change in ipairs({{PREV, 3, "44Hz", "Std (1:4)"}, {NEXT, 4, "3Hz", "Std (1:8)"}}) do
+  local count = #writes
+  tick(ENTER)
+  tick(change[1])
+  tick(ENTER)
+  settle()
+  assert(pending == change[2] and not screen[change[3]])
+  txReads = {}
+  settle()
+  assert(#txReads == 0) -- still waiting; don't poll fields or resend
+  rate, pending = pending, nil
+  settle()
+  assert(screen[change[3]] and screen[change[4]] and #writes == count + 1)
+  assert(#txReads == 2 and txReads[1] == 1 and txReads[2] == 2)
+end
+
+-- At 3 Hz the first status can precede the first SYNC announcing a ratio.
+deferRatio = true
+tick(NEXT)
+tick(ENTER)
+tick(NEXT)
+tick(ENTER)
+settle()
+assert(screen["Std (1:8)"] and writes[3][4] == 5)
+waitingRatio = true
+settle()
+txReads = {}
+ratio, waitingRatio = writes[3][4], false
+settle()
+assert(screen["1:16"] and #writes == 3 and #txReads == 2)
+settle()
+assert(#txReads == 2) -- committed, no further reads
+
+-- An ignored ratio edit with no warning cannot poll forever.
+tick(ENTER)
+tick(NEXT)
+tick(ENTER)
+for i=1,8 do settle() end
+txReads = {}
+settle()
+assert(screen["1:16"] and #writes == 4 and #txReads == 0)
+
+-- Older TX menus may have no Telem Ratio at all; never assume its ID.
+ratio, queue = nil, {}
+tick = start()
+settle()
+tick(ENTER)
+tick(PREV)
+tick(ENTER)
+settle()
+rate, pending, txReads = pending, nil, {}
+settle()
+assert(screen["44Hz"] and screen.Legacy and #txReads == 1 and txReads[1] == 1)
 print("elrs: TX12 discovery, chunks, status, settings, readback, folders, commands, RX and exit OK")

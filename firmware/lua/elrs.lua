@@ -451,6 +451,10 @@ local function decodeField(id, data, offset)
   return field
 end
 
+local function isRateSelection(field)
+  return field.type == 9 and (field.name == "Packet Rate" or field.name == "Telem Ratio")
+end
+
 local function parseParameterInfoMessage(data)
   local fieldId = (fieldPopup and fieldPopup.id) or loadQ[#loadQ]
   if not fieldId or data[2] ~= deviceId or data[3] ~= fieldId or #data < 5 then return end
@@ -499,7 +503,8 @@ local function parseParameterInfoMessage(data)
       end
     else
       loadQ[#loadQ] = nil
-      if rateReadback and fieldId == rateReadback.id and field.value == rateReadback.value then
+      if rateReadback and fieldId == rateReadback.id and field.value == rateReadback.value
+          and elrsFlags % 32 < 16 then
         rateReadback = nil
       end
     end
@@ -529,10 +534,18 @@ local function parseElrsInfoMessage(data)
   local state = (elrsFlags % 2 == 1 and "C") or "-"
   goodBadPkt = string.format("%u/%u %s", badPkt, goodPkt, state)
   -- The TX may still be waiting for its paired RX on the first readback.
-  -- Once warning bit 4 clears, read the committed selection, never resend it.
+  -- Once warning bit 4 clears, refresh both selections: the Std suffix
+  -- depends on the live rate. Discover IDs from this TX, never resend a write.
   if rateReadback and not edit and not fieldPopup and #loadQ == 0 and newFlags % 32 < 16 then
-    loadQ[1] = rateReadback.id
-    fieldTimeout, rateReadback = 0, nil
+    for id = fields_count, 1, -1 do
+      local field = fields[id]
+      if field.parent == rateReadback.parent and isRateSelection(field) then
+        loadQ[#loadQ+1] = id
+      end
+    end
+    fieldTimeout = 0
+    rateReadback.polls = rateReadback.polls - 1
+    if rateReadback.polls == 0 then rateReadback = nil end
   end
 end
 
@@ -750,8 +763,11 @@ local function handleDevicePageEvent(event)
             edit = true
           elseif functions[field.type+1].save(field) then
             edit = nil
-            if deviceIsELRS_TX and field.name == "Packet Rate" then
-              rateReadback = field
+            if deviceIsELRS_TX and isRateSelection(field) then
+              -- A ratio edit can take three SYNCs (up to 8 s at 3 Hz)
+              -- without a wait flag. Bound retries on the 1 s status poll.
+              rateReadback = {id=field.id, parent=field.parent, value=field.value,
+                              polls=field.name == "Telem Ratio" and 10 or 1}
             end
             reloadRelatedFields(field)
           else
