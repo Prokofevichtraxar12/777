@@ -42,6 +42,15 @@ static uint8_t txRetries;      // TX: failed handshakes on this connection
 static bool wantCrypto;        // TX: offer encryption on the next arm
 static bool pendingCrypto;     // RX: the offered switch includes encryption
 static bool confirmedCrypto;   // TX: the RX agreed to encrypt
+static bool cryptoCapable = true; // RX: false when local mode forbids crypto (gemini)
+
+// Gemini telemetry spans two different payloads over the same slot; the slot
+// IV could only be reused (keystream reuse) or made ambiguous (the receiving
+// side cannot tell which copy arrived). Single-radio targets never set this.
+void SessionLink_SetCryptoCapable(bool capable)
+{
+    cryptoCapable = capable;
+}
 
 static SessionLinkRadioApplyCb radioApplyCb;
 
@@ -244,7 +253,7 @@ void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
     pendingNonce = unpackNonce(pkt);
     applyNonce = pkt->applyNonce;
 #if defined(ZARNITSA_AIR_CRYPTO)
-    pendingCrypto = pkt->fullDomain;
+    pendingCrypto = pkt->fullDomain && cryptoCapable;
 #else
     pendingCrypto = false;
 #endif
@@ -288,10 +297,12 @@ void ICACHE_RAM_ATTR SessionLink_MaybeApply(uint8_t nonce)
     reseed(seed, SessionLink_CrcXor(seed));
 #if defined(ZARNITSA_AIR_CRYPTO)
     // The anchor is the nonce grid point where the switch actually fired
-    // (identical on both sides), not necessarily applyNonce itself
+    // (identical on both sides), not necessarily applyNonce itself. The
+    // initiator applies one slot early, so its apply-tick packet gets a
+    // reserved IV instead of the IV 0 the peer will use a slot later
     if (initiator ? confirmedCrypto : pendingCrypto)
     {
-        AirCrypto_SessionStart(pendingNonce, nonce);
+        AirCrypto_SessionStart(pendingNonce, nonce, initiator);
         DBGLN("SessionLink: payload encryption active");
     }
 #endif

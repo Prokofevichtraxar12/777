@@ -227,6 +227,11 @@ static inline void checkGeminiMode()
     if (isDualRadio())
     {
         geminiMode = config.GetAntennaMode() || FHSSuseDualBand; // Force Gemini when in DualBand mode.  Whats the point of using a single frequency!
+#if defined(ZARNITSA_SESSION_LINK)
+        // Gemini telemetry spans two different payloads over one slot IV, so
+        // this unit must echo 0 to a crypto offer and stay on a plaintext session
+        SessionLink_SetCryptoCapable(!geminiMode);
+#endif
     }
 }
 
@@ -872,6 +877,11 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
 #endif
 
     OtaNonce++;
+#if defined(ZARNITSA_AIR_CRYPTO)
+    // The one per-slot nonce mutation on this side: the crypto slot counter
+    // must track it to stay in lockstep with the TX keystream
+    AirCrypto_NonceSync(OtaNonce);
+#endif
     HandleFHSS();
     updateDiversity();
     bool tlmSent = HandleSendDataDl();
