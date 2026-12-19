@@ -212,7 +212,9 @@ static uint8_t debugRcvrLinkstatsFhssIdx;
 
 bool BindingModeRequest = false;
 
+#if !defined(ZARNITSA_WIRED_RX)
 extern void setWifiUpdateMode();
+#endif
 void reconfigureSerial();
 
 uint8_t getLq()
@@ -1329,11 +1331,13 @@ void DataUlReceiveComplete()
     switch (DataUlBuffer[0])
     {
     case MSP_ELRS_SET_RX_WIFI_MODE: //0x0E
+#if !defined(ZARNITSA_WIRED_RX)
         // The MSP packet needs to be ACKed so the TX doesn't
         // keep sending it, so defer the switch to wifi
         deferExecutionMillis(500, []() {
             setWifiUpdateMode();
         });
+#endif
         break;
     case MSP_ELRS_MAVLINK_TLM: // 0xFD
         // raw mavlink data

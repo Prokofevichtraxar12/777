@@ -1,5 +1,26 @@
 #include "device.h"
 
+#if defined(ZARNITSA_WIRED_RX)
+#if !defined(PLATFORM_ESP8266) || !defined(TARGET_RX)
+#error "The wired Nano profile requires the ESP8285 RX target"
+#endif
+#include <ESP8266WiFi.h>
+
+// This device is also initialized when the hardware layout cannot be loaded.
+// No event, timeout, button callback, HTTP, DNS, mDNS or MSP/TCP server.
+bool webserverPreventAutoStart = true;
+static bool initialize()
+{
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_OFF);
+  WiFi.forceSleepBegin();
+  return true;
+}
+
+device_t WIFI_device = {
+  .initialize = initialize,
+};
+#else
 #include "deferred.h"
 
 #include <AsyncJson.h>
@@ -1440,3 +1461,4 @@ device_t WIFI_device = {
   .timeout = timeout,
   .subscribe = EVENT_CONNECTION_CHANGED
 };
+#endif // ZARNITSA_WIRED_RX

@@ -13,6 +13,7 @@ const char version[] = "1.2.3";
 const char version[] = {LATEST_VERSION, 0};
 #endif
 
+#if !defined(ZARNITSA_WIRED_RX)
 #if defined(TARGET_TX)
 const char *wifi_hostname = "elrs_tx";
 const char *wifi_ap_ssid = "ExpressLRS TX";
@@ -22,6 +23,7 @@ const char *wifi_ap_ssid = "ExpressLRS RX";
 #endif
 const char *wifi_ap_password = "expresslrs";
 const char *wifi_ap_address = "10.0.0.1";
+#endif
 
 #if defined(UNIT_TEST)
 char device_name[] = DEVICE_NAME;
@@ -215,10 +217,17 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
     {
         firmwareOptions.hasUID = false;
     }
+#if defined(ZARNITSA_WIRED_RX)
+    // Never import network credentials from a previous installation.
+    firmwareOptions.wifi_auto_on_interval = -1;
+    firmwareOptions.home_wifi_ssid[0] = '\0';
+    firmwareOptions.home_wifi_password[0] = '\0';
+#else
     int32_t wifiInterval = doc["wifi-on-interval"] | -1;
     firmwareOptions.wifi_auto_on_interval = wifiInterval == -1 ? -1 : wifiInterval * 1000;
     strlcpy(firmwareOptions.home_wifi_ssid, doc["wifi-ssid"] | "", sizeof(firmwareOptions.home_wifi_ssid));
     strlcpy(firmwareOptions.home_wifi_password, doc["wifi-password"] | "", sizeof(firmwareOptions.home_wifi_password));
+#endif
     #if defined(TARGET_TX)
     firmwareOptions.tlm_report_interval = doc["tlm-interval"] | 240U;
     firmwareOptions.fan_min_runtime = doc["fan-runtime"] | 30U;

@@ -13,13 +13,11 @@ milflasher — сборка и прошивка прошивки с AUTO_TUNE д
 """
 
 import argparse
-import gzip
 import json
 import os
 import shutil
 import subprocess
 import sys
-import tempfile
 
 FLASHER_DIR = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE_DIR = os.path.normpath(os.path.join(FLASHER_DIR, '..', 'firmware'))
@@ -34,9 +32,10 @@ PRESETS = {
     },
     'sb_nano': {
         'description': 'SpeedyBee Nano 2.4GHz RX',
-        'pio_env': 'Unified_ESP8285_2400_RX_via_UART',
+        'pio_env': 'Unified_ESP8285_2400_RX_via_UART_Wired',
         'target': 'speedybee.rx_2400.ss24d',
         'platform': 'esp8266',
+        'wired_rx': True,
     },
 }
 
@@ -72,11 +71,19 @@ def read_options_json(firmware_bin):
     unified-прошивки, чтобы переписать его обратно вместе с конфигурацией железа."""
     sys.path.insert(0, os.path.join(FIRMWARE_DIR, 'python'))
     from UnifiedConfiguration import findFirmwareEnd
-    with open(firmware_bin, 'r+b') as f:
+    with open(firmware_bin, 'rb') as f:
         end = findFirmwareEnd(f)
         f.seek(end + 128 + 16)  # product_name + device_name
         raw = f.read(512)
     return raw.split(b'\0', 1)[0].decode('utf-8') or '{}'
+
+
+def check_wired_image(preset, options):
+    if PRESETS[preset].get('wired_rx'):
+        opts = json.loads(options)
+        if (opts.get('wired-rx') is not True or opts.get('wifi-on-interval') != -1
+                or opts.keys() & {'uid', 'uid-obf', 'wifi-password', 'wifi-ssid'}):
+            die('нужна новая проводная сборка Nano без встроенной привязки')
 
 
 def build(preset, generic=False):
@@ -93,6 +100,7 @@ def build(preset, generic=False):
         die('не найден %s' % firmware_bin)
 
     options = read_options_json(firmware_bin)
+    check_wired_image(preset, options)
     run([sys.executable,
          os.path.join('python', 'UnifiedConfiguration.py'),
          '--target', PRESETS[preset]['target'],
@@ -157,6 +165,8 @@ def flash_uart(preset, port, erase):
     if not os.path.isfile(out_bin):
         die('сначала выполните: python milflasher.py build %s' % preset)
     bdir = build_dir(preset)
+    if PRESETS[preset].get('wired_rx'):
+        check_wired_image(preset, read_options_json(out_bin))
     if PRESETS[preset]['platform'] == 'esp32':
         for extra in ('bootloader.bin', 'partitions.bin', 'boot_app0.bin'):
             if not os.path.isfile(os.path.join(bdir, extra)):
@@ -180,39 +190,17 @@ def post_update(address, file_path, force):
 
 
 def flash_wifi(preset, address, force):
+    if PRESETS[preset].get('wired_rx'):
+        die('для SpeedyBee Nano доступна только проводная прошивка')
     out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
     if not os.path.isfile(out_bin):
         die('сначала выполните: python milflasher.py build %s' % preset)
 
-    upload_file = out_bin
-    tmp = None
-    if PRESETS[preset]['platform'] == 'esp8266':
-        # ESP8285 принимает только gzip-образ по WiFi
-        gz = out_bin + '.gz'
-        if not os.path.isfile(gz):
-            tmp = tempfile.NamedTemporaryFile(suffix='.gz', delete=False)
-            with open(out_bin, 'rb') as f_in, gzip.open(tmp.name, 'wb', compresslevel=9) as f_out:
-                shutil.copyfileobj(f_in, f_out)
-            gz = tmp.name
-        upload_file = gz
-
     print('=== Прошивка %s по WiFi ===' % preset)
-    print('Устройство должно быть в режиме WiFi-обновления (сеть ExpressLRS TX/RX).')
-    try:
-        result = post_update(address, upload_file, force)
-        status = result.get('status')
-        msg = result.get('msg', '')
-        if status == 'mismatch' and not force:
-            print('Несовпадение таргета, повтор с force=1...')
-            result = post_update(address, upload_file, True)
-            status = result.get('status')
-            msg = result.get('msg', '')
-        if status != 'ok':
-            die('устройство ответило: %s' % msg)
-        print('=== Успешно: %s ===' % msg)
-    finally:
-        if tmp is not None:
-            os.unlink(tmp.name)
+    result = post_update(address, out_bin, force)
+    if result.get('status') != 'ok':
+        die('устройство не подтвердило обновление')
+    print('=== Успешно ===')
 
 
 def main():
@@ -228,11 +216,13 @@ def main():
     parser.add_argument('--force', action='store_true', help='принудительная прошивка при несовпадении таргета (только WiFi)')
     args = parser.parse_args()
 
+    if args.wifi and (PRESETS[args.preset].get('wired_rx') or args.action in ('seal', 'flash-private')):
+        parser.error('для Nano и персональных образов используйте UART')
     if args.generic and args.action != 'build':
         parser.error('--generic доступен только для build')
     if args.action in ('seal', 'flash-private'):
-        if args.force or (args.action == 'flash-private' and not (args.wifi or args.port)):
-            parser.error('укажите --port или --wifi, без --force')
+        if args.force or (args.action == 'flash-private' and not args.port):
+            parser.error('укажите --port, без --force')
         sys.path.insert(0, os.path.join(FIRMWARE_DIR, 'python'))
         from private_firmware import process
         process(args, PRESETS[args.preset], build_dir(args.preset), OUT_DIR, uart_args)

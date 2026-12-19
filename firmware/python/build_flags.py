@@ -14,12 +14,13 @@ define = ""
 target_name = env.get('PIOENV', '').upper()
 
 isRX = True if '_RX_' in target_name else False
+wired_rx = target_name == "UNIFIED_ESP8285_2400_RX_VIA_UART_WIRED"
 generic = os.environ.get("ZARNITSA_GENERIC_BUILD") == "1"
 os.environ.pop("ZARNITSA_BINDING_ID", None)
 env.get("ENV", {}).pop("ZARNITSA_BINDING_ID", None)
 
 def check_generic_flag(flag):
-    if generic and re.search(r"-D\s*(?:MY_BINDING_PHRASE|MY_UID|UID_OBF_SALT|HOME_WIFI_\w+)\b", flag):
+    if (generic or wired_rx) and re.search(r"-D\s*(?:MY_BINDING_PHRASE|MY_UID|UID_OBF_SALT|HOME_WIFI_\w+)\b", flag):
         raise ValueError("Remove manual binding and WiFi credentials before building in Zarnitsa")
 
 def print_error(error):
@@ -206,6 +207,12 @@ build_flags.append("-DLATEST_COMMIT=" + get_git_sha())
 build_flags.append("-DLATEST_VERSION=" + get_version())
 build_flags.append("-DTARGET_NAME=" + re.sub("_VIA_.*", "", target_name))
 condense_flags()
+if wired_rx:
+    if "-DZARNITSA_WIRED_RX" not in build_flags:
+        raise ValueError("Wired RX builds require the network-free firmware profile")
+    build_flags = [f for f in build_flags if not f.startswith("-DAUTO_WIFI_ON_INTERVAL")]
+    json_flags["wifi-on-interval"] = -1
+    json_flags["wired-rx"] = True
 
 if '-DRADIO_SX127X=1' in build_flags or '-DRADIO_LR1121=1' in build_flags:
     # disallow setting 2400s for 900
