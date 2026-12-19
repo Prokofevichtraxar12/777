@@ -4,7 +4,7 @@ from struct import iter_unpack
 
 from bench_msp import (ADJUSTMENT_RANGES, API_VERSION, FC_VARIANT, FC_VERSION,
                        MODE_RANGES, MODE_RANGES_EXTRA, RX_MAP)
-from config_gen import switch_assignments, validate
+from config_gen import switch_assignments, validate_public
 
 
 # Permanent IDs, not positions in STATUS. Don't export custom FC names.
@@ -142,18 +142,11 @@ def analyze(reader, cfg, channel, *, snapshot=False):
         for ch in (aux + 5, control + 5):
             busy.setdefault(ch, set()).add(f"ADJ#{function}")
 
-    # A saved Snapshot profile must obey its switch restrictions even if
-    # the test AUX is unrelated. Check the public settings without a vault.
-    profile_errors = []
-    if cfg.get("snapshot"):
-        profile_errors = validate(dict(cfg, binding_phrase="VERIFY"))
-        conflicts.extend(profile_errors)
+    # Invalid assignments outside CH1–16 are absent from switch_assignments.
+    # They must still block a movement prompt, even for an unrelated AUX.
+    profile_errors = validate_public(cfg)
+    conflicts.extend(profile_errors)
     assignments = switch_assignments(cfg)
-    for ch, labels in assignments.items():
-        # TX_POWER reads handset channels locally, before OTA encoding.
-        max_channel = 16 if labels == ["TX_POWER"] else 12
-        if len(labels) > 1 or not 6 <= ch <= max_channel:
-            conflicts.append(f"CH{ch}: проверьте {', '.join(labels)} в «Связь».")
     for ch, names in busy.items():
         labels = assignments.get(wire(ch), [])
         if ch == channel:

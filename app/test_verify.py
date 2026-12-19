@@ -182,6 +182,10 @@ class VerifyTests(unittest.TestCase):
                 self.assertIn(7, audit["candidates"])
         self.assertTrue(analyze(port, dict(cfg, txpower_channel=7), 7)["conflicts"])
         self.assertTrue(analyze(port, dict(relay_enabled=True, relay_led_channel=13), 7)["conflicts"])
+        for invalid in (dict(cfg, txpower_channel=17), dict(relay_enabled=True, relay_led_channel=17)):
+            audit = analyze(port, invalid, 7)
+            self.assertTrue(audit["conflicts"])
+            self.assertFalse(audit["candidates"])
 
     def test_saved_snapshot_switches_must_match_their_position_counts(self):
         for settings in (

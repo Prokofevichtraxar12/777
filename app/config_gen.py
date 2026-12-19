@@ -76,6 +76,14 @@ def radio_plan(cfg):
 
 
 def validate(cfg):
+    errors = validate_public(cfg)
+    if not cfg.get("binding_phrase", "").strip():
+        errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")
+    return errors
+
+
+def validate_public(cfg):
+    """Shared checks for the build and the read-only bench, without vault access."""
     errors = []
     try:
         fast_mask(cfg)
@@ -94,9 +102,6 @@ def validate(cfg):
                           "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
         if len(labels) > 1:
             errors.append(f"CH{ch}: конфликт {', '.join(labels)}. Выберите разные переключатели.")
-    phrase = cfg.get("binding_phrase", "").strip()
-    if not phrase:
-        errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")
     callsign = cfg.get("callsign", "").strip()
     if callsign and not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", callsign):
         errors.append("Позывной: до 16 символов, латиница, цифры, _ и -")
