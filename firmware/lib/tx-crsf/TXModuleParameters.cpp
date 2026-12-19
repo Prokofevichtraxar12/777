@@ -61,7 +61,7 @@ static char vtxFolderDynamicName[] = "VTX Admin (OFF:C:1 Aux11 )";
 static char modelMatchUnit[] = " (ID: 00)";
 static char tlmBandwidth[] = " (xxxxxbps)";
 static constexpr char folderNameSeparator[2] = {' ',':'};
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+#if defined(ZARNITSA_SLOW_LINK)
 static constexpr char tlmRatios[] = "Std;;;;;1:16;1:8;1:4;1:2";
 #else
 static constexpr char tlmRatios[] = "Std;Off;1:128;1:64;1:32;1:16;1:8;1:4;1:2;Race";

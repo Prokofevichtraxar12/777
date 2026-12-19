@@ -527,7 +527,7 @@ TxConfig::SetRate(uint8_t rate)
 void
 TxConfig::SetTlm(uint8_t tlm)
 {
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+#if defined(ZARNITSA_SLOW_LINK)
     if (tlm != TLM_RATIO_STD && (tlm < TLM_RATIO_1_16 || tlm > TLM_RATIO_1_2))
         return;
 #endif
@@ -541,7 +541,7 @@ TxConfig::SetTlm(uint8_t tlm)
 void
 TxConfig::SetPower(uint8_t power)
 {
-    if (GetPower() != power)
+    if (m_model->power != power)
     {
         m_model->power = power;
         m_modified |= EVENT_CONFIG_MODEL_CHANGED;
@@ -551,7 +551,7 @@ TxConfig::SetPower(uint8_t power)
 void
 TxConfig::SetDynamicPower(bool dynamicPower)
 {
-    if (GetDynamicPower() != dynamicPower)
+    if (m_model->dynamicPower != dynamicPower)
     {
         m_model->dynamicPower = dynamicPower;
         m_modified |= EVENT_CONFIG_MODEL_CHANGED;

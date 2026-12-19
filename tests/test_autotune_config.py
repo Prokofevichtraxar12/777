@@ -23,11 +23,13 @@ class BuildEnv(dict):
         return False
 
 
-def build_flags(profile, extra="", *, metadata=False, native=False):
+def build_flags(profile, extra="", *, metadata=False, native=False, rx=False):
     """Run the real PlatformIO flag parser against the shipped defaults."""
     env = BuildEnv(PIOENV="Unified_ESP32_2400_TX_via_UART", BUILD_FLAGS=["-DZARNITSA_RATES"])
     if native:
         env.update(PIOENV="native", BUILD_FLAGS=[])
+    elif rx:
+        env.update(PIOENV="Unified_ESP8285_2400_RX_via_UART")
     with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
         os.symlink(ROOT / "firmware/user_defines.txt", "user_defines.txt")
         overrides = config_gen.render(profile) if profile is not None else ""
@@ -52,6 +54,15 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("-DLATEST_VERSION=" + ",".join(map(str, b"Zarnitsa 1")), flags)
         self.assertEqual(build_flags(dict(self.profile, dual_enabled=True), native=True),
                          build_flags(None, native=True))
+
+    def test_optional_controls_are_role_specific(self):
+        extra = '-DRELAY="0,0,0,8,31,0"\n-DTX_POWER="12,100,250"'
+        for rx in (True, False):
+            flags = build_flags(None, extra, rx=rx)
+            self.assertEqual(any(f.startswith("-DRELAY=") for f in flags), rx)
+            self.assertEqual(any(f.startswith("-DTX_POWER=") for f in flags), not rx)
+        with self.assertRaisesRegex(ValueError, "FAILSAFE"):
+            build_flags(None, '-DFAILSAFE="12,1000,1,1000"', rx=True)
 
     def test_pair_metadata_matches_effective_profile(self):
         for profile, extra, grid in (

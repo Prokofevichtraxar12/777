@@ -48,9 +48,12 @@ def check(board, image, private=False, grid=96):
     assert not options.keys() & {"wifi-password", "wifi-ssid", "zarnitsa-mask"}
     assert ("uid" in options) == private and bool(options.get("uid-obf")) == private
     role = "TX" if board["platform"] == "esp32" else "RX"
+    assert b"Zarnitsa 1" in image[:end]
+    assert ("Zarnitsa " + role).encode() in image[:end]
     if role == "TX":
         assert b"7Hz;14Hz;24Hz;44Hz\0" in image[:end]
-        for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input"):
+        assert b"Std;;;;;1:16;1:8;1:4;1:2\0" in image[:end]
+        for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input", b"Bind rate"):
             assert status in image[:end], f"Missing packet-rate status: {status!r}"
     else:
         assert b"RC age (ms)" in image[:end]

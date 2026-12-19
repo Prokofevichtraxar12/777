@@ -124,6 +124,11 @@ typedef struct {
                                         // FUTURE: Custom button actions
 } tx_config_t;
 
+#if defined(TX_POWER) && defined(TARGET_TX)
+extern uint8_t TxPower_Level(uint8_t fallback);
+extern bool TxPower_Dynamic(bool fallback);
+#endif
+
 class TxConfig : public BindphraseConfigurable
 {
 public:
@@ -141,15 +146,20 @@ public:
 #endif
     }
     uint8_t GetTlm() const {
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
-        // Old Off/Race and sparse telemetry settings cannot negotiate maps.
+#if defined(ZARNITSA_SLOW_LINK)
+        // Session, rate readiness and map changes all require feedback.
         if (m_model->tlm < TLM_RATIO_1_16 || m_model->tlm > TLM_RATIO_1_2)
             return TLM_RATIO_STD;
 #endif
         return m_model->tlm;
     }
+#if defined(TX_POWER) && defined(TARGET_TX)
+    uint8_t GetPower() const { return TxPower_Level(m_model->power); }
+    bool GetDynamicPower() const { return TxPower_Dynamic(m_model->dynamicPower); }
+#else
     uint8_t GetPower() const { return m_model->power; }
     bool GetDynamicPower() const { return m_model->dynamicPower; }
+#endif
     uint8_t GetBoostChannel() const { return m_model->boostChannel; }
     uint8_t GetSwitchMode() const {
 #if defined(ZARNITSA_SLOW_LINK)

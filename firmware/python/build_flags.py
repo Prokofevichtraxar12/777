@@ -317,6 +317,12 @@ build_flags.append("-DLATEST_COMMIT=" + get_git_sha())
 build_flags.append("-DLATEST_VERSION=" + get_version())
 build_flags.append("-DTARGET_NAME=" + re.sub("_VIA_.*", "", target_name))
 condense_flags()
+if "-DZARNITSA_RATES" in build_flags:
+    # Shared desktop config, but the GPIO assignment belongs only to the RX.
+    unused = "-DTX_POWER" if isRX else "-DRELAY"
+    build_flags[:] = [flag for flag in build_flags if flag.partition("=")[0] != unused]
+    if any(f.partition("=")[0] == "-DFAILSAFE" for f in build_flags):
+        raise ValueError("FAILSAFE overrides are unsupported. Configure and test the flight controller failsafe.")
 
 # Check the effective plan only after super_defines and domain overrides.
 check_radio_ranges()
