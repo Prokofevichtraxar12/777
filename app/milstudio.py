@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """«Зарница» — десктопное приложение для сборки и прошивки пары
-RadioMaster TX12 или BETAFPV Micro 1W (TX) + SpeedyBee Nano (RX) с функциями AUTO_TUNE,
+RadioMaster TX12 или BETAFPV Micro 1W (TX) + SpeedyBee или BETAFPV Nano (RX) с функциями AUTO_TUNE,
 LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY, FAILSAFE и TX_POWER.
 
 Запуск из репозитория:  python app/milstudio.py
@@ -99,7 +99,7 @@ class MilStudio(ctk.CTk):
         logo = ctk.CTkLabel(self.sidebar, text=APP_NAME.upper(), font=theme.FONT_TITLE,
                             image=self.emblem, compound="top", text_color=theme.TEXT)
         logo.pack(padx=theme.PAD, pady=(20, 4))
-        ctk.CTkLabel(self.sidebar, text="TX12 / BETAFPV Micro 1W\n+ SpeedyBee Nano",
+        ctk.CTkLabel(self.sidebar, text="TX12 / BETAFPV Micro 1W\nNano: SpeedyBee / BETAFPV",
                      font=theme.FONT_SMALL,
                      text_color=theme.TEXT_MUTED).pack(padx=theme.PAD, pady=(0, 16))
 
@@ -269,7 +269,7 @@ class MilStudio(ctk.CTk):
         self._start([preset], page)
 
     def flash_pair(self, page):
-        self._start((page.selected_tx(), "sb_nano"), page)
+        self._start(page.selected_pair(), page)
 
     def _start(self, presets, page=None, build=True):
         if not self._ensure_config(build):

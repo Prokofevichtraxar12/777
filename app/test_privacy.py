@@ -188,7 +188,7 @@ class OfflineTest(unittest.TestCase):
             self.assertTrue(app._ensure_config())
             app.runner = Mock(busy=False)
             devices = Mock()
-            devices.selected_tx.return_value = "tx12"
+            devices.selected_pair.return_value = ("tx12", "bf_nano")
             devices.use_wifi.return_value = False
             devices.selected_port.return_value = "COM8"
             devices.erase.return_value = False
@@ -201,7 +201,7 @@ class OfflineTest(unittest.TestCase):
             app.runner.flash_uart.assert_called_once_with(
                 "tx12", app.vault.firmware_key("example", "tx12"), "COM8", False)
             app._step_done(True, "flashed")
-            app.runner.build.assert_called_with("sb_nano")
+            app.runner.build.assert_called_with("bf_nano")
             app.vault.add_key("second", "a second phrase")
             app._step_done(True, "built")
             self.assertFalse(app._queue)
@@ -223,7 +223,7 @@ class OfflineTest(unittest.TestCase):
             self.assertFalse(app._ensure_config())
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
-    def test_pair_selector_targets_only_one_transmitter_and_nano(self):
+    def test_pair_selector_targets_only_selected_tx_and_rx(self):
         import milstudio
         from devices import DEVICES
         with (patch.object(milstudio, "app_dir", return_value=str(self.root)),
@@ -233,14 +233,16 @@ class OfflineTest(unittest.TestCase):
             page = app.pages["devices"]
             app._start = Mock()
             self.assertEqual(app.pages["link"].b1max.get(), 2500)
-            self.assertEqual(page.selected_tx(), "tx12")
-            for tx, other in (("micro1w", "tx12"), ("tx12", "micro1w")):
-                page.tx_name.set(DEVICES[tx]["name"])
-                page._show_transmitter(page.tx_name.get())
-                self.assertEqual(page.cards[tx].winfo_manager(), "pack")
-                self.assertFalse(page.cards[other].winfo_manager())
-                page.flash_pair()
-                app._start.assert_called_with((tx, "sb_nano"), page)
+            self.assertEqual(page.selected_pair(), ("tx12", "sb_nano"))
+            for tx in ("micro1w", "tx12"):
+                for rx in ("bf_nano", "sb_nano"):
+                    page.tx_name.set(DEVICES[tx]["name"])
+                    page.rx_name.set(DEVICES[rx]["name"])
+                    page._show_pair()
+                    visible = {key for key, frame in page.cards.items() if frame.winfo_manager()}
+                    self.assertEqual(visible, {tx, rx})
+                    page.flash_pair()
+                    app._start.assert_called_with((tx, rx), page)
 
 
 if __name__ == "__main__":

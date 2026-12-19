@@ -9,7 +9,7 @@ import customtkinter as ctk
 
 import theme
 from config_gen import GRID_MIN, GRID_MAX
-from devices import DEVICES, DEVICE_ORDER, TRANSMITTERS
+from devices import DEVICES, DEVICE_ORDER, RECEIVERS, TRANSMITTERS
 from backend import list_ports
 
 
@@ -81,37 +81,46 @@ class DevicesPage(ctk.CTkScrollableFrame):
         pair.pack(fill="x", pady=(0, theme.PAD))
         h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Выберите передатчик для SpeedyBee Nano. Профиль BETAFPV — только для "
-                    "Micro TX 2,4 ГГц 1 Вт. Выберите ключ и сохраните «Связь». Для .znfw нужны то же "
+        muted(pair, "Выберите TX и RX. Профиль Micro TX — только для версии 2,4 ГГц 1 Вт. "
+                    "У двух Nano разные настройки питания и мощности. "
+                    "Выберите ключ и сохраните «Связь». Для .znfw нужны то же "
                     "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
                     "передаётся открытым HTTP. На плате шифрование не включается.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         controls = ctk.CTkFrame(pair, fg_color="transparent")
         controls.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
-        self.tx_choices = {DEVICES[key]["name"]: key for key in TRANSMITTERS}
-        self.tx_name = tk.StringVar(value=DEVICES["tx12"]["name"])
-        ctk.CTkSegmentedButton(controls, values=list(self.tx_choices), variable=self.tx_name,
-                               selected_color=theme.ACCENT, selected_hover_color=theme.ACCENT_HOVER,
-                               text_color=theme.TEXT, command=self._show_transmitter).pack(side="left")
-        accent_button(controls, "Собрать и прошить пару", self.flash_pair, height=40).pack(side="right")
+        controls.grid_columnconfigure(1, weight=1)
+        self.choices = {DEVICES[key]["name"]: key for key in DEVICE_ORDER}
+        self.tx_name = tk.StringVar(value=DEVICES[TRANSMITTERS[0]]["name"])
+        self.rx_name = tk.StringVar(value=DEVICES[RECEIVERS[0]]["name"])
+        for row, (label, keys, var) in enumerate((("TX", TRANSMITTERS, self.tx_name),
+                                                  ("RX", RECEIVERS, self.rx_name))):
+            muted(controls, label).grid(row=row, column=0, padx=(0, 8))
+            ctk.CTkSegmentedButton(
+                controls, values=[DEVICES[key]["name"] for key in keys], variable=var,
+                selected_color=theme.ACCENT, selected_hover_color=theme.ACCENT_HOVER,
+                text_color=theme.TEXT, command=self._show_pair,
+            ).grid(row=row, column=1, sticky="ew", pady=2)
+        accent_button(controls, "Собрать и прошить пару", self.flash_pair, height=40).grid(
+            row=0, column=2, rowspan=2, padx=(theme.PAD, 0))
 
         for preset in DEVICE_ORDER:
             self._device_card(preset)
-        self._show_transmitter(self.tx_name.get())
+        self._show_pair()
 
-    def selected_tx(self):
-        return self.tx_choices[self.tx_name.get()]
+    def selected_pair(self):
+        return self.choices[self.tx_name.get()], self.choices[self.rx_name.get()]
 
-    def _show_transmitter(self, name):
-        for key in TRANSMITTERS:
-            self.cards[key].pack_forget()
-        self.cards[self.tx_choices[name]].pack(before=self.cards["sb_nano"], fill="x", pady=(0, theme.PAD))
+    def _show_pair(self, _name=None):
+        for frame in self.cards.values():
+            frame.pack_forget()
+        for key in self.selected_pair():
+            self.cards[key].pack(fill="x", pady=(0, theme.PAD))
 
     def _device_card(self, preset):
         dev = DEVICES[preset]
         frame = card(self)
         self.cards[preset] = frame
-        frame.pack(fill="x", pady=(0, theme.PAD))
 
         top = ctk.CTkFrame(frame, fg_color="transparent")
         top.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -297,7 +306,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.relay_var = tk.BooleanVar(value=cfg.get("relay_enabled", False))
         ctk.CTkSwitch(head, text="", variable=self.relay_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(relay, "LED SpeedyBee Nano (GPIO16) загорается на выбранной позиции "
+        muted(relay, "LED приёмника Nano (GPIO16) загорается на выбранной позиции "
                      "канала: маяк для поиска модели или индикатор режима. "
                      "Пока RELAY активен, LED не показывает статус связи.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)

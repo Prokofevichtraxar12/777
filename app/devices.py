@@ -22,7 +22,15 @@ DEVICES = {
         "description": "SpeedyBee Nano 2.4GHz RX",
         "wifi_hint": "Сеть ExpressLRS RX, пароль expresslrs",
     },
+    "bf_nano": {
+        "name": "BETAFPV Nano 2.4GHz",
+        "role": "Приёмник (RX)",
+        "chip": "ESP8285 + SX1280",
+        "description": "BETAFPV 2.4GHz Nano RX",
+        "wifi_hint": "Сеть ExpressLRS RX, пароль expresslrs",
+    },
 }
 
 TRANSMITTERS = ("tx12", "micro1w")
-DEVICE_ORDER = (*TRANSMITTERS, "sb_nano")
+RECEIVERS = ("sb_nano", "bf_nano")
+DEVICE_ORDER = (*TRANSMITTERS, *RECEIVERS)
