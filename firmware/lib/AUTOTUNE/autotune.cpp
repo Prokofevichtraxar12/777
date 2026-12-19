@@ -323,7 +323,7 @@ void AutoTune_Init()
 #endif
     uint16_t values[] = {autoTuneConfig.channel, autoTuneConfig.freqMin[0], autoTuneConfig.freqMax[0],
                          autoTuneConfig.freqMin[1], autoTuneConfig.freqMax[1], base[0], base[1]};
-#if defined(ZARNITSA_SLOW_LINK) && !defined(TARGET_NATIVE) && !defined(CUSTOM_FREQ2)
+#if defined(ZARNITSA_RADIO_OPTIONS)
     if (ZarnitsaGetRadioOverride(values))
     {
         autoTuneConfig.channel = values[0];
@@ -337,6 +337,17 @@ void AutoTune_Init()
 #if defined(ZARNITSA_SLOW_LINK)
     // Reject a peer with a different effective grid/plan (including a
     // one-sided Wi-Fi change) before accepting RC even on common SYNC hops.
+#if defined(Regulatory_Domain_EU_CE_2400)
+    // The web form clips compiled presets to the CE grid. Saving the same
+    // effective ranges must not change the tag.
+    for (unsigned i = 1; i < 7; i += 2)
+    {
+        if (values[i] && values[i] < 2400)
+            values[i] = 2400;
+        if (values[i + 1] > 2480)
+            values[i + 1] = 2480;
+    }
+#endif
     uint16_t profile[] = {3, channelCount, values[0], values[1], values[2], values[3],
                           values[4], values[5], values[6],
 #if defined(CUSTOM_FREQ2)

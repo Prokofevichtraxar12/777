@@ -40,6 +40,19 @@ bool FHSSremapActive, FHSSusePrimaryFreqBand = true, FHSSuseDualBand = false;
 uint16_t primaryBandCount;
 bool FHSSprobeActive, FHSSprobeSlot[FHSS_SEQUENCE_LEN];
 
+#if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
+#define ZARNITSA_RADIO_OPTIONS
+static bool useSaved;
+static bool ZarnitsaGetRadioOverride(uint16_t *values)
+{
+    if (!useSaved)
+        return false;
+    const uint16_t saved[] = {0, 2400, 2480, 0, 0, 2400, domain.freq_count == 96 ? 2480 : 2430};
+    memcpy(values, saved, sizeof(saved));
+    return true;
+}
+#endif
+
 namespace rx {
 unsigned long millis() { return nowMs; }
 #define TARGET_RX 1
@@ -950,11 +963,23 @@ static void testCrc()
     OTA_Packet_s sync{};
     sync.std.type = PACKET_TYPE_SYNC;
     OtaGeneratePacketCrc(&sync);
-    uint16_t different[] = {3, 96, 17, 2300, 2410, 0, 0, 0, 0, 0, 0, 0};
-    OtaSetRadioProfile(different, sizeof(different));
+    useSaved = true;
+    rx::AutoTune_Init();
+    assert(rx::autoTuneConfig.channel == 0 && rx::autoTuneConfig.freqMax[0] == 2480);
+    const auto savedTag = OtaCrcInitializer;
     auto mismatched = sync;
     assert(!OtaValidatePacketCrc(&mismatched));
+    tx::AutoTune_Init();
+    assert(OtaCrcInitializer == savedTag);
+    if (domain.freq_count != 96)
+    {
+        assert(FHSSremapActive);
+        for (unsigned i = 0; i < domain.freq_count; ++i)
+            assert(FHSSmapChannel(i) == sync_channel || FHSSmapChannel(i) < 30);
+    }
+    useSaved = false;
     rx::AutoTune_Init();
+    tx::AutoTune_Init();
     OtaUpdateCrcInitFromUid();
     assert(OtaValidatePacketCrc(&sync));
 #endif

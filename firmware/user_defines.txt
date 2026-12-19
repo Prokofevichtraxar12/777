@@ -53,6 +53,15 @@
 -DAUTO_TUNE="17,2100,2700,0,0"
 # Optional base range (min,max,0 in MHz); omit for stock FHSS. See RADIO.md.
 #-DCUSTOM_FREQ="2300,2410,0"
+# Alternative single-radio SWITCH profile: keep the default AUTO_TUNE line
+# for the timed map exchange, then enable BOTH lines below on both modules.
+# No adaptive masking or radio web overrides in this mode. 70 = CH7 selects
+# first / alternate / second; use 0 to alternate continuously (SYNC retained).
+#-DCUSTOM_FREQ="2400,2430,0"
+#-DCUSTOM_FREQ2="2455,2480,0,70"
+# FAST_SWITCH priority in Hybrid only: up to four bits, bit 0=CH6 ... bit 6=CH12.
+# Example: CH7. The default is zero (normal refresh order).
+#-DZN_FAST_MASK=2
 
 # The TX12 / Nano 2.4 GHz builds enable ZARNITSA_RATES in their target INIs:
 # Lua Packet Rate = 7/14/24/44 Hz, always locked while armed.
