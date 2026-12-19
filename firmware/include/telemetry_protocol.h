@@ -3,6 +3,9 @@
 #define ELRS4_DATA_DL_SHIFT 1
 #define ELRS4_DATA_DL_BYTES_PER_CALL 5
 #define ELRS4_DATA_DL_MAX_PACKAGES (255 >> ELRS4_DATA_DL_SHIFT)
+// An OTA4 CRSF message is at most 64 bytes, even with one byte per
+// fragment. 126 is neither a possible fragment, the end (0), nor RESYNC.
+#define ELRS4_DATA_DL_NO_FRAGMENT (ELRS4_DATA_DL_MAX_PACKAGES - 1)
 #define ELRS8_DATA_DL_BYTES_PER_CALL 10 // some of this is consumed by LinkStats buuuut....
 #define ELRS8_DATA_DL_SHIFT 3
 #define ELRS8_DATA_DL_MAX_PACKAGES (255 >> ELRS8_DATA_DL_SHIFT)
