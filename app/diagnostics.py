@@ -128,10 +128,13 @@ def verdict(expected, actual, other, elapsed, stable):
 class Passport:
     """Only observations are consumed. Never request ARM or a throttle change."""
 
-    def __init__(self, channel):
+    def __init__(self, channel, positions=3):
         if channel not in range(6, 13):
             raise ValueError("Нужен CH6–12.")
+        if positions not in (2, 3):
+            raise ValueError("Нужен двух- или трёхпозиционный переключатель.")
         self.channel = channel
+        self.positions = positions
         self.result = "waiting"
         self.steps = []
         self.targets = []
@@ -139,12 +142,20 @@ class Passport:
         self.changed = []
         self.held_since = None
         self.incident = None
+        self.samples = 0
+        self.max_gap = 0
+
+    def statistics(self):
+        if not self.samples:
+            return {}
+        return dict(samples=self.samples, duration_ms=self.previous - self.first,
+                    max_msp_gap_ms=self.max_gap, min_us=self.minimum, max_us=self.maximum)
 
     @property
     def target(self):
         return self.targets[len(self.steps)] if self.targets and self.result == "waiting" else None
 
-    def observe(self, now, values):
+    def observe(self, now, values, *, monitor=False):
         if self.result != "waiting":
             return
         if len(values) < 12 or any(not 750 <= v <= 2250 for v in values[:12]):
@@ -155,18 +166,34 @@ class Passport:
             raise ValueError("Остановлено: проверьте газ и ARM (CH5).")
         current = position(values[self.channel - 1])
         if not self.values:
-            if current < 0:
-                raise ValueError("Установите переключатель в одно из трёх положений.")
-            self.targets = [(current + i) % 3 for i in (1, 2, 3)]
+            if not monitor:
+                order = [0, 2] if self.positions == 2 else [0, 1, 2]
+                if current not in order:
+                    raise ValueError("Не распознано исходное положение AUX. Проверьте настройки TX.")
+                pivot = order.index(current) + 1
+                self.targets = order[pivot:] + order[:pivot]
             self.baseline = tuple(values[:12])
             self.last = list(self.baseline)
             self.changed = [None] * 12
+            self.minimum, self.maximum = list(self.baseline), list(self.baseline)
+            self.first = self.previous = now
             self.started = now
+        gap = now - self.previous
+        if gap > 300:
+            # Two distant samples don't prove that a position was held.
+            self.held_since = None
+        self.max_gap = max(self.max_gap, gap)
+        self.previous = now
+        self.samples += 1
         self.values = tuple(values[:12])
         for i, value in enumerate(self.values):
+            self.minimum[i] = min(self.minimum[i], value)
+            self.maximum[i] = max(self.maximum[i], value)
             if abs(value - self.last[i]) >= 20:
                 self.changed[i] = now
                 self.last[i] = value
+        if monitor:
+            return
         other = next((ch for ch in range(6, 13) if ch != self.channel and
                       abs(values[ch - 1] - self.baseline[ch - 1]) >= 250), 0)
         if current != self.target:
@@ -179,11 +206,13 @@ class Passport:
         if status == "ok":
             self.steps.append({"target": current, "observed_ms": elapsed - stable})
             self.started, self.held_since = now, None
-            if len(self.steps) == 3:
+            if len(self.steps) == self.positions:
                 self.result = "ok"
         elif status != "waiting":
             # Minimal counterexample for the classifier, not a raw RC log.
             self.incident = [self.channel, self.target, current, other, int(elapsed >= STEP_MS)]
+            if self.positions == 2:
+                self.incident.append(2)
             self.result = status
 
 
@@ -202,7 +231,8 @@ class BlackBox:
         if not isinstance(cases, list) or len(cases) > 100:
             raise ValueError("Повреждён журнал стенда.")
         for case in cases:
-            if (not isinstance(case, list) or len(case) != 5 or any(type(i) is not int for i in case)
+            if (not isinstance(case, list) or len(case) not in (5, 6) or any(type(i) is not int for i in case)
+                    or (len(case) == 6 and (case[5] != 2 or case[1] == 1))
                     or case[0] not in range(6, 13) or case[1] not in range(3)
                     or case[2] not in range(-1, 3) or case[3] not in (0, *range(6, 13))
                     or case[3] == case[0] or case[4] not in (0, 1) or not (case[3] or case[4])):
@@ -224,21 +254,24 @@ class BlackBox:
 
     def replay(self):
         cases = self._cases()
-        for ch, expected, actual, other, timeout in cases:
+        for case in cases:
+            ch, expected, actual, other, timeout = case[:5]
+            positions = case[5] if len(case) == 6 else 3
             # Drive the same state machine as the USB reader from a minimal
             # pair of synthetic samples, then exercise the corrected transition.
             values = [1000] * 12
-            values[ch - 1] = 1000 + 500 * ((expected - 1) % 3)
-            run = Passport(ch)
+            before = 2 - expected if positions == 2 else (expected - 1) % 3
+            values[ch - 1] = 1000 + 500 * before
+            run = Passport(ch, positions)
             run.observe(0, values)
             values[ch - 1] = (1000, 1500, 2000, 1300)[actual]
             if other:
                 values[other - 1] = 2000
             run.observe(STEP_MS if timeout else 100, values)
             fault = "mapping" if other else "timeout"
-            if run.result != fault or run.incident != [ch, expected, actual, other, timeout]:
+            if run.result != fault or run.incident != case:
                 raise ValueError(f"Повтор CH{ch}: пропущена ошибка {fault}.")
-            corrected = Passport(ch)
+            corrected = Passport(ch, positions)
             corrected.observe(0, run.baseline)
             values = list(run.baseline)
             values[ch - 1] = 1000 + 500 * expected
