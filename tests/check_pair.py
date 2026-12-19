@@ -59,7 +59,7 @@ def check(board, image, private=False, grid=96):
         if private:
             for status in (b"Restore Pair", b"TX crypto", b"Wait session"):
                 assert status in image[:end], f"Missing personalised TX field: {status!r}"
-        for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input", b"Bind rate"):
+        for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input", b"TLM: wait RX", b"Bind rate"):
             assert status in image[:end], f"Missing packet-rate status: {status!r}"
     else:
         assert b"RC age (ms)" in image[:end]

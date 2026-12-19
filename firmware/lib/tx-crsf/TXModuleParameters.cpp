@@ -396,7 +396,10 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
   setWarningFlag(LUA_FLAG_ISARMED, isArmed);
 #if defined(ZARNITSA_SLOW_LINK)
   const bool readyForRate = RateLinkReady();
-  if (readyForRate || isArmed)
+  const bool waitingRatio = connectionState == connected && connectionHasModelMatch && TlmRatioPending();
+  if (waitingRatio)
+    setWarningFlag(LUA_FLAG_WARNING1, !isArmed);
+  else if (readyForRate || isArmed)
     setWarningFlag(LUA_FLAG_WARNING1, !isArmed && (operatorRate.pending() || operatorRate.expired()));
   else if (connectionState == connected && !connectionHasModelMatch)
     setWarningFlag(LUA_FLAG_WARNING1, false); // do not mask Model Mismatch
@@ -409,7 +412,9 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
 #if defined(ZARNITSA_SLOW_LINK)
           if (i == LUA_FLAG_WARNING1)
           {
-            if (readyForRate)
+            if (waitingRatio)
+              warningInfo = "TLM: wait RX";
+            else if (readyForRate)
               warningInfo = operatorRate.expired() ? "Rate unchanged" : "Rate: wait RX";
 #if defined(ZARNITSA_AIR_CRYPTO) && defined(ZARNITSA_SESSION_LINK)
             else if (connectionState == connected && !SessionLink_IsActive())

@@ -117,6 +117,11 @@ bool Zarnitsa::readPairStats(PairStatsFrame &frame)
   return true;
 }
 
+bool TlmRatioPending()
+{
+  return ratioRecovery.pending();
+}
+
 bool ICACHE_RAM_ATTR RateLinkReady()
 {
   if (connectionState != connected || !connectionHasModelMatch || InBindingMode || ModelUpdatePending ||
