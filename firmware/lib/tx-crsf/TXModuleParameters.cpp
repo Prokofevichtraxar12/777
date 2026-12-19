@@ -368,13 +368,19 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
 
 #if defined(ZARNITSA_SLOW_LINK)
   if (RateLinkReady() || isArmed)
-    setWarningFlag(LUA_FLAG_WARNING1, false);
+    setWarningFlag(LUA_FLAG_WARNING1, !isArmed && (operatorRate.pending() || operatorRate.expired()));
+  else if (connectionState == connected && !connectionHasModelMatch)
+    setWarningFlag(LUA_FLAG_WARNING1, false); // do not mask Model Mismatch
 #endif
   for (int i = 7; i >= 0; i--)
   {
       if (luaWarningFlags & (1 << i))
       {
           warningInfo = messages[i];
+#if defined(ZARNITSA_SLOW_LINK)
+          if (i == LUA_FLAG_WARNING1 && RateLinkReady())
+            warningInfo = operatorRate.expired() ? "Rate unchanged" : "Rate: wait RX";
+#endif
           break;
       }
   }
@@ -662,7 +668,7 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
   const bool linked = RateLinkReady();
   setWarningFlag(LUA_FLAG_WARNING1, !linked);
   setWarningFlag(LUA_FLAG_ERROR_BAUDRATE, actualRate != idx);
-  operatorRate.select(actualRate, linked, isArmed);
+  operatorRate.select(actualRate, linked, isArmed, OtaNonce);
 #else
   const auto newModParams = get_elrs_airRateConfig(actualRate);
   uint8_t newSwitchMode = adjustSwitchModeForAirRate((OtaSwitchMode_e)config.GetSwitchMode(), newModParams->PayloadLength);

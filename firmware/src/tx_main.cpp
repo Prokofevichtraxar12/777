@@ -347,9 +347,19 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
         }
         break;
 
-#if defined(AUTO_TUNE)
+#if defined(AUTO_TUNE) || defined(ZARNITSA_SLOW_LINK)
       case PACKET_TYPE_AUTOTUNE:
+#if defined(ZARNITSA_SLOW_LINK)
+        if (otaPktPtr->std.autotune.kind == Zarnitsa::rateReadyKind)
+        {
+          if (RateLinkReady() && !isArmed)
+            operatorRate.confirm(otaPktPtr->std.autotune.applyNonce, OtaNonce);
+          break;
+        }
+#endif
+#if defined(AUTO_TUNE)
         AutoTune_TxReceive(&otaPktPtr->std.autotune);
+#endif
         break;
 #endif
     }
@@ -628,20 +638,23 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 #else
   const bool mapPending = false;
 #endif
-  const uint8_t requested = !isArmed && RateLinkReady() && !syncSpamCounter
-                          ? operatorRate.waiting(mapPending) : Zarnitsa::rateCount;
+  const bool canNegotiate = allowSpam && !dontSendChannelData && !isArmed && RateLinkReady() && !syncSpamCounter;
+  const bool poll = canNegotiate && !mapPending && operatorRate.startPoll(OtaNonce);
+  const uint8_t requested = canNegotiate ? operatorRate.waiting(mapPending) : Zarnitsa::rateCount;
   const bool rateSync = requested < Zarnitsa::rateCount;
 #else
   const bool allowSpam = true;
+  const bool poll = false;
   const bool rateSync = false;
 #endif
   const bool spam = (syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) &&
                     (NonceFHSSresult == 1 || NonceFHSSresult == 2);
-  if (allowSpam && (rateSync || spam))
+  if (allowSpam && (poll || rateSync || spam))
   {
     otaPkt.std.type = PACKET_TYPE_SYNC;
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
 #if defined(ZARNITSA_SLOW_LINK)
+    otaPkt.std.sync.ratePoll = poll;
     if (rateSync)
       otaPkt.std.sync.rfRateEnum = get_elrs_airRateConfig(requested)->enum_rate;
 #endif
@@ -813,6 +826,9 @@ void ICACHE_RAM_ATTR timerCallback()
   // Nonce advances on every timer tick
   if (!InBindingMode)
     OtaNonce++;
+#if defined(ZARNITSA_SLOW_LINK)
+  operatorRate.expire(OtaNonce);
+#endif
 
   // If HandleTLM has started Receive mode, TLM packet reception should begin shortly
   // Skip transmitting on this slot
@@ -840,6 +856,9 @@ void ICACHE_RAM_ATTR timerCallback()
 
 static void UARTdisconnected()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  operatorRate.cancel();
+#endif
   hwTimer::stop();
   setConnectionState(noCrossfire);
   // Since not going from connected -> disconnected, set LQ=0 to make sure the handset knows we stopped TXing when it comes back

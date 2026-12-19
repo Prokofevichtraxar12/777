@@ -35,31 +35,107 @@ constexpr uint8_t reverseRate(uint8_t index)
     return index < rateCount ? rateCount - 1 - index : rateCount;
 }
 
+// A poll is a normal SYNC at the *current* SF, never a request to disarm.
+// Only a subsequently decoded RC frame can authorize the receiver's reply.
+constexpr uint8_t rateReadyKind = 3; // distinct from map report/proposal/confirmation
+constexpr uint8_t pollWindow = 40; // > two 1:16 reply opportunities, below nonce half-range
+
+class RateReadiness
+{
+    enum Phase : uint8_t { idle, polled, ready };
+    Phase phase = idle;
+    uint8_t pollNonce = 0;
+
+public:
+    void cancel() { phase = idle; }
+
+    void poll(uint8_t nonce)
+    {
+        pollNonce = nonce;
+        phase = polled;
+    }
+
+    void receivedRC(bool armed, bool complete)
+    {
+        if (armed)
+            cancel();
+        else if (phase == polled && complete)
+            phase = ready;
+    }
+
+    bool reply(uint8_t now, uint8_t &echo)
+    {
+        if (uint8_t(now - pollNonce) >= pollWindow)
+            cancel();
+        if (phase != ready)
+            return false;
+        echo = pollNonce;
+        cancel();
+        return true;
+    }
+};
+
 #if defined(TARGET_TX) || defined(UNIT_TEST)
 // The handset, RF interrupt and main loop run independently. Keep a manual
 // choice out of the saved model until its last old-rate SYNC was sent.
 class RateRequest
 {
-    static constexpr uint32_t sent = 0x100;
+    // Atomic snapshot: rate index, phase, poll nonce. A late reply cannot
+    // resurrect a request cancelled by ARM or a disconnect.
+    static constexpr uint32_t queued = 0x100, polling = 0x200, ready = 0x300, sent = 0x400;
+    static constexpr uint32_t timedOut = rateCount + 1;
+    static constexpr uint32_t phaseMask = 0xff00;
     std::atomic<uint32_t> state{rateCount};
 
-public:
-    bool select(uint8_t index, bool linked, bool armed)
+    static constexpr uint32_t stamped(uint32_t phase, uint8_t index, uint8_t nonce)
     {
-        uint32_t empty = rateCount;
-        return linked && maySelect(index, armed) && state.compare_exchange_strong(empty, index);
+        return phase | index | (uint32_t(nonce) << 16);
+    }
+
+public:
+    bool select(uint8_t index, bool linked, bool armed, uint8_t now)
+    {
+        uint32_t empty = state.load();
+        return linked && maySelect(index, armed) && (empty == rateCount || empty == timedOut) &&
+               state.compare_exchange_strong(empty, stamped(queued, index, now));
+    }
+
+    bool pending() const { return (state.load() & phaseMask) != 0; }
+    bool expired() const { return state.load() == timedOut; }
+
+    bool startPoll(uint8_t nonce)
+    {
+        uint32_t expected = state.load();
+        return (expected & phaseMask) == queued &&
+               state.compare_exchange_strong(expected, stamped(polling, uint8_t(expected), nonce));
+    }
+
+    void confirm(uint8_t echo, uint8_t now)
+    {
+        uint32_t expected = state.load();
+        if ((expected & phaseMask) == polling && uint8_t(expected >> 16) == echo &&
+            uint8_t(now - echo) >= 2 && uint8_t(now - echo) < pollWindow)
+            state.compare_exchange_strong(expected, stamped(ready, uint8_t(expected), now));
+    }
+
+    void expire(uint8_t now)
+    {
+        uint32_t expected = state.load();
+        const uint32_t phase = expected & phaseMask;
+        if (phase && phase != sent && uint8_t(now - (expected >> 16)) >= pollWindow)
+            state.compare_exchange_strong(expected, timedOut);
     }
 
     uint8_t waiting(bool mapPending) const
     {
         const uint32_t value = state.load();
-        return !mapPending && value < rateCount ? value : rateCount;
+        return !mapPending && (value & phaseMask) == ready ? uint8_t(value) : rateCount;
     }
 
     void announced(uint8_t index)
     {
-        uint32_t expected = index;
-        if (index < rateCount)
+        uint32_t expected = state.load();
+        if ((expected & phaseMask) == ready && uint8_t(expected) == index)
             state.compare_exchange_strong(expected, sent | index);
     }
 
@@ -70,7 +146,7 @@ public:
         uint32_t value = state.load();
         if (!linked || armed)
             cancel();
-        else if (radioIdle && (value & sent) && state.compare_exchange_strong(value, rateCount))
+        else if (radioIdle && (value & phaseMask) == sent && state.compare_exchange_strong(value, rateCount))
             return uint8_t(value);
         return rateCount;
     }

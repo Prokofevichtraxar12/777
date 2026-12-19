@@ -187,15 +187,19 @@ static void testRateSelection()
             continue;
         reset(4);
         RateRequest request;
-        assert(!request.select(index, false, false)); // no matching link
-        assert(!request.select(index, true, true));
-        assert(request.select(index, true, false));
+        assert(!request.select(index, false, false, OtaNonce)); // no matching link
+        assert(!request.select(index, true, true, OtaNonce));
+        assert(request.select(index, true, false, OtaNonce));
+        assert(request.startPoll(1));
+        request.confirm(1, 4);
         request.cancel(); // ARM before TX_DONE
         request.announced(index);
         assert(request.take(true, false, true) == rateCount);
         for (bool armed : {true, false})
         {
-            assert(request.select(index, true, false));
+            assert(request.select(index, true, false, OtaNonce));
+            assert(request.startPoll(1));
+            request.confirm(1, 4);
             request.announced(index);
             assert(request.take(armed, armed, false) == rateCount); // ARM or lost link
             assert(request.take(true, false, true) == rateCount); // no delayed change
@@ -209,7 +213,7 @@ static void testRateSelection()
         assert(!rx::AutoTune_RxGetTelemetry(&map));
         assert(rx::AutoTune_RxGetTelemetry(&map));
         tx::AutoTune_TxReceive(&map);
-        assert(request.select(index, true, false));
+        assert(request.select(index, true, false, OtaNonce));
         assert(request.waiting(tx::AutoTune_TxPending()) == rateCount);
         assert(tx::AutoTune_TxGetConfirmation(&map));
         tx::AutoTune_TxConfirmationSent();
@@ -218,6 +222,26 @@ static void testRateSelection()
         tx::AutoTune_MaybeApply(OtaNonce);
         rx::AutoTune_MaybeApply(OtaNonce);
         checkMaps();
+        assert(request.waiting(false) == rateCount); // no receiver clearance yet
+        OTA_Packet_s poll = {};
+        poll.std.type = PACKET_TYPE_SYNC;
+        poll.std.sync.nonce = ++OtaNonce;
+        poll.std.sync.rfRateEnum = rfRates[current];
+        poll.std.sync.ratePoll = request.startPoll(OtaNonce);
+        OtaGeneratePacketCrc(&poll);
+        assert(OtaValidatePacketCrc(&poll) && poll.std.sync.ratePoll);
+        RateReadiness receiver;
+        receiver.poll(poll.std.sync.nonce);
+        OTA_Packet_s reply = {};
+        reply.std.type = PACKET_TYPE_AUTOTUNE;
+        reply.std.autotune.kind = rateReadyKind;
+        receiver.receivedRC(false, true);
+        OtaNonce += 3;
+        assert(receiver.reply(OtaNonce, reply.std.autotune.applyNonce));
+        OtaGeneratePacketCrc(&reply);
+        assert(OtaValidatePacketCrc(&reply) && reply.std.autotune.kind == rateReadyKind);
+        request.confirm(reply.std.autotune.applyNonce, OtaNonce);
+        assert(request.waiting(true) == rateCount);
         assert(request.waiting(tx::AutoTune_TxPending()) == index);
         assert(request.take(true, false, true) == rateCount); // no TX_DONE yet
         OTA_Packet_s sync = {};
@@ -234,6 +258,60 @@ static void testRateSelection()
         rx::AutoTune_ResetLink();
         assert(rx::activeMask == (rx::poolMask & ~1U) && !rx::candidate && !rx::sbSamples[0]);
         checkMaps();
+    }
+}
+
+static void testMissedDisarm()
+{
+    using namespace Zarnitsa;
+    for (uint8_t denom : {2, 4, 8, 16})
+    for (unsigned start = 224; start <= 255; ++start)
+    {
+        RateRequest request;
+        RateReadiness receiver;
+        uint8_t echo = 0;
+        assert(request.select(1, true, false, start));
+        assert(request.startPoll(start));
+        receiver.receivedRC(false, true); // stale DISARM before the poll
+        receiver.poll(start);
+        request.announced(1); // a TX_DONE without clearance must not release a rate
+        for (int elapsed = 1; elapsed <= pollWindow; ++elapsed)
+        {
+            const uint8_t now = start + elapsed;
+            request.expire(now);
+            if (now % denom == 0)
+            {
+                assert(!receiver.reply(now, echo)); // every post-poll DISARM was lost
+                request.confirm(start - 1, now); // old reply
+            }
+            assert(request.waiting(false) == rateCount);
+            assert(request.take(true, false, true) == rateCount);
+        }
+        assert(request.expired() && !request.pending());
+        request.confirm(start, start + pollWindow);
+        assert(request.expired());
+
+        const uint8_t retry = start + pollWindow + 1;
+        assert(request.select(1, true, false, retry));
+        assert(request.startPoll(retry));
+        receiver.poll(retry);
+        receiver.receivedRC(false, false); // channels incomplete / model mismatch
+        assert(!receiver.reply(retry + 2, echo));
+        receiver.receivedRC(true, true);
+        receiver.receivedRC(false, true);
+        assert(!receiver.reply(retry + 4, echo)); // ARM invalidates even after DISARM
+        request.cancel();
+        request.confirm(retry, retry + 4);
+        assert(!request.pending());
+
+        assert(request.select(2, true, false, retry));
+        assert(request.startPoll(retry));
+        receiver.poll(retry);
+        receiver.receivedRC(false, true);
+        assert(receiver.reply(retry + 4, echo) && echo == retry);
+        assert(!receiver.reply(retry + 8, echo));
+        request.expire(retry + pollWindow); // reply lost
+        assert(request.expired() && request.waiting(false) == rateCount);
     }
 }
 
@@ -690,6 +768,7 @@ int main()
 {
 #if defined(ZARNITSA_SLOW_LINK)
     testRateSelection();
+    testMissedDisarm();
     testSlowLink();
     testNoise();
     testFullDomain();

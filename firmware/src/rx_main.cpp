@@ -169,6 +169,9 @@ bool doStartTimer = false;
 ///////////////////////////////////////////////
 
 static bool alreadyTLMresp = false;
+#if defined(ZARNITSA_SLOW_LINK)
+static Zarnitsa::RateReadiness rateReadiness;
+#endif
 #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
 static bool lastPacketWasTelemetry = false;
 #endif
@@ -512,6 +515,18 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         {
             otaPkt.std.autotune = autoTunePkt;
         }
+    }
+    else
+#endif
+#if defined(ZARNITSA_SLOW_LINK)
+    // Preserve map deadlines. A readiness echo uses one otherwise ordinary
+    // downlink and does not advance the LINKSTATS/DATA rotation.
+    if (!isArmed && connectionHasModelMatch && !SwitchModePending &&
+        !config.GetForceTlmOff() && !firmwareOptions.is_airport &&
+        rateReadiness.reply(OtaNonce, otaPkt.std.autotune.applyNonce))
+    {
+        otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+        otaPkt.std.autotune.kind = Zarnitsa::rateReadyKind;
     }
     else
 #endif
@@ -872,6 +887,9 @@ void LostConnection(bool resumeRx)
     LPF_Offset.init(0);
     LPF_OffsetDx.init(0);
     alreadyTLMresp = false;
+#if defined(ZARNITSA_SLOW_LINK)
+    rateReadiness.cancel();
+#endif
     OtaResetChannelDataComplete();
 
     if (!InBindingMode)
@@ -897,6 +915,9 @@ void LostConnection(bool resumeRx)
 
 void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    rateReadiness.cancel();
+#endif
 #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
     lastPacketWasTelemetry = false;
 #endif
@@ -963,6 +984,9 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_RC(OTA_Packet_s const * const otaPkt
     DataDlSender.ConfirmCurrentPayload(telemetryConfirmValue);
 
     bool const channelDataComplete = OtaIsChannelDataComplete(ChannelData);
+#if defined(ZARNITSA_SLOW_LINK)
+    rateReadiness.receivedRC(isArmed, channelDataComplete && connectionHasModelMatch && teamraceHasModelMatch);
+#endif
 
     // No channels packets to the FC or PWM pins if no model match
     if (connectionHasModelMatch && channelDataComplete)
@@ -1169,6 +1193,12 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
         return true;
     }
 
+#if defined(ZARNITSA_SLOW_LINK)
+    // The poll does not change isArmed. Only a subsequent RC packet can do so.
+    if (otaSync->ratePoll && proposedRateIdx == ExpressLRS_currAirRate_Modparams->index &&
+        connectionState == connected && modelMatched && teamraceHasModelMatch && !InBindingMode)
+        rateReadiness.poll(otaSync->nonce);
+#endif
     return false;
 }
 
