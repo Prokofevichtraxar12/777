@@ -58,20 +58,19 @@ class Runner:
     def _milflasher(self):
         return os.path.join(self.repo_root, "flasher", "milflasher.py")
 
-    def run(self, argv, summary):
+    def run(self, argv, summary, *, binding_id=None):
         if self.busy:
             self.on_line("!! Дождитесь завершения текущей операции")
             return False
         cmd = [python_exe(), self._milflasher()] + argv
-        self.on_line("$ " + " ".join(os.path.basename(c) if i < 2 else c
-                                     for i, c in enumerate(cmd)))
+        self.on_line("→ " + summary)
         self._thread = threading.Thread(target=self._worker,
-                                        args=(cmd, summary), daemon=True)
+                                        args=(cmd, summary, binding_id), daemon=True)
         self._thread.start()
         return True
 
-    def build(self, preset):
-        return self.run(["build", preset], "Сборка %s" % preset)
+    def build(self, preset, binding_id):
+        return self.run(["build", preset], "Сборка %s" % preset, binding_id=binding_id)
 
     def flash_uart(self, preset, port, erase=False):
         argv = ["flash", preset, "--port", port]
@@ -85,15 +84,23 @@ class Runner:
             argv.append("--force")
         return self.run(argv, "Прошивка %s по WiFi" % preset)
 
-    def _worker(self, cmd, summary):
+    def _worker(self, cmd, summary, binding_id):
         ok = False
         try:
             env = dict(os.environ, PYTHONIOENCODING="utf-8")
+            env.pop("ZARNITSA_BINDING_ID", None)
+            if binding_id:
+                env["ZARNITSA_BINDING_ID"] = binding_id
             self._proc = subprocess.Popen(
                 cmd, cwd=self.repo_root, env=env,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1)
             for line in self._proc.stdout:
+                if any(field in line.lower() for field in (
+                        "uid bytes:", "build flags:", "my_binding_phrase", "my_uid",
+                        "uid_obf_salt", "zarnitsa_binding_id", "wifi-password",
+                        "home_wifi_", "--options", '"uid"')):
+                    continue
                 self.on_line(line.rstrip())
             self._proc.wait()
             ok = self._proc.returncode == 0

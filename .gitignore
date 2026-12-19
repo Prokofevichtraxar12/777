@@ -4,6 +4,11 @@ app/vault.dat
 app/assets/
 app/build/
 app/dist/
+flasher/out/
+*.bin
+*.bin.gz
+*.dump
+*.dat.bak
 app/__pycache__/
 __pycache__/
 *.pyc

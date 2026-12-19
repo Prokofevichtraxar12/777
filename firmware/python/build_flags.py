@@ -10,7 +10,6 @@ import elrs_helpers
 
 build_flags = env.get('BUILD_FLAGS', [])
 json_flags = {}
-UIDbytes = ""
 define = ""
 target_name = env.get('PIOENV', '').upper()
 
@@ -48,8 +47,7 @@ def uid_keystream(salt):
 
 def obfuscate_uid(uid):
     # The bind UID travels inside the options JSON appended to firmware.bin.
-    # Storing it XORed with a per-build random salt keeps it out of flash
-    # dumps; the salt ships as a compiled-in define, never next to the UID.
+    # Obfuscation is not encryption: treat the entire image as private.
     global build_flags
     salt = [b for b in os.urandom(6)]
     stream = uid_keystream(salt)
@@ -93,12 +91,10 @@ def process_json_flag(define):
 
 def process_build_flag(define):
     if define.startswith("-D") or define.startswith("!-D"):
+        # Only process_json_flag needs the phrase. Do not pass it or the
+        # derived identifier to the compiler, build cache or console.
         if "MY_BINDING_PHRASE" in define:
-            bindingPhraseHash = hashlib.md5(define.encode()).digest()
-            UIDbytes = ",".join(list(map(str, bindingPhraseHash))[0:6])
-            define = "-DMY_UID=" + UIDbytes
-            sys.stdout.write("\u001b[32mUID bytes: " + UIDbytes + "\n")
-            sys.stdout.flush()
+            return
         if "HOME_WIFI_SSID=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
@@ -186,6 +182,15 @@ json_flags['wifi-on-interval'] = -1
 
 process_flags("user_defines.txt")
 process_flags("super_defines.txt") # allow secret super_defines to override user_defines
+if "-DZARNITSA_VAULT_BINDING" in build_flags:
+    build_flags.remove("-DZARNITSA_VAULT_BINDING")
+    binding_id = os.environ.pop("ZARNITSA_BINDING_ID", "")
+    env.get("ENV", {}).pop("ZARNITSA_BINDING_ID", None)
+    if not env.GetOption("clean"):
+        if not re.fullmatch(r"[0-9a-f]{12}", binding_id):
+            raise ValueError("Open the Zarnitsa vault and build from the desktop app")
+        json_flags["uid"] = obfuscate_uid(bytes.fromhex(binding_id))
+    del binding_id
 version_to_env()
 build_flags.append("-DLATEST_COMMIT=" + get_git_sha())
 build_flags.append("-DLATEST_VERSION=" + get_version())
@@ -253,7 +258,6 @@ if env.GetOption("clean"):
 
 env['OPTIONS_JSON'] = json_flags
 env['BUILD_FLAGS'] = build_flags
-sys.stdout.write("\nbuild flags: %s\n\n" % build_flags)
 
 if fnmatch.filter(build_flags, '*PLATFORM_ESP32*'):
     sys.stdout.write("\u001b[32mBuilding for ESP32 Platform\n")
