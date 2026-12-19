@@ -414,6 +414,67 @@ static void testQuality()
 }
 
 #if defined(ZARNITSA_SLOW_LINK)
+static void testWideService()
+{
+    reset(2);
+    OtaUpdateSerializers(smWideOr8ch, OTA4_PACKET_SIZE);
+    uint32_t sticks[CRSF_NUM_CHANNELS] = {};
+    for (auto &ch : sticks)
+        ch = CRSF_CHANNEL_VALUE_1000;
+
+    // Start at every phase of the two Wide sweeps and hop sequence. Fill
+    // all available service turns, even charging SYNC on every rendezvous.
+    for (unsigned start = 224; start < 256; start += 2)
+    for (unsigned hop = 0; hop < Zarnitsa::expanded; ++hop)
+    for (bool acquiring : {false, true})
+    for (bool initialService : {false, true})
+    {
+        OtaResetChannelDataComplete();
+        for (auto &ch : ChannelData)
+            ch = CRSF_CHANNEL_VALUE_UNSET;
+        bool service = initialService;
+        OtaNonce = start;
+        tx::AutoTune_ResetLink();
+        OTA_AutoTune_s packet{};
+        rx::fillPacket(packet, rx::poolMask, AT_PROPOSE, 1, AUTOTUNE_APPLY_DELAY);
+        tx::AutoTune_TxReceive(&packet);
+        unsigned confirmations = 0;
+        // Even slots belong to telemetry. A reserved SYNC may delay a
+        // switch by one additional pair of sweeps during acquisition.
+        for (unsigned slot = 1; slot < (acquiring ? 64U : 32U); slot += 2)
+        {
+            OtaNonce = start + slot;
+            FHSSsetCurrIndex((hop + slot / 2) % primaryBandCount);
+            const bool sync = FHSSonSyncChannel();
+            const bool reserve = acquiring && FHSSsequence[(FHSSptr + 1) % primaryBandCount] == sync_channel;
+            assert(!Zarnitsa::reserveWideRc(OtaNonce, 2, false, false));
+            assert(!Zarnitsa::reserveWideRc(OtaNonce, 4, true, false));
+            if (reserve || Zarnitsa::reserveWideRc(OtaNonce, 2, true, acquiring && sync))
+                service = false;
+            if (acquiring && sync && slot > 1)
+                assert(service);
+            if (service)
+            {
+                if (!sync && tx::AutoTune_TxGetConfirmation(&packet))
+                {
+                    assert(slot < AUTOTUNE_APPLY_DELAY);
+                    tx::AutoTune_TxConfirmationSent();
+                    ++confirmations;
+                }
+                service = false; // SYNC, map ACK, or ordinary queued DATA
+                continue;
+            }
+            OTA_Packet_s frame{};
+            OtaPackChannelData(&frame, sticks, false);
+            OtaUnpackChannelData(&frame, ChannelData);
+            service = true;
+        }
+        assert(OtaIsChannelDataComplete(ChannelData));
+        if (!acquiring)
+            assert(confirmations >= 2);
+    }
+}
+
 static void testModelRate()
 {
     using namespace Zarnitsa;
@@ -1195,6 +1256,7 @@ int main()
     testPairRestore();
     testPairOrder();
     testModelRate();
+    testWideService();
     testRateSelection();
     testMissedDisarm();
     testBenchChannels();

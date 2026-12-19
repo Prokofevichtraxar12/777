@@ -697,7 +697,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   const bool reserveSync = connectionState == disconnected && !InBindingMode && NonceFHSSresult == 1 &&
       ExpressLRS_currTlmDenom > 1 && (OtaNonce + 1) % ExpressLRS_currTlmDenom == 0 &&
       FHSSsequence[(FHSSgetCurrIndex() + 1) % FHSSgetSequenceCount()] == sync_channel;
-  if (reserveSync)
+  const bool wideRC = !InBindingMode && !firmwareOptions.is_airport && OtaSwitchModeCurrent == smWideOr8ch;
+  if (reserveSync || Zarnitsa::reserveWideRc(OtaNonce, ExpressLRS_currTlmDenom, wideRC,
+                                            connectionState == disconnected && FHSSonSyncChannel()))
     NextPacketIsDataUl = false;
   const bool allowSpam = NextPacketIsDataUl || dontSendChannelData;
   skipSync |= !allowSpam;

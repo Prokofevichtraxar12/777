@@ -63,6 +63,15 @@ constexpr uint8_t reverseRate(uint8_t index)
     return index < 3 ? 2 - index : (index < rateCount ? index : rateCount);
 }
 
+// At 1:2 each Wide index has one odd (uplink) turn per 16 slots. Alternating
+// service and RC forever would always steal the same four indices. Reverse
+// the protected parity each sweep; the ordinary no-back-to-back service
+// rule still applies at sweep boundaries. Acquisition SYNC takes precedence.
+constexpr bool reserveWideRc(uint8_t nonce, uint8_t denom, bool wide, bool acquisitionSync)
+{
+    return wide && denom == 2 && !acquisitionSync && ((nonce >> 1) & 1) != ((nonce >> 4) & 1);
+}
+
 // A poll is a normal SYNC at the *current* SF, never a request to disarm.
 // Only a subsequently decoded RC frame can authorize the receiver's reply.
 constexpr uint8_t rateReadyKind = 3; // distinct from map report/proposal/confirmation
