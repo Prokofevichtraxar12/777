@@ -2371,7 +2371,7 @@ void loop()
 
     uint32_t localLastValidPacket = LastValidPacket; // Required to prevent race condition due to LastValidPacket getting updated from ISR
 #if defined(DISCONNECT_TIMEOUT_SEC)
-    // MILELRS DISCONNECT: fixed link-drop timeout, 0 = never drop on silence
+    // Fixed link-drop timeout, 0 = never drop on silence
     #if DISCONNECT_TIMEOUT_SEC > 0
     const uint32_t disconnectTimeoutMs = (uint32_t)DISCONNECT_TIMEOUT_SEC * 1000U;
     #else
