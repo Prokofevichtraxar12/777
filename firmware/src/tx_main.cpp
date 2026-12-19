@@ -46,7 +46,9 @@ void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 Zarnitsa::Trace Zarnitsa::trace;
 #if defined(ZN_SNAPSHOT)
 #include "zarnitsa_snapshot.h"
-static_assert(RATE_ZARNITSA_24HZ == 40 && RATE_ZARNITSA_44HZ == 43, "Check Snapshot SYNC layout");
+static_assert(RATE_ZARNITSA_24HZ == Zarnitsa::snapshotFirstRate &&
+              RATE_ZARNITSA_3HZ == Zarnitsa::snapshotFirstRate + Zarnitsa::rateCount - 1,
+              "Check Snapshot SYNC layout");
 #endif
 #endif
 

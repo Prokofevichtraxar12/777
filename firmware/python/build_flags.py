@@ -7,6 +7,7 @@ import fnmatch
 import time
 import re
 import elrs_helpers
+from zn_link import PLAIN_REVISION, SNAPSHOT_REVISION
 
 build_flags = env.get('BUILD_FLAGS', [])
 radio_ranges = {}
@@ -153,7 +154,8 @@ def check_radio_ranges():
     snapshot = "-DZN_SNAPSHOT" in build_flags
     if snapshot and (fast_mask or (switch_code // 10 if switch_code else auto_channel) == 9):
         raise ValueError("SNAPSHOT: incompatible with FAST_SWITCH or three-position CH9")
-    json_flags["zn-link"] = [6 if snapshot else 5, channels, auto_channel, *first_band, *second_band, *custom,
+    revision = SNAPSHOT_REVISION if snapshot else PLAIN_REVISION
+    json_flags["zn-link"] = [revision, channels, auto_channel, *first_band, *second_band, *custom,
                              bind_hz, *custom2, switch_code, 128 if snapshot else fast_mask, env.get("GIT_SHA")]
 
 def process_build_flag(define):

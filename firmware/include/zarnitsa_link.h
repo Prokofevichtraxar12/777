@@ -5,14 +5,16 @@
 #include <atomic>
 #endif
 
-// Radio slots, not the rate of fresh RC frames. Each rate has its own LoRa SF.
+// Radio slots, not the rate of fresh RC frames. SF12 has two bandwidths.
 namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 5;
+// Allocate revisions in pairs. 4..7 have already been used by builds with
+// different rate tables, Snapshot encodings or telemetry plans.
 #if defined(ZN_SNAPSHOT)
-constexpr uint8_t wireRevision = 6; // switchEncMode=1 means Snapshot, not Hybrid
+constexpr uint8_t wireRevision = 9;
 #else
-constexpr uint8_t wireRevision = 5; // zn-link: BW406 waveform added, update TX and RX together
+constexpr uint8_t wireRevision = 8;
 #endif
 
 // Personalised images already have a complete, locally provisioned UID.
@@ -85,8 +87,8 @@ constexpr bool handsetReady(uint32_t lastRc, uint32_t now)
     return lastRc != 0 && uint32_t(now - lastRc) <= 1000000U;
 }
 
-// Keep persisted indices 0/1/2 for 24/14/7. The new 44 Hz entry is last
-// in both the radio table and Lua, so the conversion is its own inverse.
+// Keep persisted indices 0/1/2 for 24/14/7. Indices 3/4 (44/3 Hz) are
+// the same in both tables, so the conversion is its own inverse.
 constexpr uint8_t reverseRate(uint8_t index)
 {
     return index < 3 ? 2 - index : (index < rateCount ? index : rateCount);

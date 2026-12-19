@@ -5,6 +5,7 @@ import json
 import struct
 
 from UnifiedConfiguration import findFirmwareEnd
+from zn_link import PLAIN_REVISION, SNAPSHOT_REVISION
 
 
 GRIDS = {
@@ -37,7 +38,8 @@ RATES = {
     3: modulation(4, 44, 12, 8, 333333, bw=0x26, tlm=6),
 }
 RATE_TABLE = b"".join(RATES.values())
-BIND = {50: modulation(0, 21, 8, 12, 20000), **RATES}
+# The fifth working waveform is not a supported Bind choice.
+BIND = {50: modulation(0, 21, 8, 12, 20000), **{hz: RATES[hz] for hz in (44, 24, 14, 7)}}
 
 
 def grid_table(count):
@@ -57,8 +59,8 @@ def profile(board, image, expected=None):
             or not isinstance(link, list) or len(link) != 15
             or not all(type(n) is int for n in link[:-1])
             or link[1] not in GRIDS or link[9] not in BIND
-            or not ((link[0] == 5 and 0 <= link[13] <= 127 and link[13].bit_count() <= 4)
-                    or (link[0] == 6 and link[13] == 128 and link[2] != 9 and link[12] != 90))
+            or not ((link[0] == PLAIN_REVISION and 0 <= link[13] <= 127 and link[13].bit_count() <= 4)
+                    or (link[0] == SNAPSHOT_REVISION and link[13] == 128 and link[2] != 9 and link[12] != 90))
             or not isinstance(link[-1], str) or not link[-1]):
         raise ValueError("Unknown board or radio profile")
     if expected is not None:
