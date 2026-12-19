@@ -84,10 +84,10 @@ static_assert(RATE_MAX == Zarnitsa::rateCount, "Invalid profile count");
 expresslrs_mod_settings_s ZarnitsaBindMod = Zarnitsa::bind.mod;
 expresslrs_rf_pref_params_s ZarnitsaBindPerf = Zarnitsa::bind.perf;
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
-    Zarnitsa::rate24.mod, Zarnitsa::rate14.mod, Zarnitsa::rate7.mod, Zarnitsa::rate44.mod
+    Zarnitsa::rate24.mod, Zarnitsa::rate14.mod, Zarnitsa::rate7.mod, Zarnitsa::rate44.mod, Zarnitsa::rate3.mod
 };
 expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
-    Zarnitsa::rate24.perf, Zarnitsa::rate14.perf, Zarnitsa::rate7.perf, Zarnitsa::rate44.perf
+    Zarnitsa::rate24.perf, Zarnitsa::rate14.perf, Zarnitsa::rate7.perf, Zarnitsa::rate44.perf, Zarnitsa::rate3.perf
 };
 #else
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {

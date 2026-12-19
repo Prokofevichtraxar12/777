@@ -8,8 +8,8 @@
 // Radio slots, not the rate of fresh RC frames. Each rate has its own LoRa SF.
 namespace Zarnitsa
 {
-constexpr uint8_t rateCount = 4;
-constexpr uint8_t wireRevision = 4; // zn-link: new hop order, update TX and RX together
+constexpr uint8_t rateCount = 5;
+constexpr uint8_t wireRevision = 5; // zn-link: BW406 waveform added, update TX and RX together
 
 // Personalised images already have a complete, locally provisioned UID.
 // The five-byte Bind payload is a request to restore it, never a partial UID.

@@ -15,7 +15,7 @@ static uint32_t rxStartTime;
 bool LbtIsEnabled = false;
 static uint32_t validRSSIdelayUs = 0;
 
-static uint32_t SpreadingFactorToRSSIvalidDelayUs(uint8_t SF, uint8_t radio_type)
+static uint32_t SpreadingFactorToRSSIvalidDelayUs(uint8_t SF, uint8_t radio_type, uint8_t bw)
 {
 #if defined(RADIO_LR1121)
   if (radio_type == RadioBandMod::Combined::LORA_2G4 || radio_type == RadioBandMod::Combined::LORA_DUAL)
@@ -60,11 +60,12 @@ static uint32_t SpreadingFactorToRSSIvalidDelayUs(uint8_t SF, uint8_t radio_type
       case SX1280_LORA_SF7: return 218;
       case SX1280_LORA_SF8: return 480;
 #if defined(ZARNITSA_SLOW_LINK)
-      // Allow for TX->RX and one symbol at BW800 (nominal 812.5 kHz).
-      case SX1280_LORA_SF9: return 700;
-      case SX1280_LORA_SF10: return 1330;
-      case SX1280_LORA_SF11: return 2600;
-      case SX1280_LORA_SF12: return 5120;
+      // Allow for TX->RX and one symbol at BW800 (nominal 812.5 kHz);
+      // the BW406 waveform doubles the symbol time.
+      case SX1280_LORA_SF9: return bw == SX1280_LORA_BW_0400 ? 1400 : 700;
+      case SX1280_LORA_SF10: return bw == SX1280_LORA_BW_0400 ? 2660 : 1330;
+      case SX1280_LORA_SF11: return bw == SX1280_LORA_BW_0400 ? 5200 : 2600;
+      case SX1280_LORA_SF12: return bw == SX1280_LORA_BW_0400 ? 10240 : 5120;
 #endif
       default: return 480;
     }
@@ -83,7 +84,7 @@ void LbtEnableIfRequired()
 #if defined(RADIO_LR1121)
     LbtIsEnabled &= (RadioBandMod::isB2G4(ExpressLRS_currAirRate_Modparams->radio_type) || RadioBandMod::isBDUAL(ExpressLRS_currAirRate_Modparams->radio_type));
 #endif
-    validRSSIdelayUs = SpreadingFactorToRSSIvalidDelayUs(ExpressLRS_currAirRate_Modparams->sf, ExpressLRS_currAirRate_Modparams->radio_type);
+    validRSSIdelayUs = SpreadingFactorToRSSIvalidDelayUs(ExpressLRS_currAirRate_Modparams->sf, ExpressLRS_currAirRate_Modparams->radio_type, ExpressLRS_currAirRate_Modparams->bw);
 }
 
 static int8_t ICACHE_RAM_ATTR PowerEnumToLBTLimit(PowerLevels_e txPower, RadioBandMod::Combined radio_type)

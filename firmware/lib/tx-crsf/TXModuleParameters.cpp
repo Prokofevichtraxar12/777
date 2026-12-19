@@ -35,7 +35,7 @@
     "D50Hz(-112dBm);25Hz(-123dBm);50Hz(-120dBm);100Hz(-117dBm);100Hz Full(-112dBm);200Hz(-112dBm);200Hz Full(-111dBm);250Hz(-111dBm);" \
     "K1000 Full(-101dBm)"
 #elif defined(ZARNITSA_SLOW_LINK)
-#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz;44Hz"
+#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz;44Hz;3Hz"
 #elif defined(RADIO_SX128X)
 #define STR_LUA_PACKETRATES \
     "50Hz(-115dBm);100Hz Full(-112dBm);150Hz(-112dBm);250Hz(-108dBm);333Hz Full(-105dBm);500Hz(-105dBm);" \
