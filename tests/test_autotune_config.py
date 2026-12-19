@@ -64,6 +64,14 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "FAILSAFE"):
             build_flags(None, '-DFAILSAFE="12,1000,1,1000"', rx=True)
 
+    def test_generic_sealing_never_omits_session_support(self):
+        with patch.dict("os.environ", ZARNITSA_GENERIC_BUILD="1"):
+            for rx in (True, False):
+                for profile in (None, self.profile):
+                    flags = build_flags(profile, rx=rx)
+                    for feature in ("ZARNITSA_SESSION_LINK", "ZARNITSA_AIR_CRYPTO"):
+                        self.assertEqual(flags.count("-D" + feature), 1)
+
     def test_pair_metadata_matches_effective_profile(self):
         for profile, extra, grid in (
             (None, "", 96),

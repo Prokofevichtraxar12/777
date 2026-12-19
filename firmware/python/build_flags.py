@@ -318,6 +318,12 @@ build_flags.append("-DLATEST_VERSION=" + get_version())
 build_flags.append("-DTARGET_NAME=" + re.sub("_VIA_.*", "", target_name))
 condense_flags()
 if "-DZARNITSA_RATES" in build_flags:
+    if generic:
+        # A clean checkout can build --generic without super_defines.txt.
+        # Such images are sealed by the same app and need the same wire mode.
+        for flag in ("-DZARNITSA_SESSION_LINK", "-DZARNITSA_AIR_CRYPTO"):
+            if flag not in build_flags:
+                build_flags.append(flag)
     # Shared desktop config, but the GPIO assignment belongs only to the RX.
     unused = "-DTX_POWER" if isRX else "-DRELAY"
     build_flags[:] = [flag for flag in build_flags if flag.partition("=")[0] != unused]

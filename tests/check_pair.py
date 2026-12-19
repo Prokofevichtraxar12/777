@@ -53,6 +53,9 @@ def check(board, image, private=False, grid=96):
     if role == "TX":
         assert b"7Hz;14Hz;24Hz;44Hz\0" in image[:end]
         assert b"Std;;;;;1:16;1:8;1:4;1:2\0" in image[:end]
+        if private:
+            for status in (b"Restore Pair", b"TX crypto", b"Wait session"):
+                assert status in image[:end], f"Missing personalised TX field: {status!r}"
         for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input", b"Bind rate"):
             assert status in image[:end], f"Missing packet-rate status: {status!r}"
     else:
