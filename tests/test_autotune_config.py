@@ -41,25 +41,44 @@ class ConfigTest(unittest.TestCase):
                    band1_min=2400, band1_max=2442, band2_min=2457, band2_max=2480)
 
     def test_full_pool_always_auto_by_default(self):
-        expected = ",".join(map(str, b"17,2400,2500,0,0"))
+        expected = ",".join(map(str, b"17,2100,2700,0,0"))
         for profile in (None, dict(binding_phrase="test", lock_rate_armed=False)):
             flags = build_flags(profile)
+            self.assertNotIn("-DZARNITSA_ZN2500", flags)
             self.assertEqual([f for f in flags if "AUTO_TUNE" in f], ["-DAUTO_TUNE=" + expected])
             self.assertIn("-DLOCK_RATE_WHEN_ARMED", flags)
 
-    def test_extended_grid(self):
+    def test_narrow_grid(self):
         upper = dict(self.profile, band1_min=2480, band1_max=2500, band2_min=0, band2_max=0,
                      custom_min=2480, custom_max=2500)
         self.assertFalse(config_gen.validate(upper))
+        self.assertIn("-DZARNITSA_ZN2500", build_flags(upper))
         self.assertIn("-DCUSTOM_FREQ=2480,2500,0", build_flags(upper))
         with self.assertRaises(ValueError):
             build_flags(upper, "-DRegulatory_Domain_EU_CE_2400")
-        self.assertTrue(config_gen.validate(dict(upper, custom_max=2501)))
-        for low, high in ((2400, 2408), (2500, 2500), (2480, 2501)):
+        for low, high in ((2400, 2408), (2500, 2500), (2480, 2701)):
             invalid = dict(upper, band1_min=low, band1_max=high)
             self.assertTrue(config_gen.validate(invalid))
             with self.assertRaises(ValueError):
                 build_flags(invalid)
+
+    def test_wide_grid_and_actual_centres(self):
+        wide = dict(self.profile, band1_min=2100, band1_max=2350, band2_min=2450, band2_max=2700,
+                    custom_min=2300, custom_max=2410)
+        self.assertFalse(config_gen.validate(wide))
+        self.assertNotIn("-DZARNITSA_ZN2500", build_flags(wide))
+        self.assertIn("-DCUSTOM_FREQ=2300,2410,0", build_flags(wide))
+        for changes in (dict(band1_max=2103), dict(band2_min=2697),
+                        dict(band1_min=2099), dict(band2_max=2701), dict(custom_min=2390)):
+            invalid = dict(wide, **changes)
+            self.assertTrue(config_gen.validate(invalid))
+            with self.assertRaises(ValueError):
+                build_flags(invalid)
+        for changes in (dict(band1_max=2104), dict(band2_min=2696)):
+            valid = dict(wide, **changes)
+            self.assertFalse(config_gen.validate(valid))
+            build_flags(valid)
+        build_flags(None, "-DRegulatory_Domain_EU_CE_2400")
 
     def test_replaces_default(self):
         self.assertFalse(config_gen.validate(self.profile))
@@ -77,11 +96,11 @@ class ConfigTest(unittest.TestCase):
         self.assertIn("-DCUSTOM_FREQ=2410,2430,0", build_flags(profile))
         for cfg in (self.profile, dict(profile, autotune_enabled=False)):
             self.assertFalse(any("CUSTOM_FREQ" in flag for flag in build_flags(cfg)))
-        for low, high in ((0, 2410), (2410, 2411), (2450, 2430), (2410, 2600)):
+        for low, high in ((0, 2410), (2410, 2411), (2450, 2430), (2410, 2701)):
             self.assertTrue(config_gen.validate(dict(profile, custom_min=low, custom_max=high)))
 
     def test_invalid_pools(self):
-        for changes in (dict(band1_min=2399), dict(band2_max=2501),
+        for changes in (dict(band1_min=2099), dict(band2_max=2701),
                         dict(band2_min=0), dict(band1_max=2401, band2_min=0, band2_max=0),
                         dict(autotune_channel=33)):
             with self.subTest(changes=changes):
@@ -89,7 +108,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_manual_flags(self):
         for flag in ('-DCUSTOM_FREQ2="2450,2480,0,70"', '-DCUSTOM_FREQ="800,850,0"',
-                     '-DAUTO_TUNE="7,2100,2600,0,0"', '-DAUTO_TUNE="7,2400,2401,0,0"',
+                     '-DAUTO_TUNE="7,2099,2600,0,0"', '-DAUTO_TUNE="7,2400,2401,0,0"',
                      '-DAUTO_TUNE="7,2400,2440,750,1020"'):
             with self.subTest(flag=flag), self.assertRaises(ValueError):
                 build_flags(self.profile, flag)

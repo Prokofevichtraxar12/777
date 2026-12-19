@@ -232,7 +232,8 @@ class OfflineTest(unittest.TestCase):
             self.addCleanup(app.destroy)
             page = app.pages["devices"]
             app._start = Mock()
-            self.assertEqual(app.pages["link"].b1max.get(), 2500)
+            self.assertEqual(app.pages["link"].b1min.get(), 2100)
+            self.assertEqual(app.pages["link"].b1max.get(), 2700)
             self.assertEqual(page.selected_pair(), ("tx12", "sb_nano"))
             for tx in ("micro1w", "tx12"):
                 for rx in ("bf_nano", "sb_nano"):

@@ -8,15 +8,16 @@ import os
 import tempfile
 
 SUPER_DEFINES_NAME = "super_defines.txt"
-GRID_MIN = 2400
-GRID_MAX = 2500
-GRID_CHANNELS = GRID_MAX - GRID_MIN
-SYNC_BIN = (GRID_CHANNELS // 2) * 24 // GRID_CHANNELS
+GRID_MIN = 2100
+GRID_MAX = 2700
+SYNC_BIN = 12
 
 
-def _subbands(low, high):
-    # One channel per MHz, centred 0.4 MHz above each integer.
-    return {ch * 24 // GRID_CHANNELS for ch in range(low - GRID_MIN, high - GRID_MIN)}
+def _subbands(low, high, narrow):
+    # Match the compiled grid in kHz, including the gaps at its edges.
+    first, step, channels = (2400400, 1000, 100) if narrow else (2103125, 6250, 96)
+    return {ch * 24 // channels for ch in range(channels)
+            if low * 1000 <= first + step * ch < high * 1000}
 
 HEADER = (
     "### Зарница — сгенерировано автоматически, не редактируйте вручную.\n"
@@ -41,7 +42,7 @@ def validate(cfg):
         ch = int(cfg.get("autotune_channel", 17))
         if not 0 <= ch <= 32:
             errors.append("AUTO_TUNE: канал должен быть 0..32 (17..32 = всегда авто)")
-        subbands = {SYNC_BIN}
+        bands = []
         for band in (1, 2):
             fmin = int(cfg.get("band%d_min" % band, GRID_MIN if band == 1 else 0))
             fmax = int(cfg.get("band%d_max" % band, GRID_MAX if band == 1 else 0))
@@ -53,14 +54,21 @@ def validate(cfg):
                 errors.append(f"AUTO_TUNE: поддиапазон {band} вне {GRID_MIN}..{GRID_MAX} МГц "
                               "или min >= max")
                 continue
-            subbands.update(_subbands(fmin, fmax))
+            bands.append((fmin, fmax))
+        low, high = int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))
+        narrow = all(2400 <= a < b <= 2500 for a, b in bands + [(low, high)] if a or b)
+        subbands = {SYNC_BIN}
+        for fmin, fmax in bands:
+            bins = _subbands(fmin, fmax, narrow)
+            if not bins:
+                errors.append(f"AUTO_TUNE: нет центров каналов в {fmin}–{fmax} МГц")
+            subbands.update(bins)
         if len(subbands) < 4:
             errors.append("AUTO_TUNE: выберите не менее 4 из 24 поддиапазонов вместе с SYNC")
-        low, high = int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))
         if low or high:
             if not GRID_MIN <= low < high <= GRID_MAX:
                 errors.append(f"CUSTOM_FREQ: укажите границы в {GRID_MIN}..{GRID_MAX} МГц или 0,0")
-            elif len({SYNC_BIN} | _subbands(low, high)) < 4:
+            elif len({SYNC_BIN} | _subbands(low, high, narrow)) < 4:
                 errors.append("CUSTOM_FREQ: нужно не менее 4 поддиапазонов вместе с SYNC")
     if cfg.get("relay_enabled"):
         led_ch = int(cfg.get("relay_led_channel", 0))

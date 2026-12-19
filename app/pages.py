@@ -256,11 +256,13 @@ class LinkPage(ctk.CTkScrollableFrame):
         muted(at, "17 — постоянный автоподбор по потерям и фоновому шуму. Для CH1–16: "
                   "низ — CUSTOM_FREQ (0,0 — вся сетка), середина — RX меняет набор "
                   "частот по качеству приёма, верх — обе заданные полосы целиком. "
-                  "Частота синхронизации 2450,4 МГц сохраняется всегда. Для смены карты "
+                  "SYNC всегда используется: 2403,125 МГц на широкой сетке или 2450,4 МГц, "
+                  "если все заданные интервалы внутри 2400–2500 МГц. Для смены карты "
                   "нужны подтверждение TX и телеметрия 1:2–1:16. Обновите обе платы вместе.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
-        muted(at, "Сетка 2400–2500 МГц действует и без AUTO_TUNE. Выше 2480 МГц — "
-                  "вне спецификации TX12. Проверьте местные ограничения на передачу.",
+        muted(at, "По умолчанию и при отключении AUTO_TUNE — 2100–2700 МГц. "
+                  "За пределами паспортной полосы работа не проверена. Используйте "
+                  "экранированный стенд и соблюдайте местные ограничения на передачу.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(6, 0))
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
@@ -622,18 +624,18 @@ class VaultPage(ctk.CTkFrame):
 
 class ProfilesPage(ctk.CTkScrollableFrame):
     PROFILES = [
-        ("Без автоподбора", "AUTO_TUNE выключен, штатный таймаут разрыва.",
+        ("Без автоподбора", "AUTO_TUNE выключен, вся сетка 2100–2700 МГц, штатный таймаут разрыва.",
          {"autotune_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Весь диапазон", "Постоянный AUTO_TUNE, 2400–2500 МГц. Телеметрия Std (1:4).",
+        ("Весь диапазон", "Постоянный AUTO_TUNE, 2100–2700 МГц. Телеметрия Std (1:4).",
          {"autotune_enabled": True, "autotune_channel": 17,
           "band1_min": GRID_MIN, "band1_max": GRID_MAX, "band2_min": 0, "band2_max": 0,
           "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
         ("Два участка", "CH7 в среднем положении — автоподбор в пределах двух "
-                         "участков 2400–2442 и 2457–2500 МГц плюс SYNC 2450,4 МГц.",
+                         "участков 2100–2350 и 2450–2700 МГц плюс SYNC 2403,125 МГц.",
          {"autotune_enabled": True, "autotune_channel": 7,
-          "band1_min": GRID_MIN, "band1_max": 2442, "band2_min": 2457, "band2_max": GRID_MAX,
+          "band1_min": GRID_MIN, "band1_max": 2350, "band2_min": 2450, "band2_max": GRID_MAX,
           "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
     ]

@@ -311,13 +311,18 @@ static void testFullDomain()
     reset(4);
 #if defined(Regulatory_Domain_EU_CE_2400)
     static_assert(Zarnitsa::channels == 80 && Zarnitsa::sequenceLength == 174, "CE grid changed");
-#else
+#elif defined(ZARNITSA_ZN2500)
     static_assert(Zarnitsa::channels == 100 && Zarnitsa::sequenceLength == 218, "Incomplete extended grid");
+#else
+    static_assert(Zarnitsa::channels == 96 && Zarnitsa::sequenceLength == 210, "Incomplete ZN2700 grid");
+    static_assert(Zarnitsa::firstHz == 2103125000UL && Zarnitsa::lastHz == 2696875000UL,
+                  "Incorrect ZN2700 endpoints");
+    static_assert(Zarnitsa::firstHz + 48 * Zarnitsa::stepHz == 2403125000UL, "Wrong SYNC");
 #endif
     assert(sync_channel == domain.freq_count / 2);
-    const unsigned lastBinStart = domain.freq_count * 23 / 24 + 1;
+    const unsigned lastBinStart = (domain.freq_count * 23 + 23) / 24;
     for (auto cfg : {&rx::autoTuneConfig, &tx::autoTuneConfig})
-        *cfg = {17, {2400, 0}, {2500, 0}};
+        *cfg = {17, {2100, 0}, {2700, 0}};
     rx::buildSubBandTable();
     tx::buildSubBandTable();
     assert(rx::poolMask == AUTOTUNE_MASK_FULL && rx::poolMask == tx::poolMask);
@@ -326,9 +331,11 @@ static void testFullDomain()
     ChannelData[6] = CRSF_CHANNEL_VALUE_1000; // not controlled by CH7
     for (unsigned channel = 0; channel < domain.freq_count; ++channel)
     {
-        const uint32_t expected = 2400400000UL + channel * 1000000UL;
+        const uint32_t expected = Zarnitsa::firstHz + channel * Zarnitsa::stepHz;
         assert(rx::channelHz(channel) == tx::channelHz(channel));
         assert(rx::channelHz(channel) <= expected && expected - rx::channelHz(channel) < 500);
+        if (domain.freq_count == 96)
+            assert(rx::chSubBand[channel] == channel / 4);
         assert(FHSSmapChannel(channel) == channel);
         FHSSsequence[0] = channel;
         for (unsigned slot = 0; slot < Zarnitsa::hopInterval; ++slot)
@@ -438,8 +445,12 @@ static void testModeSwitches()
 static void testBaseRange()
 {
     reset(4, false);
-    rx::buildSubBandTable(2410, 2430);
-    tx::buildSubBandTable(2410, 2430);
+    // Select centres 10..29 on both the 1 MHz and the 6.25 MHz grids.
+    const bool wide = domain.freq_count == 96;
+    const auto low = wide ? 2163 : 2410;
+    const auto high = wide ? 2288 : 2430;
+    rx::buildSubBandTable(low, high);
+    tx::buildSubBandTable(low, high);
     rx::installMap(AUTOTUNE_BASE);
     tx::installMap(AUTOTUNE_BASE);
     checkMaps();
