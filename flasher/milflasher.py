@@ -16,12 +16,10 @@
 
 import argparse
 import gzip
-import json
 import os
 import shutil
 import subprocess
 import sys
-import tempfile
 
 FLASHER_DIR = os.path.dirname(os.path.abspath(__file__))
 FIRMWARE_DIR = os.path.normpath(os.path.join(FLASHER_DIR, '..', 'firmware'))
@@ -64,14 +62,17 @@ def die(msg):
 
 def run(cmd, cwd=None, *, stdin_data=None, env=None):
     print('+ %s' % ' '.join(cmd))
-    result = subprocess.run(cmd, cwd=cwd, input=stdin_data, env=env)
+    # A terminal would trigger interactiveProductSelect before we apply the preset.
+    result = subprocess.run(cmd, cwd=cwd, input=stdin_data, env=env,
+                            stdin=subprocess.DEVNULL if stdin_data is None else None)
     if result.returncode != 0:
         die('команда завершилась с кодом %d' % result.returncode)
 
 
 def find_pio():
+    # Launching the GUI with a venv's Python does not necessarily activate its PATH.
     for name in ('pio', 'platformio'):
-        path = shutil.which(name)
+        path = shutil.which(name, path=os.path.dirname(sys.executable)) or shutil.which(name)
         if path:
             return path
     die('PlatformIO не найден. Установите зависимости: pip install -r requirements.txt')
@@ -81,16 +82,16 @@ def build_dir(preset):
     return os.path.join(FIRMWARE_DIR, '.pio', 'build', PRESETS[preset]['pio_env'])
 
 
-def read_options_json(firmware_bin):
-    """Вычитывает блок опций (512 байт JSON), который pio-сборка дописала в конец
-    unified-прошивки, чтобы переписать его обратно вместе с конфигурацией железа."""
+def read_configuration(firmware_bin):
+    """Сохраняем имя устройства и параметры до записи конфигурации платы."""
     sys.path.insert(0, os.path.join(FIRMWARE_DIR, 'python'))
     from UnifiedConfiguration import findFirmwareEnd
-    with open(firmware_bin, 'r+b') as f:
-        end = findFirmwareEnd(f)
-        f.seek(end + 128 + 16)  # product_name + device_name
+    with open(firmware_bin, 'rb') as f:
+        name_offset = findFirmwareEnd(f) + 128
+        f.seek(name_offset)
+        device_name = f.read(16)
         raw = f.read(512)
-    return raw.split(b'\0', 1)[0].decode('utf-8') or '{}'
+    return name_offset, device_name, raw.split(b'\0', 1)[0]
 
 
 def build(preset, generic=False):
@@ -106,12 +107,18 @@ def build(preset, generic=False):
     if not os.path.isfile(firmware_bin):
         die('не найден %s' % firmware_bin)
 
-    options = read_options_json(firmware_bin)
+    name_offset, device_name, options = read_configuration(firmware_bin)
     run([sys.executable,
          os.path.join('python', 'UnifiedConfiguration.py'),
          '--target', PRESETS[preset]['target'],
          '--options-stdin',
-         firmware_bin], cwd=FIRMWARE_DIR, stdin_data=options.encode('utf-8'), env=env)
+         firmware_bin], cwd=FIRMWARE_DIR, stdin_data=options, env=env)
+    # UnifiedConfiguration replaces the Lua name with the board default.
+    # Preserve an explicit DEVICE_NAME, but not the bare build's placeholder.
+    if device_name.rstrip(b'\0') not in (b'', b'Unified'):
+        with open(firmware_bin, 'r+b') as f:
+            f.seek(name_offset)
+            f.write(device_name)
 
     if generic:
         return firmware_bin  # Only the app's separate sealing step writes to out/.
@@ -119,10 +126,6 @@ def build(preset, generic=False):
     os.makedirs(OUT_DIR, exist_ok=True)
     out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
     shutil.copyfile(firmware_bin, out_bin)
-
-    gz_src = firmware_bin + '.gz'
-    if os.path.isfile(gz_src):
-        shutil.copyfile(gz_src, out_bin + '.gz')
 
     print('=== Готово: %s ===' % out_bin)
     return out_bin
@@ -180,15 +183,17 @@ def flash_uart(preset, port, erase):
     print('=== Прошивка завершена ===')
 
 
-def post_update(address, file_path, force):
+def post_update(address, image, force):
     import requests
-    size = os.path.getsize(file_path)
-    fields = {'data': ('firmware.bin', open(file_path, 'rb'), 'application/octet-stream')}
+    size = len(image)
+    fields = {}
     if force:
         fields['force'] = (None, '1')
+    fields['data'] = ('firmware.bin', image, 'application/octet-stream')
     url = 'http://%s/update' % address
     print(' ** Загрузка на %s (%d байт)%s' % (url, size, ' [force]' if force else ''))
-    resp = requests.post(url, files=fields, headers={'X-FileSize': str(size)}, timeout=120)
+    resp = requests.post(url, files=fields, headers={'X-FileSize': str(size)}, timeout=120,
+                         allow_redirects=False)
     resp.raise_for_status()
     return resp.json()
 
@@ -198,50 +203,35 @@ def flash_wifi(preset, address, force):
     if not os.path.isfile(out_bin):
         die('сначала выполните: python milflasher.py build %s' % preset)
 
-    upload_file = out_bin
-    tmp = None
     board = PRESETS[preset]
-    is_nano = board['platform'] == 'esp8266'
-    if is_nano:
-        # Both Nano receivers accept the same unified target and gzip uploads
-        # can skip the target check. Identify the board before sending the BIN.
-        if not force:
-            import requests
-            try:
-                info = requests.get('http://%s/config' % address, timeout=10, allow_redirects=False)
-                product = info.json()['settings']['product_name'] if info.status_code == 200 else None
-            except (requests.RequestException, ValueError, KeyError, TypeError):
-                product = None
-            if not product:
-                die('не удалось проверить модель Nano по WiFi; проверьте плату и используйте UART')
-            if product != board['description']:
-                die('модель RX не совпадает с выбранной; проверьте сеть и профиль Nano')
-        # ESP8285 принимает только gzip-образ по WiFi
-        gz = out_bin + '.gz'
-        if not os.path.isfile(gz):
-            tmp = tempfile.NamedTemporaryFile(suffix='.gz', delete=False)
-            with open(out_bin, 'rb') as f_in, gzip.open(tmp.name, 'wb', compresslevel=9) as f_out:
-                shutil.copyfileobj(f_in, f_out)
-            gz = tmp.name
-        upload_file = gz
+    # Both TX boards share a target, as do both RX boards. A target match
+    # alone cannot distinguish the layouts, and gzip skips that check.
+    if not force:
+        import requests
+        try:
+            info = requests.get('http://%s/config' % address, timeout=10, allow_redirects=False)
+            product = info.json()['settings']['product_name'] if info.status_code == 200 else None
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            product = None
+        if not product:
+            die('не удалось проверить модель по WiFi; проверьте плату и используйте UART')
+        if product != board['description']:
+            die('модель не совпадает с выбранной; проверьте сеть и профиль платы')
+
+    with open(out_bin, 'rb') as f:
+        image = f.read()
+    if board['platform'] == 'esp8266':
+        # UART builds don't refresh any .gz sidecar. Compress the current BIN.
+        image = gzip.compress(image, compresslevel=9)
 
     print('=== Прошивка %s по WiFi ===' % preset)
     print('Устройство должно быть в режиме WiFi-обновления (сеть Zarnitsa TX или Zarnitsa RX).')
-    try:
-        result = post_update(address, upload_file, force)
-        status = result.get('status')
-        msg = result.get('msg', '')
-        if status == 'mismatch' and not force and not is_nano:
-            print('Несовпадение таргета, повтор с force=1...')
-            result = post_update(address, upload_file, True)
-            status = result.get('status')
-            msg = result.get('msg', '')
-        if status != 'ok':
-            die('устройство ответило: %s' % msg)
-        print('=== Успешно: %s ===' % msg)
-    finally:
-        if tmp is not None:
-            os.unlink(tmp.name)
+    result = post_update(address, image, force)
+    if result.get('status') == 'mismatch':
+        die('модель не совпадает с образом. Проверьте плату и профиль прошивки.')
+    if result.get('status') != 'ok':
+        die('устройство ответило: %s' % result.get('msg', ''))
+    print('=== Успешно: %s ===' % result.get('msg', ''))
 
 
 def main():

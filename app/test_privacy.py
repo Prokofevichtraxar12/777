@@ -174,12 +174,13 @@ class OfflineTest(unittest.TestCase):
         options = '{"test":"private-sample"}'
         with (patch.dict(build.__globals__, find_pio=lambda: "pio",
                          build_dir=lambda _: str(self.root), OUT_DIR=str(self.root),
-                         read_options_json=lambda _: options),
+                         read_configuration=lambda _: (128, b"Unified", options.encode())),
               patch("subprocess.run", return_value=Mock(returncode=0)) as run,
               patch.dict(os.environ, ZARNITSA_BINDING_ID="dummy"),
               contextlib.redirect_stdout(io.StringIO()) as log):
             build("tx12", generic=True)
             self.assertFalse((self.root / "tx12.bin").exists())
+            self.assertEqual(run.call_args_list[0].kwargs["stdin"], subprocess.DEVNULL)
             self.assertEqual(run.call_args_list[0].kwargs["env"]["ZARNITSA_GENERIC_BUILD"], "1")
             self.assertNotIn("ZARNITSA_BINDING_ID", run.call_args_list[0].kwargs["env"])
             build("tx12")

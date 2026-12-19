@@ -19,6 +19,8 @@ from unittest.mock import Mock, patch
 from cryptography.exceptions import InvalidTag
 
 import config_gen
+from devices import TRANSMITTERS, RECEIVERS
+from diagnostics import radio_settings
 from vault import Vault, VaultLocked
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +39,7 @@ UID = bytes.fromhex(config_gen.binding_id(PHRASE))
 MASK = [1, 2, 3, 4, 5, 6]
 
 
-def generic_image(board, tables=b"", **options):
+def generic_image(board, tables=b"", bare_name=None, **options):
     marker = b"\xbe\xef\xca\xfe" + board["pio_env"].split("_via_")[0].upper().encode() + b"\0"
     marker += tables
     if board["platform"] == "esp32":
@@ -46,8 +48,11 @@ def generic_image(board, tables=b"", **options):
         header = b"\xe9\x02".ljust(4096, b"\0") + b"\xe9\x01".ljust(8, b"\0")
     image = io.BytesIO(header + struct.pack("<II", 0, len(marker)) + marker)
     defines = {"zarnitsa-mask": MASK, "domain": 0, **options}
-    with contextlib.chdir(ROOT / "firmware"):
-        unified.doConfiguration(image, json.dumps(defines), board["target"], None, None, None)
+    if bare_name is not None:
+        unified.appendToFirmware(image, "Unified", bare_name, json.dumps(defines), None, None, None)
+    else:
+        with contextlib.chdir(ROOT / "firmware"):
+            unified.doConfiguration(image, json.dumps(defines), board["target"], None, None, None)
     return image.getvalue()
 
 
@@ -70,6 +75,43 @@ class FirmwareTest(unittest.TestCase):
             for name in private.BOOT_FILES:
                 (folder / name).write_bytes(name.encode())
         return folder, self.out / (preset + ".znfw")
+
+    def test_configure_and_verify_all_four_pairs(self):
+        # Simulate only the compiler. Exercise the real configuration subprocess,
+        # board layouts, sealing and local preflight without invoking PlatformIO.
+        build = cli["build"]
+        run = cli["run"]
+        settings = radio_settings({})
+        tables = pair_check.BIND[50] + pair_check.RATE_TABLE + pair_check.grid_table(96)
+        keys = {name: os.urandom(32) for name in PRESETS}
+        for name, board in PRESETS.items():
+            lua_name = "Test_1" if name in TRANSMITTERS else "Unified"
+            folder, path = self.prepare(name, tables=tables, bare_name=lua_name,
+                                        **{"zn-link": [4, 96, *settings, "abcdef"]})
+
+            def run_without_compiler(cmd, **kwargs):
+                if cmd[0] == "stub":
+                    self.assertEqual(cmd[1:], ["run", "-e", board["pio_env"]])
+                    return
+                run(cmd, **kwargs)
+
+            with (patch.dict(build.__globals__, run=run_without_compiler, find_pio=lambda: "stub",
+                             build_dir=lambda _: str(folder), OUT_DIR=str(self.out)),
+                  patch.object(sys, "path", sys.path.copy()), contextlib.redirect_stdout(io.StringIO())):
+                image = Path(build(name, generic=True)).read_bytes()
+            start = unified.findFirmwareEnd(io.BytesIO(image)) + 128
+            actual_name = image[start:start + 16].rstrip(b"\0")
+            if name in TRANSMITTERS:
+                self.assertEqual(actual_name, lua_name.encode())
+            else:
+                self.assertNotIn(actual_name, (b"Unified", b""))
+            private.seal(path, board, folder, keys[name], UID)
+        self.assertFalse(list(self.out.glob("*.bin")))
+        with patch.dict(sys.modules, private_firmware=private):
+            for tx in TRANSMITTERS:
+                for rx in RECEIVERS:
+                    with self.subTest(tx=tx, rx=rx):
+                        pair_check.verify_pair(tx, rx, PRESETS, self.out, keys[tx] + keys[rx], settings)
 
     def test_preflight_checks_both_containers_without_flash_or_plaintext(self):
         script = self.root / "flasher" / "milflasher.py"
@@ -218,10 +260,12 @@ class FirmwareTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), blob)
         self.assertEqual(list(self.out.iterdir()), [path])
 
-    def test_cli_nano_wifi_checks_product_before_upload_and_does_not_retry(self):
+    def test_cli_wifi_checks_product_before_upload_and_does_not_retry(self):
         flash = cli["flash_wifi"]
-        for preset, other in (("bf_nano", "sb_nano"), ("sb_nano", "bf_nano")):
+        for preset, other in (("bf_nano", "sb_nano"), ("sb_nano", "bf_nano"),
+                              ("micro1w", "tx12"), ("tx12", "micro1w")):
             (self.out / (preset + ".bin")).write_bytes(b"synthetic image")
+            (self.out / (preset + ".bin.gz")).write_bytes(gzip.compress(b"stale"))
             post = Mock(return_value={"status": "mismatch"})
             with (patch.dict(flash.__globals__, OUT_DIR=str(self.out), post_update=post),
                   patch("requests.get") as get, contextlib.redirect_stderr(io.StringIO()),
@@ -237,6 +281,9 @@ class FirmwareTest(unittest.TestCase):
                     flash(preset, "10.0.0.1", False)
                 post.assert_called_once()
                 self.assertFalse(post.call_args.args[2])
+                image = post.call_args.args[1]
+                self.assertEqual(gzip.decompress(image) if preset in RECEIVERS else image,
+                                 b"synthetic image")
 
     def test_wifi_in_memory_checks_target_and_never_forces(self):
         image = b"synthetic image"
