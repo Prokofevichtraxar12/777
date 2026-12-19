@@ -32,9 +32,9 @@
 
 -DLOCK_ON_FIRST_CONNECTION
 
-### AUTO_TUNE (matched TX/RX extension to ExpressLRS) ###
+### AUTO_TUNE (Zarnitsa 1, matched TX/RX) ###
 # Format: -DAUTO_TUNE="ch,f1min,f1max,f2min,f2max" (frequencies in MHz)
-#   ch      - absolute channel CH1..CH16 (AUXn = CH(n+4)) selecting the mode:
+#   ch      - use a free CH6..CH12 on Wide/Hybrid (AUXn = CH(n+4)):
 #             low = base grid, mid = auto (quality-driven), high = whole pool;
 #             0 = base grid without adaptation, >16 = always auto
 #   f1min/f1max - primary sub-band (MHz), f2min/f2max - secondary sub-band
@@ -71,15 +71,15 @@
 # The operator picks the rate after RX connects and waits for link recovery before ARM.
 -DLOCK_RATE_WHEN_ARMED
 
-### DISCONNECT (link-drop timeout, MILELRS-style) ###
+### DISCONNECT (link-drop timeout) ###
 # -DDISCONNECT_TIMEOUT_SEC=30 drops the link after N seconds without any valid
-# packet (stock firmware uses a per-rate timeout of a few hundred ms, which
-# makes failsafe trigger almost instantly). 0 = never drop on silence.
+# packet. Not the flight controller failsafe. App value 0 omits this flag
+# and uses the per-rate timeout. Do not force a zero timeout in the build.
 #-DDISCONNECT_TIMEOUT_SEC=30
 
-### RELAY (AUX-driven LED/button outputs, MILELRS-style) ###
+### RELAY (AUX-driven LED/button outputs on RX) ###
 # Format: -DRELAY="btnCh,btnPos,btnMode,ledCh,ledPos,ledMode"
-#   btnCh/ledCh   - absolute RC channel CH1..CH16, 0 disables the output
+#   btnCh/ledCh   - free AUX CH6..CH12, 0 disables the output
 #   btnPos/ledPos - posCount*10 + activePosition (31 = 3-pos switch, position 1)
 #   btnMode/ledMode - 0 = on while the position is selected, 1 = inverted
 # Drives the onboard LED pad (GPIO_PIN_LED) and repurposes the button pad as
@@ -88,23 +88,14 @@
 # NOTE: while ledCh is configured the LED no longer shows link status.
 #-DRELAY="0,0,0,8,31,0"
 
-### FAILSAFE (two-stage failsafe on the RX, MILELRS-style) ###
-# Format: -DFAILSAFE="ch,delay,c1,v1,c2,v2,c3,v3,c4,v4"
-#   ch    - absolute control channel CH1..CH16, 0 = feature disabled:
-#           low = failsafe never engages (the FC failsafe handles it),
-#           mid = engage on link loss, high = force stage 2 (bench test)
-#   delay - stage 1 (hold last values) duration in ms before stage 2
-#   cN/vN - up to 4 overrides at stage 2: cN = CH1..CH16 (0 = unused),
-#           vN = 988..2012 absolute us, or -900..900 delta from the last value
-# Example: hold 5 s, then CH1->1000us, CH2->1200us, CH3 +100us, CH4 -100us
-#-DFAILSAFE="12,5000,1,1000,2,1200,3,100,4,-100"
+# Configure and test failsafe on the flight controller. No synthetic RC.
 
-### TX_POWER (switch-driven TX power, MILELRS-style, TX module) ###
+### TX_POWER (switch-driven TX power, TX module) ###
 # Format: -DTX_POWER="ch,p1,p2,p3,p4,p5,p6" (mW per switch position)
 #   Position count = values before the first 0. Negative = dynamic power
-#   capped at abs(value) mW (enable Dynamic Power in LUA; keep it off for
-#   fixed values). Example: 3-pos switch CH12: 100mW / dynamic to 1W / 2W
-#-DTX_POWER="12,100,-1000,2000,0,0,0"
+#   capped at abs(value) mW, positive = fixed. Hardware limits apply.
+#   The runtime override does not rewrite the saved model.
+#-DTX_POWER="12,10,-25,50,0,0,0"
 
 # For TX devices with fans, FAN_MIN_RUNTIME keeps the fan running even after the power level has
 # dropped below the configured Fan Threshold. This prevents the fan from turning on and off every
