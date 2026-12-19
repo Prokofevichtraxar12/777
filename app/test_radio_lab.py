@@ -242,6 +242,31 @@ class LabTests(unittest.TestCase):
         self.assertEqual(loss["ba"], 25)
         self.assertIn("B − A", radio_lab.scan_text(result))
 
+    def test_scan_compares_loss_scatter_before_rounding(self):
+        # A/A: 10.00235 p.p. rounds to 10.00. B/B: even rounding just the
+        # channel differences reduces their 10.00136 p.p. mean to 10.00.
+        for counts, spread, warnings in (
+                ([(1, 8), (1, 8), (1, 13), (3, 41)], "aa_spread", ["scatter"]),
+                ([(1, 8), (1, 12), (2, 17), (2, 27)], "bb_spread", ["scatter"]),
+                ([(1, 10)] * 4, "aa_spread", [])):
+            with self.subTest(counts=counts):
+                trials = [(ch, i < losses) for ch, (losses, n) in enumerate(counts) for i in range(n)]
+                runs = (False, True) if spread == "aa_spread" else (False, False, True, False)
+                logs = []
+                for index, lossy in enumerate(runs):
+                    obj = journal(n=len(trials), clock=index * 5000)
+                    for row, (channel, lost) in zip(obj["events"], trials):
+                        row[5] = channel
+                        if lossy and lost:
+                            row[4] = 0
+                    logs.append(parse(obj))
+                result = scan(logs)
+                self.assertTrue(result["noise_dbm"]["usable"])
+                self.assertEqual(result["loss_pct"][spread], 10.0)
+                self.assertEqual(result["loss_pct"]["warnings"], warnings)
+                self.assertEqual(result["loss_pct"]["usable"], not warnings)
+                self.assertEqual(result["usable"], not warnings)
+
     def test_scan_quality_control_and_unpaired_channels(self):
         a, b = journal(), journal(clock=2000, noise=-87)
         result = scan([parse(a), parse(b)])
