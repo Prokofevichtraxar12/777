@@ -1,9 +1,9 @@
 """Страницы приложения «Зарница»: прошивка, параметры связи, ключи, профили, консоль."""
 
-import random
+import secrets
 import time
 import tkinter as tk
-from tkinter import simpledialog
+from tkinter import messagebox, simpledialog
 
 import customtkinter as ctk
 
@@ -11,6 +11,7 @@ import theme
 from config_gen import BIND_RATES, GRID_MIN, GRID_MAX
 from devices import DEVICES, DEVICE_ORDER
 from backend import list_ports
+from vault import VaultError
 
 
 def card(parent):
@@ -569,6 +570,8 @@ class VaultPage(ctk.CTkFrame):
         return True
 
     def _change_password(self):
+        if self._busy():
+            return
         password = simpledialog.askstring("Зарница", "После смены пароля соберите .znfw заново.\n"
                                           "Новый пароль (от 12 символов):",
                                           show="•", parent=self)
@@ -594,16 +597,19 @@ class VaultPage(ctk.CTkFrame):
 
         add = card(self._body)
         add.pack(fill="x", pady=(0, theme.PAD))
-        h2(add, "Новый ключ").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        h2(add, "Новый ключ пары TX + RX").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        muted(add, "Пустые поля заполнятся автоматически. Название пары открыто, фраза хранится в vault.dat.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(0, 8))
         row = ctk.CTkFrame(add, fg_color="transparent")
-        row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
-        self._label = entry(row, placeholder_text="Название (например «основная пара»)",
-                            width=220)
-        self._label.pack(side="left")
-        self._phrase = entry(row, placeholder_text="Фраза биндинга", show="•", width=180)
+        row.pack(fill="x", padx=theme.PAD)
+        self._generate_button = accent_button(row, "Сгенерировать ключ", self._generate, height=38)
+        self._generate_button.pack(side="right")
+        self._label = entry(row, placeholder_text="Название пары", width=160)
+        self._label.pack(side="left", expand=True, fill="x")
+        self._phrase = entry(row, placeholder_text="Своя фраза", show="•", width=150)
         self._phrase.pack(side="left", padx=8, expand=True, fill="x")
-        ghost_button(row, "Сгенерировать", self._generate, width=130).pack(side="left")
-        accent_button(row, "Добавить", self._add, width=110).pack(side="left", padx=8)
+        self._key_status = muted(add, "", wraplength=720, justify="left", anchor="w")
+        self._key_status.pack(fill="x", padx=theme.PAD, pady=(4, 8))
 
         self._list = ctk.CTkScrollableFrame(self._body, fg_color="transparent")
         self._list.pack(fill="both", expand=True)
@@ -637,24 +643,45 @@ class VaultPage(ctk.CTkFrame):
         btn.configure(text="Показать",
                       command=lambda: self._reveal(btn, label, index))
 
-    def _generate(self):
-        phrase = "-".join("%04d" % random.SystemRandom().randint(0, 9999)
-                          for _ in range(4))
-        self._phrase.delete(0, "end")
-        self._phrase.insert(0, phrase)
+    def _busy(self):
+        if not self.app.operation_pending:
+            return False
+        self._key_status.configure(text="Дождитесь завершения текущей операции.", text_color=theme.WARNING)
+        return True
 
-    def _add(self):
-        try:
-            self.app.vault.add_key(self._label.get().strip(),
-                                   self._phrase.get().strip())
-        except Exception as exc:
-            self.app.log("Хранилище: %s" % exc)
+    def _generate(self):
+        if self._busy():
             return
-        self.app.on_vault_opened()
+        try:
+            label = self._label.get().strip() or "Пара " + secrets.token_hex(3).upper()
+            phrase = self._phrase.get().strip() or secrets.token_urlsafe(16)
+            self.app.vault.add_key(label, phrase)
+        except VaultError as exc:
+            self._key_status.configure(text=str(exc), text_color=theme.DANGER)
+            return
+        except OSError:
+            self._key_status.configure(text="Не удалось записать vault.dat.", text_color=theme.DANGER)
+            return
+        self.app.on_vault_opened(select_label=label)
         self.refresh()
+        self._key_status.configure(text=f"Ключ «{label}» сохранён и выбран. Сохраните параметры в «Связи» "
+                                   "и сделайте резервную копию vault.dat.", text_color=theme.SUCCESS)
 
     def _delete(self, index):
-        self.app.vault.delete_key(index)
+        if self._busy():
+            return
+        revision = self.app.vault.revision
+        if not messagebox.askyesno("Удалить ключ пары?",
+                                   "Для доступа к прежним сборкам потребуется резервная копия vault.dat. "
+                                   "Удалить запись?", parent=self, default=messagebox.NO):
+            return
+        if revision is not self.app.vault.revision:  # Auto-lock while dialog was open.
+            return
+        try:
+            self.app.vault.delete_key(index)
+        except OSError:
+            self._key_status.configure(text="Не удалось записать vault.dat.", text_color=theme.DANGER)
+            return
         self.app.on_vault_opened()
         self.refresh()
 

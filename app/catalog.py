@@ -313,15 +313,17 @@ class DevicesPage(ctk.CTkFrame):
         labels = self.app.vault_key_labels()
         prompt = "Добавить ключ" if self.app.vault.is_open else "Открыть ключи"
         self.key.configure(values=labels or [prompt])
-        self.key.set(cfg.get("binding_label") if cfg.get("binding_label") in labels
-                     else "Выберите ключ" if labels else prompt)
+        selected = self.app.pages["link"].key_var.get() if labels else None
+        self.key.set(selected if selected in labels else "Выберите ключ" if labels else prompt)
         supported = all(d.preset for d in self.selected.values())
         self.next.configure(state="normal" if supported else "disabled",
                             fg_color=theme.ACCENT if supported else theme.BORDER)
         if not supported:
             self.note.configure(text="Нет профиля прошивки", text_color=theme.WARNING)
-        elif cfg.get("binding_label") not in labels:
+        elif selected not in labels:
             self.note.configure(text="Нужен ключ привязки", text_color=theme.WARNING)
+        elif cfg.get("binding_label") != selected:
+            self.note.configure(text="Сохраните выбор в «Связи»", text_color=theme.WARNING)
         else:
             self.note.configure(text="Профили устройств доступны", text_color=theme.SUCCESS)
 

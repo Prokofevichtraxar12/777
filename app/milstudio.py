@@ -215,13 +215,19 @@ class MilStudio(ctk.CTk):
                 return key["phrase"]
         return None
 
-    def on_vault_opened(self):
+    def on_vault_opened(self, select_label=None):
         self._activity()
+        if select_label is not None:
+            self.pages["link"].key_var.set(select_label)
         self.pages["link"].refresh_keys()
         self.vault_button.configure(image=theme.icon("open"), text="Открыто")
         self.pages["devices"].refresh()
 
     # ---------- операции ----------
+
+    @property
+    def operation_pending(self):
+        return self._running or self.runner.busy or bool(self._queue)
 
     def log(self, line):
         self.pages["console"].append(line)
@@ -229,13 +235,16 @@ class MilStudio(ctk.CTk):
             self._set_status(line[3:90] + "   ·   Консоль →", theme.DANGER)
 
     def apply_profile(self, values):
-        if self._running or self._queue:
+        if self.operation_pending:
             self.log("!! Дождитесь завершения текущей операции")
             return
         self.cfg.update(values)
         self._save_settings()
+        selected = self.pages["link"].key_var.get()
         self.pages["link"].destroy()
         self.pages["link"] = LinkPage(self.container, self)
+        self.pages["link"].key_var.set(selected)
+        self.pages["link"].refresh_keys()
         self._show("link")
         self.log("Профиль применён — проверьте параметры и запишите super_defines.txt")
 
@@ -266,7 +275,7 @@ class MilStudio(ctk.CTk):
         if self.repo_root is None:
             self.log("!! Репозиторий не найден")
             return False
-        if self._running or self.runner.busy or self._queue or self.pages["bench"].active:
+        if self.operation_pending or self.pages["bench"].active:
             self.log("!! Дождитесь завершения текущей операции")
             return False
         label = self.cfg.get("binding_label")
