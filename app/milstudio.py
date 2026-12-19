@@ -283,7 +283,7 @@ class MilStudio(ctk.CTk):
                 steps.append(lambda p=preset: self.runner.build(p))
                 steps.append(lambda p=preset: self.runner.seal(
                     p, self.vault.firmware_key(label, p),
-                    bytes.fromhex(config_gen.binding_id(self.vault_phrase(label)))))
+                    self.vault.binding_uid(label)))
             if page is None:
                 continue
             port = page.selected_port(preset)

@@ -4,6 +4,7 @@ AES-256-GCM + scrypt. Старые файлы MILV открываются с PBK
 пароля. Соль хранится в файле и не является привязкой к компьютеру.
 """
 
+import hmac
 import json
 import os
 import tempfile
@@ -16,8 +17,11 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from cryptography.exceptions import InvalidTag
 
+from config_gen import binding_id
+
 LEGACY_MAGIC = b"MILV"
-MAGIC = b"ZNV2"
+V2_MAGIC = b"ZNV2"
+MAGIC = b"ZNV3"
 INNER_MAGIC = "MILVAULT1"
 PBKDF2_ROUNDS = 300_000
 
@@ -63,18 +67,28 @@ class Vault:
         with open(self.path, "rb") as f:
             blob = f.read()
         magic = blob[:4]
-        if len(blob) < 4 + 16 + 12 + 16 or magic not in (MAGIC, LEGACY_MAGIC):
+        if len(blob) < 4 + 16 + 12 + 16 or magic not in (MAGIC, V2_MAGIC, LEGACY_MAGIC):
             raise VaultError("Неизвестный формат или повреждённое хранилище")
         salt, nonce, ct = blob[4:20], blob[20:32], blob[32:]
         raw_key = _derive_key(passphrase, salt, magic)
         try:
-            aad = blob[:20] if magic == MAGIC else None
+            aad = blob[:20] if magic != LEGACY_MAGIC else None
             plain = json.loads(AESGCM(raw_key).decrypt(nonce, ct, aad))
         except (InvalidTag, ValueError):
             raise VaultError("Неверная парольная фраза или повреждённый файл") from None
         if (not isinstance(plain, dict) or plain.get("magic") != INNER_MAGIC
                 or not isinstance(plain.get("keys"), list)):
             raise VaultError("Хранилище повреждено")
+        for record in plain["keys"]:
+            if not isinstance(record, dict):
+                raise VaultError("Хранилище повреждено")
+            if "pair_secret" in record:
+                try:
+                    secret = bytes.fromhex(record["pair_secret"])
+                except (TypeError, ValueError):
+                    raise VaultError("Неверный ключ пары") from None
+                if len(secret) != 32:
+                    raise VaultError("Неверный ключ пары")
         self._magic = magic
         self._salt = salt
         self._raw_key = raw_key
@@ -101,7 +115,7 @@ class Vault:
         header = magic + salt
         nonce = os.urandom(12)
         plain = json.dumps({"magic": INNER_MAGIC, "keys": keys}).encode("utf-8")
-        ct = AESGCM(key).encrypt(nonce, plain, header if magic == MAGIC else None)
+        ct = AESGCM(key).encrypt(nonce, plain, header if magic != LEGACY_MAGIC else None)
         # Commit only a complete ciphertext, with owner-only permissions on POSIX.
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(self.path)))
         try:
@@ -127,20 +141,46 @@ class Vault:
 
     def keys(self):
         self._require_open()
-        return [k.copy() for k in self._keys]
+        return [{field: k[field] for field in ("label", "created", "phrase")} for k in self._keys]
 
-    def firmware_key(self, label, preset):
-        """Отдельный ключ платы и записи, не зависящий от короткого UID."""
+    def _record(self, label):
         self._require_open()
         for record in self._keys:
             if record["label"] == label:
-                context = json.dumps([preset, label, record["phrase"]]).encode()
-                return HKDF(algorithm=hashes.SHA256(), length=32, salt=self._salt,
-                            info=b"Zarnitsa/firmware/v1\0" + context).derive(self._raw_key)
+                return record
         raise VaultError("Выбранная пара не найдена")
+
+    def legacy_binding(self, label):
+        return "pair_secret" not in self._record(label)
+
+    def binding_uid(self, label):
+        """Only the short ELRS identifier leaves the vault, never the pair secret."""
+        record = self._record(label)
+        if "pair_secret" not in record:
+            return bytes.fromhex(binding_id(record["phrase"]))
+        secret = bytes.fromhex(record["pair_secret"])
+        message = b"Zarnitsa/binding/v1\0" + record["phrase"].encode()
+        # The radio uses only the last four bytes. All zero means unbound.
+        for counter in range(256):
+            uid = hmac.digest(secret, message + bytes([counter]), "sha256")[:6]
+            if any(uid[2:]):
+                return uid
+        raise VaultError("Не удалось создать идентификатор пары")
+
+    def firmware_key(self, label, preset):
+        """Отдельный ключ платы и записи, не зависящий от короткого UID."""
+        record = self._record(label)
+        context = json.dumps([preset, label, record["phrase"]]).encode()
+        if "pair_secret" in record:
+            # Recreating a deleted entry must not revive an old container.
+            context += b"\0" + bytes.fromhex(record["pair_secret"])
+        return HKDF(algorithm=hashes.SHA256(), length=32, salt=self._salt,
+                    info=b"Zarnitsa/firmware/v1\0" + context).derive(self._raw_key)
 
     def add_key(self, label, phrase):
         self._require_open()
+        if self.legacy:
+            raise VaultError("Сначала смените пароль для перехода на новое хранилище")
         if not label or not phrase:
             raise VaultError("Нужны название и фраза")
         if phrase in label:
@@ -150,9 +190,11 @@ class Vault:
         keys = self._keys + [{
             "label": label,
             "phrase": phrase,
+            "pair_secret": os.urandom(32).hex(),
             "created": int(time.time()),
         }]
-        self._save(keys, self._magic, self._salt, self._raw_key)
+        # Old clients must not silently derive a different UID from the phrase.
+        self._save(keys, MAGIC, self._salt, self._raw_key)
 
     def delete_key(self, index):
         self._require_open()

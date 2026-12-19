@@ -162,8 +162,8 @@ class LinkPage(ctk.CTkScrollableFrame):
         key_card.pack(fill="x", pady=(0, theme.PAD))
         h1(key_card, "Ключ биндинга").pack(anchor="w", padx=theme.PAD,
                                            pady=(theme.PAD, 4))
-        muted(key_card, "Фраза задаёт идентификатор пары ExpressLRS. Она не шифрует "
-                        "радиоканал. Не используйте пароль от хранилища или других сервисов.",
+        muted(key_card, "Для новой пары нужен исходный vault.dat, одной фразы недостаточно. "
+                        "Платы получают только UID, а не секрет пары. UID не шифрует радиоканал.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         row = ctk.CTkFrame(key_card, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -354,8 +354,12 @@ class LinkPage(ctk.CTkScrollableFrame):
 
     def _key_picked(self, label):
         phrase = self.app.vault_phrase(label)
-        self.key_preview.configure(
-            text=MASK if phrase else "ключ не найден")
+        if not phrase:
+            self.key_preview.configure(text="ключ не найден")
+        elif self.app.vault.legacy_binding(label):
+            self.key_preview.configure(text="Старая привязка: только фраза")
+        else:
+            self.key_preview.configure(text="Секрет пары хранится на ПК")
 
     def collect(self):
         cfg = {
@@ -484,6 +488,9 @@ class VaultPage(ctk.CTkFrame):
         add = card(self._body)
         add.pack(fill="x", pady=(0, theme.PAD))
         h2(add, "Новый ключ").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        muted(add, "Каждая запись получает свой случайный секрет. После добавления сохраните "
+                   "резервную копию vault.dat. Старые версии приложения не откроют обновлённый файл.",
+              wraplength=640, justify="left").pack(anchor="w", padx=theme.PAD, pady=(0, 8))
         row = ctk.CTkFrame(add, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
         self._label = entry(row, placeholder_text="Название (например «основная пара»)",

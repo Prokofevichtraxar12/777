@@ -66,6 +66,8 @@ class OfflineTest(unittest.TestCase):
         self.path.write_bytes(blob)
         self.vault.open("old")
         self.assertTrue(self.vault.legacy)
+        with self.assertRaises(VaultError):
+            self.vault.add_key("new", PHRASE)
         with patch("os.replace", side_effect=OSError), self.assertRaises(OSError):
             self.vault.delete_key(0)
         self.assertEqual(self.path.read_bytes(), blob)
@@ -75,8 +77,43 @@ class OfflineTest(unittest.TestCase):
         self.assertFalse(self.vault.legacy)
         self.vault.open(PASSWORD)
         self.assertEqual(self.vault.keys(), records)
+        self.assertTrue(self.vault.legacy_binding("old"))
+        self.assertEqual(self.vault.binding_uid("old").hex(), config_gen.binding_id(PHRASE))
         with self.assertRaises(VaultError):
             self.vault.open("old")
+
+    def test_v2_upgrade_and_pair_secrets(self):
+        salt, nonce = os.urandom(16), os.urandom(12)
+        from vault import _derive_key
+        header = b"ZNV2" + salt
+        old = [{"phrase": PHRASE, "label": "old", "created": 1}]
+        plain = json.dumps({"magic": "MILVAULT1", "keys": old}).encode()
+        key = _derive_key(PASSWORD, salt, b"ZNV2")
+        self.path.write_bytes(header + nonce + AESGCM(key).encrypt(nonce, plain, header))
+        self.vault.open(PASSWORD)
+        original = self.vault.binding_uid("old")
+        self.vault.add_key("new", PHRASE)
+        secret = self.vault._keys[1]["pair_secret"]
+        self.assertEqual(len(bytes.fromhex(secret)), 32)
+        self.assertNotIn("pair_secret", self.vault.keys()[1])
+        self.assertNotIn(secret.encode(), self.path.read_bytes())
+        self.assertEqual(self.path.read_bytes()[:4], b"ZNV3")
+        uid = self.vault.binding_uid("new")
+        self.assertTrue(any(uid[2:]))
+        self.assertNotEqual(uid, original)
+        self.assertFalse(self.vault.legacy_binding("new"))
+        self.vault.change_passphrase("a different vault password")
+        self.vault.lock()
+        with self.assertRaises(VaultLocked):
+            self.vault.binding_uid("new")
+        self.vault.open("a different vault password")
+        self.assertEqual(self.vault.binding_uid("new"), uid)
+        self.assertEqual(self.vault.binding_uid("old"), original)
+        container_key = self.vault.firmware_key("new", "sb_nano")
+        self.vault.delete_key(1)
+        self.vault.add_key("new", PHRASE)
+        self.assertNotEqual(self.vault.binding_uid("new"), uid)
+        self.assertNotEqual(self.vault.firmware_key("new", "sb_nano"), container_key)
 
     def _run_flags(self, binding_id="", generic=False):
         env = {"PIOENV": "test", "ENV": {"ZARNITSA_BINDING_ID": binding_id}}
@@ -188,14 +225,13 @@ class OfflineTest(unittest.TestCase):
             self.assertTrue(app._ensure_config())
             app.runner = Mock(busy=False)
             devices = Mock()
-            devices.use_wifi.return_value = False
             devices.selected_port.return_value = "COM8"
             devices.erase.return_value = False
             app.flash_pair(devices)
             app.runner.build.assert_called_once_with("tx12")
             app._step_done(True, "built")
             app.runner.seal.assert_called_once_with("tx12", app.vault.firmware_key("example", "tx12"),
-                                                    bytes.fromhex(config_gen.binding_id(PHRASE)))
+                                                    app.vault.binding_uid("example"))
             app._step_done(True, "sealed")
             app.runner.flash_uart.assert_called_once_with(
                 "tx12", app.vault.firmware_key("example", "tx12"), "COM8", False)
