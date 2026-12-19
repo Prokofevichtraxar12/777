@@ -33,7 +33,7 @@ from devices import TRANSMITTERS
 from diagnostics import BlackBox, build_expectation, twin
 from bench_page import BenchPage
 from motion import Motion, Shimmer
-from vault import Vault
+from vault import Vault, VaultError
 from catalog import DevicesPage
 from pages import LinkPage, VaultPage, ProfilesPage, ConsolePage
 
@@ -63,6 +63,7 @@ def app_dir():
 class MilStudio(ctk.CTk):
     _step_count = 0
     _publish_preset = None
+    _publish_key = None
 
     def __init__(self):
         super().__init__()
@@ -95,6 +96,7 @@ class MilStudio(ctk.CTk):
         self._queue_cancelled = False
         self._running = False
         self._publish_preset = None
+        self._publish_key = None
 
         self.runner = backend.Runner(
             self.repo_root or os.getcwd(),
@@ -560,24 +562,36 @@ class MilStudio(ctk.CTk):
         self._set_status("Выполняется операция…", theme.ACCENT)
 
     def _seal_for_folder(self, preset, label, settings):
+        try:
+            key = self.vault.firmware_key(label, preset)
+            uid = bytes.fromhex(config_gen.binding_id(self.vault_phrase(label)))
+        except (VaultError, TypeError, ValueError):
+            self.log("!! Не удалось подготовить proshivka: откройте хранилище и ту же пару")
+            return False
         self._publish_preset = preset
-        started = self.runner.seal(
-            preset, self.vault.firmware_key(label, preset),
-            bytes.fromhex(config_gen.binding_id(self.vault_phrase(label))), settings)
+        self._publish_key = key
+        started = self.runner.seal(preset, key, uid, settings)
         if not started:
             self._publish_preset = None
+            self._publish_key = None
         return started
 
     def _flash_tools(self):
         root = self.repo_root or os.getcwd()
+        added = []
         for path in (os.path.join(root, "firmware", "python"), os.path.join(root, "flasher")):
             if path not in sys.path:
                 sys.path.insert(0, path)
-        import milflasher
-        import private_firmware
-        return milflasher, private_firmware
+                added.append(path)
+        try:
+            import milflasher
+            import private_firmware
+            return milflasher, private_firmware
+        finally:
+            for path in added:
+                sys.path.remove(path)
 
-    def _publish_firmware(self, preset):
+    def _publish_firmware(self, preset, key):
         # Веб-страница ESP8285 принимает только сжатый .bin.gz, ESP32 — .bin.
         role = "tx" if preset in TRANSMITTERS else "rx"
         root = self.repo_root or os.getcwd()
@@ -585,11 +599,9 @@ class MilStudio(ctk.CTk):
             flasher, private = self._flash_tools()
             private.export_flashable(
                 os.path.join(root, "flasher", "out", preset + ".znfw"),
-                flasher.PRESETS[preset],
-                self.vault.firmware_key(self.cfg.get("binding_label"), preset),
-                os.path.join(root, "proshivka", role),
-                preset)
-        except (OSError, ValueError, KeyError, TypeError, struct.error, InvalidTag):
+                flasher.PRESETS[preset], key,
+                os.path.join(root, "proshivka", role), preset)
+        except (OSError, ValueError, KeyError, TypeError, struct.error, InvalidTag, VaultError):
             self.log("!! Не удалось записать proshivka/%s/%s.bin и .bin.gz" % (role, preset))
             return False
         side = "TX" if role == "tx" else "RX"
@@ -604,7 +616,9 @@ class MilStudio(ctk.CTk):
     def _step_done(self, ok, summary):
         self._running = False
         preset = self._publish_preset
+        key = self._publish_key
         self._publish_preset = None
+        self._publish_key = None
         self.log(("== " if ok else "!! ") + summary)
         if not ok or self._queue_cancelled:
             self._queue.clear()
@@ -612,7 +626,7 @@ class MilStudio(ctk.CTk):
             self._end_progress()
             self._set_status("Операция отменена" if ok else "Ошибка · откройте консоль", theme.DANGER)
             return
-        if preset and not self._publish_firmware(preset):
+        if preset and not self._publish_firmware(preset, key):
             self._end_progress()
             return
         if self._queue:

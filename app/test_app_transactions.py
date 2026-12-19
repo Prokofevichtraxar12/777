@@ -3,6 +3,7 @@
 from itertools import product
 import json
 import os
+import sys
 from pathlib import Path
 import tempfile
 import time
@@ -86,39 +87,93 @@ class QueueTests(unittest.TestCase):
 
 
 class PublishTests(unittest.TestCase):
-    def test_only_a_successful_build_publishes_tx_and_rx_separately(self):
+    def arm(self, preset):
+        app = desktop()
+        app.cfg = {"binding_label": "pair"}
+        app.vault.revision = object()
+        app.vault.is_open = True
+        app.vault.keys.return_value = [{"label": "pair", "phrase": "phrase-value"}]
+        app.vault.firmware_key.return_value = b"k" * 32
+        app.pages["link"].key_var.get.return_value = "pair"
+        app.pages["devices"].selected = {"board": Mock(preset=preset)}
+        app._ensure_config = Mock(return_value=True)
+        app.blackbox = Mock()
+        app.blackbox.replay.return_value = []
+        app.runner.build.return_value = True
+        app.runner.seal.return_value = True
+        app.runner.flash_uart.return_value = True
+        app.progress = Mock()
+        app._end_progress = Mock()
+        return app
+
+    def test_failed_seal_does_not_publish(self):
         app = desktop()
         app._publish_preset = "sb_nano"
+        app._publish_key = b"k" * 32
         with patch.object(app, "_publish_firmware") as publish:
             app._step_done(False, "Шифрование sb_nano.znfw — ошибка")
         publish.assert_not_called()
         self.assertIsNone(app._publish_preset)
+        self.assertIsNone(app._publish_key)
 
+    def test_only_build_button_exports_after_its_own_seal(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        app.repo_root = str(root)
-        app.cfg = {"binding_label": "pair"}
-        app.vault.firmware_key.return_value = b"k" * 32
         calls = []
 
         def export(path, board, key, folder, name):
-            calls.append((Path(folder), name, board["pio_env"]))
-            Path(folder).mkdir(parents=True, exist_ok=True)
-            (Path(folder) / (name + ".bin")).write_bytes(b"\xe9bin")
-            (Path(folder) / (name + ".bin.gz")).write_bytes(b"\x1f\x8bgz")
+            calls.append((Path(path).name, Path(folder), name, key, board["pio_env"]))
 
-        boards = {"tx12": {"pio_env": "TX_ENV"}, "sb_nano": {"pio_env": "RX_ENV"}}
-        with patch.object(app, "_flash_tools", return_value=(Mock(PRESETS=boards), Mock(export_flashable=export))):
-            app._publish_firmware("tx12")
-            app._publish_firmware("sb_nano")
-        self.assertEqual(calls, [
-            (root / "proshivka" / "tx", "tx12", "TX_ENV"),
-            (root / "proshivka" / "rx", "sb_nano", "RX_ENV"),
-        ])
-        logged = "\n".join(call.args[0] for call in app.pages["console"].append.call_args_list)
-        self.assertIn("proshivka/tx/tx12.bin", logged)
-        self.assertIn("tx12.bin.gz", logged)
-        self.assertIn("proshivka/rx/sb_nano.bin.gz", logged)
-        self.assertIn("не распаковывайте", logged)
+        boards = {name: {"pio_env": name.upper()} for name in
+                  ("tx12", "micro1w", "sb_nano", "bf_nano")}
+        page = Mock(use_wifi=Mock(return_value=False), selected_port=Mock(return_value="COM9"),
+                    erase=Mock(return_value=False))
+        for preset, role in (("tx12", "tx"), ("micro1w", "tx"), ("sb_nano", "rx"), ("bf_nano", "rx")):
+            paired = self.arm(preset)
+            paired.repo_root = str(root)
+            paired.build_and_flash(preset, page)
+            paired._step_done(True, "сборка")
+            self.assertIsNone(paired._publish_preset)
+            paired._step_done(True, "шифрование")
+            self.assertIsNone(paired._publish_preset)
+            self.assertEqual(calls, [])
+
+            app = self.arm(preset)
+            app.repo_root = str(root)
+            app.build(preset)
+            app._step_done(True, "сборка")
+            self.assertEqual(app._publish_preset, preset)
+            sealed_key = app.runner.seal.call_args.args[1]
+            app.cfg["binding_label"] = "other"
+            with patch.object(app, "_flash_tools",
+                              return_value=(Mock(PRESETS=boards), Mock(export_flashable=export))):
+                app._step_done(True, "шифрование")
+            self.assertIsNone(app._publish_key)
+            self.assertEqual(calls, [(
+                preset + ".znfw", root / "proshivka" / role, preset, sealed_key, preset.upper())])
+            calls.clear()
+
+        app = self.arm("sb_nano")
+        app.repo_root = str(root)
+        logged = []
+        app.pages["console"].append.side_effect = logged.append
+        with patch.object(app, "_flash_tools",
+                          return_value=(Mock(PRESETS=boards), Mock(export_flashable=export))):
+            self.assertTrue(app._publish_firmware("tx12", b"tx-key"))
+            self.assertTrue(app._publish_firmware("bf_nano", b"rx-key"))
+        text = "\n".join(logged)
+        self.assertIn("proshivka/tx/tx12.bin", text)
+        self.assertIn("tx12.bin.gz", text)
+        self.assertIn("proshivka/rx/bf_nano.bin.gz", text)
+        self.assertIn("не распаковывайте", text)
+
+    def test_import_paths_are_removed_after_loading_flasher(self):
+        app = desktop()
+        app.repo_root = str(Path(__file__).resolve().parents[1])
+        before = list(sys.path)
+        flasher, private = app._flash_tools()
+        self.assertEqual(sys.path, before)
+        self.assertEqual(set(flasher.PRESETS), {"tx12", "micro1w", "sb_nano", "bf_nano"})
+        self.assertTrue(callable(private.export_flashable))
 
 
 class SaveTests(unittest.TestCase):
