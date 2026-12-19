@@ -157,6 +157,10 @@ class BenchPage(ctk.CTkScrollableFrame):
         if not model:
             return
         if not demo:
+            if self.app.settings_error:
+                self.message.configure(text="Восстановите settings.json до проверки USB.",
+                                       text_color=theme.DANGER)
+                return
             try:
                 assigned = switch_assignments(self.app.cfg).get(model["channel"])
             except (ValueError, TypeError):
@@ -256,10 +260,20 @@ class BenchPage(ctk.CTkScrollableFrame):
             self.history.configure(text="Сначала завершите тест USB или демо.", text_color=theme.WARNING)
             return
         path = filedialog.asksaveasfilename(defaultextension=".json", initialfile="passport.json",
-                                            filetypes=[("JSON", "*.json")])
+                                            filetypes=[("JSON", "*.json")], confirmoverwrite=False)
         if path:
+            destination = Path(path)
+            if (destination.suffix.lower() != ".json"
+                    or destination.name.lower() in ("settings.json", self.app.blackbox.path.name)):
+                self.history.configure(text="Выберите новое имя паспорта с расширением .json.",
+                                       text_color=theme.WARNING)
+                return
             try:
-                Path(path).write_text(json.dumps(self.report, ensure_ascii=False, indent=2), encoding="utf-8")
+                with destination.open("x", encoding="utf-8") as output:
+                    json.dump(self.report, output, ensure_ascii=False, indent=2)
                 self.history.configure(text="Паспорт сохранён.", text_color=theme.SUCCESS)
+            except FileExistsError:
+                self.history.configure(text="Файл уже существует. Выберите новое имя паспорта.",
+                                       text_color=theme.WARNING)
             except OSError:
                 self.history.configure(text="Не удалось записать паспорт.", text_color=theme.DANGER)

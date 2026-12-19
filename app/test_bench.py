@@ -172,6 +172,17 @@ class BenchTests(unittest.TestCase):
             data = json.loads(report.read_text())
             self.assertEqual(data["result"], "mapping")
             self.assertNotIn("COM5", report.read_text())
+            for name in ("vault.dat", "passport.json", "bench-cases.json", "settings.json", "pair.znfw"):
+                destination = Path(tmp) / name
+                if name != "settings.json" and not destination.exists():
+                    destination.write_bytes(b"existing")
+                original = destination.read_bytes() if destination.exists() else None
+                with patch("bench_page.filedialog.asksaveasfilename", return_value=str(destination)):
+                    page.export()
+                if name == "settings.json":
+                    self.assertFalse(destination.exists())
+                else:
+                    self.assertEqual(destination.read_bytes(), original)
             page.start_demo()
             self.assertTrue(page.active)
             app._show("devices")
