@@ -10,6 +10,7 @@ import elrs_helpers
 
 build_flags = env.get('BUILD_FLAGS', [])
 radio_ranges = {}
+auto_channel = 0
 json_flags = {}
 define = ""
 target_name = env.get('PIOENV', '').upper()
@@ -125,8 +126,14 @@ def check_radio_ranges():
             bins.update(band)
         if len(bins) < 4:
             raise ValueError(f"{name}: need at least four sub-bands including SYNC")
+    # Public wire profile inside the authenticated image. No UID, label or
+    # WiFi settings. Bump revision on incompatible protocol/timing changes.
+    first_band, second_band = radio_ranges.get("AUTO_TUNE", [(0, 0), (0, 0)])
+    custom = radio_ranges.get("CUSTOM_FREQ", [(0, 0)])[0]
+    json_flags["zn-link"] = [1, channels, auto_channel, *first_band, *second_band, *custom, env.get("GIT_SHA")]
 
 def process_build_flag(define):
+    global auto_channel
     if define.startswith("-D") or define.startswith("!-D"):
         # Only process_json_flag needs the phrase. Do not pass it or the
         # derived identifier to the compiler, build cache or console.
@@ -147,6 +154,7 @@ def process_build_flag(define):
             # the macro name. The last profile wins over user_defines.txt.
             build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DAUTO_TUNE"]
             if define == "!-DAUTO_TUNE":
+                auto_channel = 0
                 radio_ranges.pop("AUTO_TUNE", None)
                 return
             parts = re.fullmatch(r'-DAUTO_TUNE="(\d+(?:,\d+){4})"', define)
@@ -155,7 +163,8 @@ def process_build_flag(define):
             channel, low1, high1, low2, high2 = map(int, parts[1].split(","))
             radio_ranges["AUTO_TUNE"] = [(low1, high1), (low2, high2)]
             # Every value above 16 means always on, never wrap back to CH1..16.
-            define = "-DAUTO_TUNE=" + string_to_ascii(f"{min(channel, 17)},{low1},{high1},{low2},{high2}")
+            auto_channel = min(channel, 17)
+            define = "-DAUTO_TUNE=" + string_to_ascii(f"{auto_channel},{low1},{high1},{low2},{high2}")
         if define == "!-DCUSTOM_FREQ" or define.startswith("-DCUSTOM_FREQ="):
             build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DCUSTOM_FREQ"]
             if define == "!-DCUSTOM_FREQ":
