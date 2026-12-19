@@ -695,6 +695,10 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   if (!InBindingMode && lastRcData && (micros() - lastRcData > 1000000))
 #endif
   {
+#if defined(ZARNITSA_SLOW_LINK)
+    if (lastRcData)
+      handset->expireRC(lastRcData);
+#endif
     // The tx is in Mavlink mode and without a valid crsf or RC input.  Do not send stale or fake zero packet RC!
     // Only send SYNC and DATA packets.
     if (config.GetLinkMode() == TX_MAVLINK_MODE)
@@ -1028,6 +1032,7 @@ void ICACHE_RAM_ATTR timerCallback()
 static void UARTdisconnected()
 {
 #if defined(ZARNITSA_SLOW_LINK)
+  handset->expireRC(handset->GetRCdataLastRecv());
   pairSessionMs = millis();
   operatorRate.cancel();
 #endif

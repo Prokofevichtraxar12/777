@@ -806,7 +806,15 @@ static void testSlowLink()
     {
         const unsigned mixer = mixerPeriod(periodUs(hz), 5000);
         assert(mixer >= 5000 && mixer < 6000 && periodUs(hz) % mixer < 32);
+        const unsigned bytes = 11520 / (1000000 / mixer) * 87 / 100;
+        assert(replyBudget(bytes, 27, 24) >= 15);
+        for (unsigned rx = 4; rx <= 64; ++rx)
+        {
+            const auto tx = replyBudget(bytes, rx, 24);
+            assert(!tx || (tx >= 10 && tx <= 24 && rx + tx <= bytes));
+        }
     }
+    assert(replyBudget(50, 50, 24) == 0);
     for (uint8_t denom : {4, 8, 16})
     {
         // For any single RC loss a wider gap is impossible even with the

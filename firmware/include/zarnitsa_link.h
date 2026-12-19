@@ -65,6 +65,14 @@ constexpr uint32_t mixerPeriod(uint32_t interval, uint32_t minimum)
     return interval < minimum ? minimum : interval / (interval / minimum);
 }
 
+// A long handset request consumes this window; it cannot borrow bytes
+// from the following RC period. Avoid switching direction for tiny tails.
+constexpr unsigned replyBudget(unsigned periodBytes, unsigned received, unsigned limit)
+{
+    return received + 10 > periodBytes ? 0 :
+           periodBytes - received < limit ? periodBytes - received : limit;
+}
+
 constexpr bool maySelect(uint8_t index, bool armed)
 {
     return !armed && index < rateCount;

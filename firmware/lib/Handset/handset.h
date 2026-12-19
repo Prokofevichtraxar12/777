@@ -117,6 +117,7 @@ public:
 #if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
     uint32_t GetRCdataLastRecv() const { return input.timestamp(); }
     void readFromISR(Zarnitsa::RcFrame &frame) { input.readFromISR(frame); }
+    void expireRC(uint32_t sampled) { input.expire(sampled); }
 #else
     uint32_t GetRCdataLastRecv() const { return RCdataLastRecv; }
 #endif

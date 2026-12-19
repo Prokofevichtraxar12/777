@@ -53,6 +53,13 @@ static void testFrameHandoff()
             assert(frame.channels[i] == (bool(frame.received & 1) != (i == 4) ? pos[0] : pos[2]));
     } while (frame.received < 100000);
     writer.join();
+    mailbox.expire(99999); // stale check overlapped a fresh publication
+    assert(mailbox.timestamp() == 100000);
+    mailbox.expire(frame.received);
+    mailbox.readFromISR(frame);
+    assert(!Zarnitsa::handsetReady(frame.received, 100001)); // same micros() next wrap
+    mailbox.publish(low, 16, false, UINT32_MAX - 50);
+    assert(Zarnitsa::handsetReady(mailbox.timestamp(), 20));
 }
 
 static uint8_t transmit(bool drop = false)

@@ -152,11 +152,13 @@ void ICACHE_RAM_ATTR CRSFHandset::JustSentRFpacket()
     // Menu traffic between the last RC frame and the slot is not a new
     // mixer sample. Use the same publication clock as the RF scheduler.
     uint32_t last = GetRCdataLastRecv();
-    if (!last) return;
 #else
     uint32_t last = dataLastRecv;
 #endif
     uint32_t m = micros();
+#if defined(ZARNITSA_SLOW_LINK)
+    if (!Zarnitsa::handsetReady(last, m)) return;
+#endif
     auto delta = (int32_t)(m - last);
 
     if (delta >= (int32_t)RequestedRCpacketInterval)
@@ -355,8 +357,14 @@ void CRSFHandset::handleOutput(const uint32_t receivedBytes)
         uint8_t periodBytesRemaining = HANDSET_TELEMETRY_FIFO_SIZE;
         if (halfDuplex)
         {
+#if defined(ZARNITSA_SLOW_LINK)
+            periodBytesRemaining = Zarnitsa::replyBudget(maxPeriodBytes, receivedBytes, maxPacketBytes);
+            if (!periodBytesRemaining)
+                return; // FIFO and any partially sent frame remain pending
+#else
             periodBytesRemaining = std::min(maxPeriodBytes - receivedBytes % maxPeriodBytes, (uint32_t)maxPacketBytes);
             periodBytesRemaining = std::max(periodBytesRemaining, (uint8_t)10);
+#endif
             if (!transmitting)
             {
                 transmitting = true;

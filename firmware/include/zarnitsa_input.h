@@ -2,6 +2,7 @@
 
 #include "crsf_protocol.h"
 #include <atomic>
+#include <cstring>
 #if defined(TARGET_NATIVE)
 #include <mutex>
 #endif
@@ -57,6 +58,13 @@ public:
     uint32_t ICACHE_RAM_ATTR timestamp() const
     {
         return received.load(std::memory_order_acquire);
+    }
+
+    // Once stale, a sample must stay stale across the next micros() wrap.
+    // A later publication racing the expiry must survive.
+    void ICACHE_RAM_ATTR expire(uint32_t sampled)
+    {
+        received.compare_exchange_strong(sampled, 0);
     }
 
     void ICACHE_RAM_ATTR readFromISR(RcFrame &frame)
