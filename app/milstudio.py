@@ -81,6 +81,7 @@ class MilStudio(ctk.CTk):
         self.cfg = self._load_settings()
         self.blackbox = BlackBox(app_dir())
         self._queue = []
+        self._queue_cancelled = False
         self._running = False
 
         self.runner = backend.Runner(
@@ -216,8 +217,12 @@ class MilStudio(ctk.CTk):
     def lock_vault(self):
         self.vault.lock()
         if self._queue:
+            # Let the in-flight step finish, but remember it isn't the last
+            # requested step. Never keep the discarded jobs for a later unlock.
             self._queue.clear()
+            self._queue_cancelled = True
             self.log("Хранилище закрыто: ожидающие операции отменены.")
+            self._set_status("текущий шаг выполняется, остальные отменены", theme.WARNING)
         self.pages["link"].refresh_keys()
         self.pages["vault"].refresh()
         self.vault_button.configure(image=theme.icon("lock"), text="Хранилище")
@@ -457,9 +462,10 @@ class MilStudio(ctk.CTk):
     def _step_done(self, ok, summary):
         self._running = False
         self.log(("== " if ok else "!! ") + summary)
-        if not ok:
+        if not ok or self._queue_cancelled:
             self._queue.clear()
-            self._set_status("ошибка", theme.DANGER)
+            self._queue_cancelled = False
+            self._set_status("отменено" if ok else "ошибка", theme.DANGER)
             return
         if self._queue:
             self._pump()
