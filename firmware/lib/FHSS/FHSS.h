@@ -61,6 +61,18 @@ extern bool FHSSprobeActive;
 extern bool FHSSprobeSlot[FHSS_SEQUENCE_LEN];
 #endif
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+// Telemetry slots stay inside the CUSTOM_FREQ base band while control hops
+// the AUTO_TUNE pool. The jammer sits at the drone; the ground receiver is
+// outside its reach, so downlink packets keep the antenna/PA-optimum base
+// channels instead of following the control remap into the jammed pool.
+// Both sides derive the table from the shared radio profile, so it is
+// identical without any extra wire data. Inactive (false) when no usable
+// base band is configured: telemetry then follows the control plan.
+extern bool FHSStelemetryBaseActive;
+extern uint8_t FHSStelemetryChannel[FHSS_SEQUENCE_LEN];
+#endif
+
 // version/domain string
 extern char version_domain[];
 
@@ -212,6 +224,17 @@ static inline uint32_t FHSSgetNextFreq()
     FHSSptr = (FHSSptr + 1) % FHSSgetSequenceCount();
     return FHSSgetCurrFreq();
 }
+
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+// Frequency of the current slot's telemetry channel. Same pointer as
+// FHSSgetCurrFreq(), but resolves through the base-band table instead of
+// the control remap. Callers must check FHSStelemetryBaseActive first.
+static inline uint32_t FHSSgetTelemetryFreq()
+{
+    const uint8_t channel = FHSStelemetryChannel[FHSSsequence[FHSSptr]];
+    return FHSSconfig->freq_start + (freq_spread * channel / FREQ_SPREAD_SCALE) - FreqCorrection;
+}
+#endif
 
 static inline const char *FHSSgetRegulatoryDomain()
 {

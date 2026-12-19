@@ -430,7 +430,18 @@ static void ICACHE_RAM_ATTR HandleFHSS()
     }
     else
     {
-        Radio.SetFrequencyReg(FHSSgetNextFreq(), SX12XX_Radio_All, false);
+        uint32_t freq = FHSSgetNextFreq();
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+        // Telemetry replies stay inside the CUSTOM_FREQ base band: the
+        // jammer is at the drone, so the ground receiver hears the base
+        // channels while the control pool around it may be wiped out.
+        if (FHSStelemetryBaseActive && ExpressLRS_currTlmDenom > 1 &&
+            OtaNonce % ExpressLRS_currTlmDenom == 0)
+        {
+            freq = FHSSgetTelemetryFreq();
+        }
+#endif
+        Radio.SetFrequencyReg(freq, SX12XX_Radio_All, false);
     }
 
 #if defined(RADIO_SX127X)

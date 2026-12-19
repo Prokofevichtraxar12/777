@@ -16,6 +16,11 @@
 
 autotune_config_t autoTuneConfig;
 
+#if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
+bool FHSStelemetryBaseActive;
+uint8_t FHSStelemetryChannel[FHSS_SEQUENCE_LEN];
+#endif
+
 // Sub-bands inside the configured frequency bounds (the "pool")
 static uint32_t poolMask;
 // Mask currently installed in the FHSS remap table
@@ -126,6 +131,24 @@ static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
     }
     preferredPlan = useBase && __builtin_popcount(overlap) >= AUTOTUNE_MIN_SUBBANDS
                   ? AUTOTUNE_BASE | overlap : poolMask;
+#if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
+    FHSStelemetryBaseActive = useBase;
+    if (useBase)
+    {
+        // Round-robin over base channels, indexed by logical channel: even
+        // spread with no division in the hop ISR, and identical on both
+        // sides because it derives from the shared radio profile.
+        uint8_t baseList[FHSS_SEQUENCE_LEN];
+        unsigned baseCount = 0;
+        for (unsigned ch = 0; ch < channelCount; ++ch)
+        {
+            if (inBase[ch])
+                baseList[baseCount++] = ch;
+        }
+        for (unsigned ch = 0; ch < channelCount; ++ch)
+            FHSStelemetryChannel[ch] = baseList[ch % baseCount];
+    }
+#endif
 #if !defined(CUSTOM_FREQ2)
     AutoTune_SequenceChanged();
 #endif

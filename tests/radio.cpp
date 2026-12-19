@@ -43,6 +43,12 @@ uint8_t FHSSsequence[FHSS_SEQUENCE_LEN], FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 bool FHSSremapActive, FHSSusePrimaryFreqBand = true, FHSSuseDualBand = false;
 uint16_t primaryBandCount;
 bool FHSSprobeActive, FHSSprobeSlot[FHSS_SEQUENCE_LEN];
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+// The rx/tx namespaces build their own tables; these satisfy the global
+// inline and let the test check the tuning-word formula directly.
+bool FHSStelemetryBaseActive;
+uint8_t FHSStelemetryChannel[FHSS_SEQUENCE_LEN];
+#endif
 
 #if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
 #define ZARNITSA_RADIO_OPTIONS
@@ -1284,6 +1290,51 @@ static void testBaseRange()
     assert(!FHSSremapActive && !FHSSprobeActive);
 }
 
+#if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
+static void testTelemetryBaseBand()
+{
+    // Without CUSTOM_FREQ there is no base band: telemetry follows control.
+    reset(4, false);
+    rx::buildSubBandTable();
+    tx::buildSubBandTable();
+    assert(!rx::FHSStelemetryBaseActive && !tx::FHSStelemetryBaseActive);
+
+    // A configured base band pins every downlink slot to base channels,
+    // with both sides deriving the identical table from the shared profile.
+    const bool wide = domain.freq_count == 96;
+    const auto low = wide ? 2163 : 2410;
+    const auto high = wide ? 2288 : 2430;
+    rx::buildSubBandTable(low, high);
+    tx::buildSubBandTable(low, high);
+    assert(rx::FHSStelemetryBaseActive && tx::FHSStelemetryBaseActive);
+    bool covered[FHSS_SEQUENCE_LEN] = {};
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
+    {
+        const uint8_t tlm = rx::FHSStelemetryChannel[ch];
+        assert(tlm == tx::FHSStelemetryChannel[ch]);
+        assert(rx::inBase[tlm]);
+        covered[tlm] = true;
+    }
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
+        assert(!rx::inBase[ch] || covered[ch]); // round-robin reaches every base channel
+
+    // The tuning word for a slot resolves the slot's logical channel
+    // through the base table, never through the control remap.
+    memcpy(FHSStelemetryChannel, rx::FHSStelemetryChannel, sizeof FHSStelemetryChannel);
+    rx::installMap(rx::poolMask & ~1U); // control remap must not leak into the downlink
+    assert(FHSSremapActive);
+    for (unsigned i = 0; i < primaryBandCount; ++i)
+    {
+        FHSSsetCurrIndex(i);
+        const uint8_t tlm = rx::FHSStelemetryChannel[FHSSsequence[FHSSptr]];
+        const uint32_t expected = FHSSconfig->freq_start +
+            freq_spread * tlm / FREQ_SPREAD_SCALE - FreqCorrection;
+        assert(FHSSgetTelemetryFreq() == expected);
+        assert(uint32_t(FHSSgetTelemetryFreq() * FREQ_STEP) == rx::channelHz(tlm));
+    }
+}
+#endif
+
 // Drop the first N proposals and confirmations. Start close to nonce wrap.
 static void exchange(unsigned dropProposals, unsigned dropAcks, uint8_t denom)
 {
@@ -1418,6 +1469,9 @@ int main()
     testSlowLink();
     testNoise();
     testFullDomain();
+#if !defined(CUSTOM_FREQ2)
+    testTelemetryBaseBand();
+#endif
 #endif
     testQuality();
     testSessionReseed();

@@ -1169,8 +1169,14 @@ static void ConfigChangeCommit()
   while (retunePending)
   {
     retunePending = false;
-    const uint32_t freq = FHSSgetCurrFreq();
+    uint32_t freq = FHSSgetCurrFreq();
     const bool listen = ExpressLRS_currTlmDenom > 1 && (OtaNonce + 1) % ExpressLRS_currTlmDenom == 0;
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+    if (listen && FHSStelemetryBaseActive)
+    {
+      freq = FHSSgetTelemetryFreq();
+    }
+#endif
     TelemetryRcvPhase = listen ? ttrpPreReceiveGap : ttrpTransmitting;
     interrupts();
     Radio.SetFrequencyReg(freq, SX12XX_Radio_All, listen || LbtIsEnabled);
@@ -1294,7 +1300,16 @@ static void ICACHE_RAM_ATTR prepareNextSlot()
       }
       else
       {
-        Radio.SetFrequencyReg(FHSSgetNextFreq(), SX12XX_Radio_All, doRx);
+        uint32_t freq = FHSSgetNextFreq();
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+        // Listen for the reply inside the CUSTOM_FREQ base band: the RX
+        // transmits telemetry there, not on the control channel.
+        if (nextIsTLM && FHSStelemetryBaseActive)
+        {
+          freq = FHSSgetTelemetryFreq();
+        }
+#endif
+        Radio.SetFrequencyReg(freq, SX12XX_Radio_All, doRx);
       }
     }
     else if (doRx)
