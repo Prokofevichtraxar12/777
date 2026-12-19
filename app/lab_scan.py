@@ -40,24 +40,31 @@ def _metric(traces, eligible, noise):
     for freq in common:
         values = [statistic(run[freq]) for run in samples]
         row = dict(hz=freq, n=[len(run[freq]) for run in samples],
-                   values=[round(x, 2) for x in values], aa=round(values[-1] - values[0], 2))
+                   values=values, aa=values[-1] - values[0])
         if len(traces) == 4:
             a1, b1, b2, a2 = values
-            row.update(ba=round((b1 - a1 + b2 - a2) / 2, 2), bb=round(b2 - b1, 2))
+            row.update(ba=(b1 - a1 + b2 - a2) / 2, bb=b2 - b1)
         rows.append(row)
     result = dict(observed=len(union), totals=totals, matched=counts, rows=rows, warnings=warnings)
     if rows:
         # Compare the within-condition discrepancies per frequency before
         # averaging: positive and negative drift must not cancel each other.
         def average(key, absolute=False):
-            return round(mean(abs(row[key]) if absolute else row[key] for row in rows), 2)
+            return mean(abs(row[key]) if absolute else row[key] for row in rows)
 
-        result.update(aa=average("aa"), aa_spread=average("aa", True))
+        summary = dict(aa=average("aa"), aa_spread=average("aa", True))
         if len(traces) == 4:
-            result.update(ba=average("ba"), bb_spread=average("bb", True))
+            summary.update(ba=average("ba"), bb_spread=average("bb", True))
         # Practical repeatability guards, not significance tests.
-        if max(result["aa_spread"], result.get("bb_spread", 0)) > (3 if noise else 10):
+        if max(summary["aa_spread"], summary.get("bb_spread", 0)) > (3 if noise else 10):
             warnings.append("scatter")
+        # Only the displayed values may be rounded, never inputs to the guard.
+        result.update((key, round(value, 2)) for key, value in summary.items())
+        for row in rows:
+            row["values"] = [round(x, 2) for x in row["values"]]
+            for key in ("aa", "ba", "bb"):
+                if key in row:
+                    row[key] = round(row[key], 2)
     return result
 
 

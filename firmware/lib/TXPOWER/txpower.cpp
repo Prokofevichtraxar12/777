@@ -97,11 +97,17 @@ void TxPower_Update(uint32_t now)
     if (!handset || InBindingMode || firmwareOptions.is_airport ||
         (connectionState != connected && connectionState != disconnected))
         return;
+#if defined(ZARNITSA_SLOW_LINK)
+    uint32_t lastRc;
+    const uint32_t val = handset->readChannel(txPowerConfig.channel - 1, lastRc);
+    if (!Zarnitsa::handsetReady(lastRc, micros()))
+        return;
+#else
     const uint32_t lastRc = handset->GetRCdataLastRecv();
     if (!lastRc || uint32_t(micros() - lastRc) > 1000000U)
         return;
-
     const uint32_t val = ChannelData[txPowerConfig.channel - 1];
+#endif
     if (val > CRSF_CHANNEL_VALUE_EXT_MAX)
         return;
     const uint8_t pos = CRSF_to_N(val, txPowerConfig.posCount) + 1;

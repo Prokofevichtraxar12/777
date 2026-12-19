@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import sys
+import textwrap
 import time
 import tkinter as tk
 from tkinter import messagebox
@@ -24,8 +25,10 @@ import theme
 import backend
 import config_gen
 import icon_gen
+from controls import Button, ghost_button, row, rule
 from diagnostics import BlackBox, build_expectation, twin
 from bench_page import BenchPage
+from motion import Motion, Shimmer
 from vault import Vault
 from catalog import DevicesPage
 from pages import LinkPage, VaultPage, ProfilesPage, ConsolePage
@@ -38,12 +41,12 @@ VAULT_NAME = "vault.dat"
 IDLE_SECONDS = 5 * 60
 
 NAV = [
-    ("devices", "Устройства"),
-    ("link", "Связь"),
-    ("bench", "Стенд"),
-    ("vault", "Ключи"),
-    ("profiles", "Профили"),
-    ("console", "Консоль"),
+    ("devices", "Устройства", "tx"),
+    ("link", "Связь", "radio"),
+    ("bench", "Стенд", "scope"),
+    ("vault", "Ключи", "key"),
+    ("profiles", "Профили", "profile"),
+    ("console", "Консоль", "terminal"),
 ]
 
 
@@ -54,12 +57,15 @@ def app_dir():
 
 
 class MilStudio(ctk.CTk):
+    _step_count = 0
+
     def __init__(self):
         super().__init__()
-        ctk.set_appearance_mode("light")
+        theme.setup(self)
+        self.motion = Motion(self)
         self.title(APP_NAME)
-        width = min(1380, self.winfo_screenwidth() - 50)
-        height = min(860, self.winfo_screenheight() - 90)
+        width = min(1400, self.winfo_screenwidth() - 50)
+        height = min(890, self.winfo_screenheight() - 80)
         self.geometry(f"{width}x{height}")
         self.minsize(880, 640)
         self.configure(fg_color=theme.BG_APP)
@@ -74,13 +80,14 @@ class MilStudio(ctk.CTk):
             mark = None
         if mark is not None:
             self.iconphoto(True, ImageTk.PhotoImage(mark))
-            self.emblem = theme.image("mark", 39) or ctk.CTkImage(light_image=mark, size=(39, 39))
+            self.emblem = theme.image("mark", 45) or ctk.CTkImage(light_image=mark, size=(45, 45))
 
         self.repo_root = backend.find_repo_root()
         self.vault = Vault(os.path.join(app_dir(), VAULT_NAME))
         self.cfg = self._load_settings()
         self.blackbox = BlackBox(app_dir())
         self._queue = []
+        self._queue_cancelled = False
         self._running = False
 
         self.runner = backend.Runner(
@@ -92,6 +99,10 @@ class MilStudio(ctk.CTk):
         self._last_activity = time.monotonic()
         self.bind_all("<KeyPress>", self._activity, add="+")
         self.bind_all("<ButtonPress>", self._activity, add="+")
+        self.bind("<MouseWheel>", self._wheel, add="+")
+        if sys.platform.startswith("linux"):
+            for event in ("<Button-4>", "<Button-5>"):
+                self.bind(event, self._wheel, add="+")
         self.after(1000, self._check_idle)
         self._show("devices")
         if self.repo_root is None:
@@ -107,37 +118,47 @@ class MilStudio(ctk.CTk):
     # ---------- каркас окна ----------
 
     def _build_layout(self):
-        header = ctk.CTkFrame(self, fg_color=theme.BG_CARD, corner_radius=0)
+        header = ctk.CTkFrame(self, fg_color=theme.BG_HEADER, corner_radius=0)
         header.pack(fill="x")
+        header.grid_columnconfigure((0, 2), weight=1, uniform="sides")
         logo = ctk.CTkLabel(header, text="  " + APP_NAME.upper(), font=theme.FONT_H1,
                             image=self.emblem, compound="left", text_color=theme.TEXT)
-        logo.pack(side="left", padx=(22, 30), pady=14)
-        self.vault_button = ctk.CTkButton(
-            header, text="Хранилище", image=theme.icon("lock"), width=122,
-            command=lambda: self._show("vault"), fg_color="transparent",
-            hover_color=theme.BG_CARD_HOVER, text_color=theme.TEXT, font=theme.FONT_SMALL)
-        self.vault_button.pack(side="right", padx=(0, 16))
-
+        logo.grid(row=0, column=0, sticky="w", padx=(22, 0), pady=15)
+        self.vault_button = ghost_button(header, "Хранилище", lambda: self._show("vault"),
+                                         image=theme.icon("lock"), width=148)
+        self.vault_button.grid(row=0, column=2, sticky="e", padx=(0, 24))
+        navigation = row(header)
+        navigation.grid(row=0, column=1)
         self.nav_buttons = {}
-        for key, label in NAV:
-            btn = ctk.CTkButton(header, text=label, width=1, border_spacing=11,
-                                command=lambda k=key: self._show(k),
-                                fg_color="transparent", text_color=theme.TEXT,
-                                hover_color=theme.BG_CARD_HOVER,
-                                font=theme.FONT_H2, height=42, corner_radius=8)
-            btn.pack(side="left", padx=2)
+        for key, label, icon in NAV:
+            btn = Button(navigation, label, lambda k=key: self._show(k), kind="nav",
+                         image=theme.icon(icon, 23), font=theme.FONT_H2, height=42, corner_radius=12)
+            btn.pack(side="left", padx=3)
             self.nav_buttons[key] = btn
+        self._compact = None
+        tk.Misc.bind(header, "<Configure>", self._resize, "+")
+        rule(self)
 
-        ctk.CTkFrame(self, fg_color=theme.BORDER, corner_radius=0, height=1).pack(fill="x")
-        self.status = ctk.CTkLabel(self, text="", font=theme.FONT_SMALL, height=30,
-                                   text_color=theme.TEXT_MUTED, cursor="hand2")
+        footer = ctk.CTkFrame(self, fg_color=theme.BG_HEADER, corner_radius=0)
+        footer.pack(side="bottom", fill="x")
+        rule(footer)
+        bar = row(footer)
+        bar.pack(fill="x", padx=24, pady=9)
+        self.effects = ctk.CTkSwitch(bar, text="Анимация", width=124, height=24,
+                                     switch_width=36, switch_height=20, font=theme.FONT_SMALL,
+                                     text_color=theme.TEXT_MUTED, command=self._toggle_motion)
+        self.effects.select()
+        self.effects.pack(side="right")
+        self.progress = Shimmer(bar, theme.BG_HEADER)
+        self.status = ctk.CTkLabel(bar, text="", font=theme.FONT_SMALL, height=26, anchor="w",
+                                   text_color=theme.TEXT_MUTED, cursor="hand2", justify="left")
         self.status.bind("<Button-1>", lambda _: self._show("console"))
-        self.status.pack(side="bottom", padx=27, anchor="w")
-        self._set_status("готов", theme.TEXT_MUTED)
+        self.status.pack(side="left", fill="x")
+        self._set_status("Готово к работе", theme.SUCCESS)
 
         self.container = ctk.CTkFrame(self, fg_color=theme.BG_APP, corner_radius=0)
-        self.container.pack(fill="both", expand=True, padx=24, pady=(20, 0))
-
+        self.container.pack(fill="both", expand=True, padx=26, pady=(22, 18))
+        self.current_page = None
         self.pages = {
             "devices": DevicesPage(self.container, self),
             "link": LinkPage(self.container, self),
@@ -146,6 +167,41 @@ class MilStudio(ctk.CTk):
             "profiles": ProfilesPage(self.container, self),
             "console": ConsolePage(self.container, self),
         }
+
+    def _resize(self, event):
+        width = self._reverse_window_scaling(event.width)
+        compact = width < 1140
+        if compact != self._compact:
+            self._compact = compact
+            for name, _, icon in NAV:
+                self.nav_buttons[name].configure(
+                    image=theme.icon(icon, 20 if compact else 23), compound="top" if compact else "left",
+                    anchor="center", height=57 if compact else 42, border_spacing=4 if compact else 7,
+                    font=(theme.FONT_FAMILY, 13 if compact else 14, "bold"), corner_radius=9 if compact else 12)
+            self.container.pack_configure(padx=14 if compact else 26,
+                                          pady=(13, 11) if compact else (22, 18))
+        self.status.configure(wraplength=max(340, width - 430))
+
+    def _toggle_motion(self):
+        self.motion.set_enabled(bool(self.effects.get()))
+
+    def _wheel(self, event):
+        # Handle vertical scrolling before CTk's global wheel binding. Leave
+        # native text widgets and horizontal (shift + wheel) scrolling alone.
+        if event.state & 1:
+            return
+        widget = event.widget
+        while isinstance(widget, tk.Misc) and not isinstance(widget, tk.Text):
+            if isinstance(widget, ctk.CTkScrollableFrame):
+                canvas = widget._parent_canvas
+                if canvas.yview() != (0.0, 1.0):
+                    if event.num in (4, 5):
+                        lines = -1 if event.num == 4 else 1
+                    else:
+                        lines = -event.delta / (6 if sys.platform == "darwin" else 120)
+                    self.motion.scroll(canvas, pixels=self._apply_window_scaling(84) * lines)
+                return "break"
+            widget = widget.master
 
     def _show(self, key):
         if key != "bench":
@@ -156,17 +212,34 @@ class MilStudio(ctk.CTk):
             self.pages["vault"].refresh()  # Clear any revealed text and inputs.
         if key == "devices":
             self.pages["devices"].show_catalog()
+        moved = self.current_page is not None and self.current_page != key
+        self.current_page = key
+        self.motion.stop(self.container)
         for name, page in self.pages.items():
             if name == key:
-                page.place(relx=0, rely=0, relwidth=1, relheight=1)
+                page.place(x=0, y=0, relwidth=1, relheight=1)
             else:
                 page.place_forget()
         for name, btn in self.nav_buttons.items():
-            btn.configure(fg_color=theme.BG_CARD_HOVER if name == key else "transparent",
-                          text_color=theme.ACCENT if name == key else theme.TEXT_MUTED)
+            btn.select(name == key)
+        if moved and self.motion.enabled:
+            start = time.perf_counter()
+
+            def reveal(now, animate):
+                t = min(1, (now - start) / .36) if animate else 1
+                self.pages[key].place(x=0, y=round(12 * (1 - t)**3), relwidth=1, relheight=1)
+                return t < 1
+
+            self.motion.run(self.container, reveal)
 
     def _set_status(self, text, color):
         self.status.configure(text="● " + text, text_color=color)
+
+    def _end_progress(self):
+        if self._step_count:
+            self.progress.set()
+            self.progress.pack_forget()
+            self._step_count = 0
 
     # ---------- настройки ----------
 
@@ -176,6 +249,8 @@ class MilStudio(ctk.CTk):
     def _load_settings(self):
         self.settings_error = False
         try:
+            if self.repo_root is not None:
+                self._link_files = config_gen.LinkFiles(self.repo_root, self._settings_path())
             with open(self._settings_path(), encoding="utf-8") as f:
                 settings = json.load(f)
             if not isinstance(settings, dict):
@@ -216,8 +291,12 @@ class MilStudio(ctk.CTk):
     def lock_vault(self):
         self.vault.lock()
         if self._queue:
+            # Let the in-flight step finish, but remember it isn't the last
+            # requested step. Never keep the discarded jobs for a later unlock.
             self._queue.clear()
+            self._queue_cancelled = True
             self.log("Хранилище закрыто: ожидающие операции отменены.")
+            self._set_status("Текущий этап выполняется, остальные отменены", theme.WARNING)
         self.pages["link"].refresh_keys()
         self.pages["vault"].refresh()
         self.vault_button.configure(image=theme.icon("lock"), text="Хранилище")
@@ -253,7 +332,9 @@ class MilStudio(ctk.CTk):
     def log(self, line):
         self.pages["console"].append(line)
         if line.startswith("!! "):
-            self._set_status(line[3:90] + "   ·   Консоль →", theme.DANGER)
+            self._set_status(textwrap.shorten(line[3:], 94, placeholder="…") + "   ·   Консоль →", theme.DANGER)
+        elif self._step_count and self._running and not self._queue_cancelled and line.startswith("→ "):
+            self._set_status(f"Этап {self.progress.step} из {self._step_count}   ·   {line[2:]}", theme.ACCENT)
 
     def apply_profile(self, values):
         if self.operation_pending:
@@ -263,7 +344,7 @@ class MilStudio(ctk.CTk):
         try:
             draft = link.collect()
         except (tk.TclError, ValueError):
-            self.log("!! Проверьте числовые поля в «Связь» перед выбором профиля.")
+            self.log("!! Перед выбором профиля проверьте числовые поля на вкладке «Связь».")
             return
         draft.pop("binding_phrase", None)
         draft.update(values)
@@ -277,6 +358,9 @@ class MilStudio(ctk.CTk):
     def save_link_config(self, cfg, error_label):
         if self.settings_error:
             error_label.configure(text=SETTINGS_ERROR)
+            return False
+        if self.repo_root is None:
+            error_label.configure(text="Не удалось сохранить настройки: репозиторий не найден")
             return False
         if self.operation_pending:
             error_label.configure(text="Дождитесь завершения текущей операции")
@@ -298,20 +382,23 @@ class MilStudio(ctk.CTk):
         # The full form excludes obsolete hold and channel overrides.
         public = {k: v for k, v in cfg.items() if k != "binding_phrase"}
         try:
-            path = config_gen.write(self._repo(), cfg)
-            config_gen.atomic_write(self._settings_path(), json.dumps(public, ensure_ascii=False, indent=2))
-        except (OSError, ValueError, RuntimeError) as exc:
-            error_label.configure(text="Не удалось сохранить настройки: " + str(exc))
+            settings = json.dumps(public, ensure_ascii=False, indent=2)
+            self._link_files.write(config_gen.render(public), settings)
+        except FileExistsError:
+            error_label.configure(text="Файлы настроек изменены или заняты. "
+                                       "Проверьте их и перезапустите программу.")
+            return False
+        except config_gen.RecoveryError:
+            error_label.configure(text="Не удалось восстановить super_defines.txt. Перед сборкой проверьте "
+                                       "этот файл и папку firmware/super_defines.txt.saving.")
+            return False
+        except (OSError, TypeError, ValueError, RuntimeError):
+            error_label.configure(text="Не удалось сохранить настройки. Проверьте доступ к файлам.")
             return False
         self.cfg = public
-        self.log("Записан " + path)
-        self._set_status("параметры связи сохранены", theme.SUCCESS)
+        self.log("Записан " + self._link_files.flags)
+        self._set_status("Параметры связи сохранены", theme.SUCCESS)
         return True
-
-    def _repo(self):
-        if self.repo_root is None:
-            raise RuntimeError("репозиторий не найден")
-        return self.repo_root
 
     def _ensure_config(self, build=True):
         if self.settings_error:
@@ -329,22 +416,25 @@ class MilStudio(ctk.CTk):
         label = self.cfg.get("binding_label")
         phrase = self.vault_phrase(label)
         if not phrase or self.pages["link"].key_var.get() != label:
-            self.log("!! Откройте хранилище, выберите ключ и сохраните «Связь»")
+            self.log("!! Откройте хранилище, выберите ключ и сохраните параметры связи.")
             return False
         try:
             current = self.pages["link"].collect()
             # Also catch unsaved RELAY, power, timeout and callsign edits:
             # those are build options, not part of the wire profile in zn-link.
-            if config_gen.validate(current) or config_gen.render(current) != config_gen.render(self.cfg):
+            flags = config_gen.render(self.cfg)
+            if config_gen.validate(current) or config_gen.render(current) != flags:
                 raise ValueError
         except (TypeError, ValueError, tk.TclError):
-            self.log("!! Проверьте и сохраните настройки в «Связь» перед сборкой или проверкой пары")
+            self.log("!! Перед сборкой или проверкой пары сохраните настройки на вкладке «Связь».")
             return False
         if build:
             try:
-                config_gen.write(self.repo_root, dict(self.cfg, binding_phrase=phrase))
+                if config_gen.validate(dict(self.cfg, binding_phrase=phrase)):
+                    raise ValueError
+                self._link_files.write(flags)
             except (OSError, TypeError, ValueError):
-                self.log("!! Не удалось записать super_defines. Проверьте «Связь» и доступ к файлу")
+                self.log("!! Не удалось записать super_defines.txt. Проверьте параметры связи и доступ к файлу.")
                 return False
         return True
 
@@ -379,7 +469,8 @@ class MilStudio(ctk.CTk):
                     for mode in ("Wide", "Hybrid"):
                         for ratio in (2, 4, 8, 16):
                             twin(presets, self.cfg, hz=hz, mode=mode, ratio=ratio)
-                self.log("Модель пары: 7–44 Гц, CH1–12, Wide и Hybrid, 1:2–1:16 — проверено")
+                alternative = "SNAPSHOT" if self.cfg.get("snapshot") else "Hybrid"
+                self.log(f"Модель пары: 3–44 Гц, CH1–12, Wide и {alternative}, 1:2–1:16 — проверено")
         except (ValueError, TypeError) as exc:
             self.log("!! Стенд: " + str(exc))
             return
@@ -421,7 +512,7 @@ class MilStudio(ctk.CTk):
             else:
                 port = page.selected_port(preset)
                 if not port:
-                    self.log("!! Не выбран COM-порт для " + preset)
+                    self.log("!! Не выбран последовательный порт для " + preset)
                     return
                 endpoint = ("UART", os.path.normcase(port))
                 steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
@@ -433,6 +524,7 @@ class MilStudio(ctk.CTk):
 
         # Store only public choices, never key material or a UID in queued steps.
         self._queue.extend((revision, label, step) for step in steps)
+        self._step_count = len(steps)
         self._pump()
 
     def _pump(self):
@@ -444,26 +536,42 @@ class MilStudio(ctk.CTk):
                 or label != self.pages["link"].key_var.get()):
             self.log("!! Хранилище или выбранная пара изменились — операция отменена")
             self._queue.clear()
-            self._set_status("отменено", theme.DANGER)
+            self._end_progress()
+            self._set_status("Операция отменена", theme.DANGER)
             return
         self._running = step()
         if not self._running:
             self._queue.clear()
-            self._set_status("готов", theme.TEXT_MUTED)
+            self._end_progress()
+            self._set_status("Не удалось запустить операцию. Откройте консоль.", theme.DANGER)
             return
-        self._set_status("работаю…", theme.ACCENT)
+        if self._step_count:
+            self.progress.pack(side="right", fill="x", expand=True, padx=24)
+            self.progress.set(self._step_count - len(self._queue), self._step_count)
+        self._set_status("Выполняется операция…", theme.ACCENT)
 
     def _step_done(self, ok, summary):
         self._running = False
         self.log(("== " if ok else "!! ") + summary)
-        if not ok:
+        if not ok or self._queue_cancelled:
             self._queue.clear()
-            self._set_status("ошибка", theme.DANGER)
+            self._queue_cancelled = False
+            self._end_progress()
+            self._set_status("Операция отменена" if ok else "Ошибка · откройте консоль", theme.DANGER)
             return
         if self._queue:
             self._pump()
         else:
-            self._set_status("готов", theme.SUCCESS)
+            self._end_progress()
+            self._set_status("Операция завершена", theme.SUCCESS)
+
+    def destroy(self):
+        self.motion.close()
+        # CTk also schedules its own DPI, scaling and map callbacks. They
+        # must not be dispatched into deleted widgets if Tk is reopened.
+        for timer in self.tk.call("after", "info"):
+            self.tk.call("after", "cancel", timer)
+        super().destroy()
 
     def on_closing(self):
         self.pages["bench"].stop()

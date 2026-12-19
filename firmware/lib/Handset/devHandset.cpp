@@ -19,7 +19,10 @@ static bool initialize()
 #if defined(PLATFORM_ESP32)
     if (GPIO_PIN_RCSIGNAL_RX == GPIO_PIN_RCSIGNAL_TX)
     {
-        handset = new AutoDetect();
+        // The detector outlives the one-time handoff: a task that sampled
+        // the previous handset pointer must not see a freed object.
+        static AutoDetect detector;
+        handset = &detector;
         return true;
     }
 #endif

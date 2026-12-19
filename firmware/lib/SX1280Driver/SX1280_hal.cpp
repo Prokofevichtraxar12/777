@@ -155,7 +155,7 @@ SX1280_RadioStatus_t ICACHE_RAM_ATTR SX1280Hal::ReadCommand(SX1280_RadioCommands
     return (SX1280_RadioStatus_t)(OutBuffer[0] & SX1280_STATUS_MASK); // Discard reserved bits
 }
 
-void ICACHE_RAM_ATTR SX1280Hal::WriteRegister(uint16_t address, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber)
+void SX1280_REGISTER_ATTR SX1280Hal::WriteRegister(uint16_t address, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber)
 {
     WORD_ALIGNED_ATTR uint8_t OutBuffer[WORD_PADDED(size + 3)] = {
         SX1280_RADIO_WRITE_REGISTER,
@@ -171,12 +171,12 @@ void ICACHE_RAM_ATTR SX1280Hal::WriteRegister(uint16_t address, uint8_t *buffer,
     BusyDelay(15);
 }
 
-void ICACHE_RAM_ATTR SX1280Hal::WriteRegister(uint16_t address, uint8_t value, SX12XX_Radio_Number_t radioNumber)
+void SX1280_REGISTER_ATTR SX1280Hal::WriteRegister(uint16_t address, uint8_t value, SX12XX_Radio_Number_t radioNumber)
 {
     WriteRegister(address, &value, 1, radioNumber);
 }
 
-void ICACHE_RAM_ATTR SX1280Hal::ReadRegister(uint16_t address, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber)
+void SX1280_REGISTER_ATTR SX1280Hal::ReadRegister(uint16_t address, uint8_t *buffer, uint8_t size, SX12XX_Radio_Number_t radioNumber)
 {
     WORD_ALIGNED_ATTR uint8_t OutBuffer[WORD_PADDED(size + 4)] = {
         SX1280_RADIO_READ_REGISTER,
@@ -191,7 +191,7 @@ void ICACHE_RAM_ATTR SX1280Hal::ReadRegister(uint16_t address, uint8_t *buffer, 
     memcpy(buffer, OutBuffer + 4, size);
 }
 
-uint8_t ICACHE_RAM_ATTR SX1280Hal::ReadRegister(uint16_t address, SX12XX_Radio_Number_t radioNumber)
+uint8_t SX1280_REGISTER_ATTR SX1280Hal::ReadRegister(uint16_t address, SX12XX_Radio_Number_t radioNumber)
 {
     uint8_t data;
     ReadRegister(address, &data, 1, radioNumber);
@@ -238,6 +238,10 @@ bool ICACHE_RAM_ATTR SX1280Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber)
 
         while (true)
         {
+#if defined(ZN_SINGLE_TX)
+            // Radio_All and Radio_1 refer to the same BUSY line.
+            if (digitalRead(GPIO_PIN_BUSY) == LOW) return true;
+#else
             if (radioNumber == SX12XX_Radio_1)
             {
                 if (digitalRead(GPIO_PIN_BUSY) == LOW) return true;
@@ -257,6 +261,7 @@ bool ICACHE_RAM_ATTR SX1280Hal::WaitOnBusy(SX12XX_Radio_Number_t radioNumber)
                     if (digitalRead(GPIO_PIN_BUSY) == LOW) return true;
                 }
             }
+#endif
             // Use this time to call micros().
             uint32_t now = micros();
             if (startTime == 0) startTime = now;

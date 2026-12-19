@@ -21,6 +21,9 @@ local api = {
     clear=function() screen = {} end,
     drawText=function(x, y, text)
       assert(x >= 0 and x + #text * 6 <= 128 and y >= 0 and y + 8 <= 64)
+      if y == 55 and at(1, 55) then
+        assert(x >= 1 + #at(1, 55) * 6, "Temp hint overlaps RFMD")
+      end
       screen[x .. ":" .. y] = text
     end,
     drawFilledRectangle=function(x, y, w, h)
@@ -41,7 +44,7 @@ local tick = start(source)
 tick()
 assert(at(36, 13) == "---" and at(87, 39) == "---")
 assert(at(1, 55) == "RFMD ---")
-for id, label in pairs({[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9", [9]="RFMD ---"}) do
+for id, label in pairs({[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9", [44]="3Hz SF12 BW406", [9]="RFMD ---"}) do
   fields.RFMD = id
   tick()
   assert(at(1, 55) == label)
@@ -63,7 +66,12 @@ tick()
 assert(#alarms == 2)
 
 tick = start(source:gsub("local packed = {}", 'local packed = {"A","B",false,"D","E"}'))
-fields = {A=-3225.7, B=-3264, D=0, E=258.0}
+fields = {A=-3225.7, B=-3264, D=0, E=258.0, RFMD=44}
+tick()
+assert(at(1, 55) == "3Hz SF12 BW406" and at(86, 55) == "+/-Temp")
+fields.RFMD = 40
+tick()
+assert(at(1, 55) == "24Hz SF10" and at(72, 55) == "+/- Temp")
 tick(1)
 assert(at(0, 24) == "-1" and at(32, 24) == "-127")
 assert(at(64, 24) == "---" and at(96, 24) == "---")

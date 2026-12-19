@@ -5,7 +5,8 @@ import json
 import sys
 
 from lab_scan import scan
-from lab_trace import KINDS, REFERENCE_MS, blackbox, elapsed, load, replay, save_incident
+from lab_trace import (AGE_SATURATED, AGE_UNKNOWN, KINDS, REFERENCE_MS, blackbox,
+                       elapsed, load, replay, save_incident)
 
 
 ALIGNMENT = {
@@ -47,15 +48,24 @@ def _ms(value):
     return "—" if value is None else f"{value} мс"
 
 
+def _age(value, *, summary=False):
+    if value is None or value == AGE_UNKNOWN:
+        return "—"
+    if value == AGE_SATURATED:
+        value = f"≥{value}"
+    elif summary:
+        value = f"до {value}"
+    return _ms(value) if summary else str(value)
+
+
 def _timeline(trace):
     yield f"\n{trace.role}    №    +мс    слот   Гц  дел.  МГц        дБм   возраст (мс)    событие"
     for i, e in enumerate(trace.events, 1):
         hz = trace.frequency(e)
         mhz = "—" if hz is None else f"{hz / 1e6:.4f}"
         noise = "—" if e.noise == -128 else str(e.noise)
-        age = "—" if e.age == 65535 else str(e.age)
         yield (f"   {i:4} {elapsed(trace.events[0], e):6}    {e.nonce:3}   {e.rate:2}   {e.denom:2}   "
-               f"{mhz:9}   {noise:>4}    {age:>5}          {KINDS[e.kind]}")
+               f"{mhz:9}   {noise:>4}   {_age(e.age):>6}          {KINDS[e.kind]}")
 
 
 def blackbox_text(traces, result):
@@ -72,7 +82,8 @@ def blackbox_text(traces, result):
         age = "входа пульта" if role == "TX" else "готовой команды"
         lines.extend([f"\n{role}  ·  сохранено {s['retained']} из {s['total']} записей",
                       " · ".join(f"{KINDS[i]}: {n}" for i, n in enumerate(s["kinds"]) if n),
-                      f"Пик между RC: {_ms(s['max_interval_ms'])} · возраст {age} до {_ms(s['max_age_ms'])}."])
+                      f"Пик между RC: {_ms(s['max_interval_ms'])} · "
+                      f"возраст {age}: {_age(s['max_age_ms'], summary=True)}."])
         if not s["retained"]:
             lines.append("Нет записей. Сохраните журнал после прогона.")
         if s["breaks"]:
@@ -128,11 +139,12 @@ def open_lab(parent):
     import customtkinter as ctk
     from tkinter import filedialog
     import theme
+    from controls import LogBox, card, ghost_button, h1, wrap
 
     win = ctk.CTkToplevel(parent)
     win.title("Зарница  ·  Радиолаборатория")
     win.transient(parent.winfo_toplevel())
-    win.geometry("900x630")
+    win.geometry("930x650")
     win.minsize(760, 500)
     win.configure(fg_color=theme.BG_APP)
     win.bind("<Escape>", lambda _: win.destroy())
@@ -182,27 +194,29 @@ def open_lab(parent):
             display(message + "\n" + blackbox_text(current, blackbox(current)), current)
 
     def row(title, buttons):
-        bar = ctk.CTkFrame(win, fg_color=theme.BG_CARD)
-        bar.pack(fill="x", padx=16, pady=4)
-        ctk.CTkLabel(bar, text=title, text_color=theme.TEXT, font=theme.FONT_H2,
-                     width=112).pack(side="left", padx=6)
+        bar = card(win)
+        bar.pack(fill="x", padx=16, pady=5)
+        ctk.CTkLabel(bar, text=title, text_color=theme.ACCENT_HOVER, font=theme.FONT_H2,
+                     width=100).pack(side="left", padx=7)
         for text, labels in buttons:
-            button = ctk.CTkButton(bar, text=text, width=110, fg_color=theme.ACCENT,
-                                   hover_color=theme.ACCENT_HOVER,
-                                   command=(lambda steps=labels: choose(steps)) if labels else export)
-            button.pack(side="left", padx=4, pady=10)
+            button = ghost_button(bar, text, (lambda steps=labels: choose(steps)) if labels else export,
+                                  font=theme.FONT_SMALL, width=106)
+            button.pack(side="left", padx=4, pady=12)
         return button
 
-    ctk.CTkLabel(win, font=theme.FONT_BODY, text_color=theme.TEXT, justify="left", wraplength=710,
-                 text="Без винтов, ARM выключен. Wi-Fi прерывает управление. После прогона на каждой "
-                      "плате в режиме Wi-Fi сохраните через браузер http://10.0.0.1/zn-trace как JSON. "
-                      "Программа читает только локальные файлы.").pack(anchor="w", padx=20, pady=12)
+    h1(win, "Радиолаборатория", "scope").pack(anchor="w", padx=20, pady=(18, 7))
+    wrap(ctk.CTkLabel(win, font=theme.FONT_BODY, text_color=theme.TEXT_MUTED, wraplength=710,
+                      text="Снимите винты и выключите ARM. Wi-Fi прерывает управление. После прогона "
+                           "подключитесь к каждой плате по Wi-Fi и сохраните http://10.0.0.1/zn-trace "
+                           "как JSON. Программа читает только локальные файлы.")).pack(
+                               fill="x", padx=20, pady=(0, 10))
     save = row("BLACKBOX", [("Один журнал", ("TX или RX",)), ("Пара TX + RX", ("TX", "RX")),
                             ("Повторить…", ("Инцидент",)), ("Сохранить инцидент…", None)])
     row("SELF-SCAN", [("Контроль A/A", ORDER[2]), ("Сравнить A/B/B/A", ORDER[4])])
-    report = ctk.CTkTextbox(win, font=theme.FONT_MONO, fg_color=theme.BG_CARD, text_color=theme.TEXT,
-                            wrap="word", padx=14, pady=12)
-    report.pack(fill="both", expand=True, padx=16, pady=(6, 16))
+    report = LogBox(win, font=theme.FONT_MONO, fg_color=theme.BG_INPUT, text_color=theme.TEXT,
+                    border_color=theme.BORDER, border_width=1, corner_radius=12,
+                    wrap="word", padx=10, pady=10, spacing3=3)
+    report.pack(fill="both", expand=True, padx=16, pady=(10, 16))
     display("BLACKBOX\nОткройте один журнал или выберите TX и RX одного прогона. "
             "Сохранение создаёт открытый JSON с событиями и эталоном отчёта. "
             "Повтор проверяет анализатор, а не платы.\n\n"

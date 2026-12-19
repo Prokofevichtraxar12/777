@@ -57,6 +57,28 @@ class FC:
 
 
 class VerifyTests(unittest.TestCase):
+    def test_status_and_rc_must_finish_within_one_timeout(self):
+        for rc_request, rc_reply in ((2530, None), (600, 615), (600, 614)):
+            with self.subTest(request=rc_request, reply=rc_reply):
+                port = FC()
+                reader = Reader(port)
+                for now in (0, 15, 30):  # BOXIDS, then a fragmented STATUS
+                    self.assertIsNone(reader.poll(now))
+                self.assertEqual(port.commands, [BOXIDS, STATUS])
+                self.assertEqual(reader.next, RC)
+                if rc_reply is None:
+                    with self.assertRaisesRegex(ValueError, "MSP"):
+                        reader.poll(rc_request)
+                    self.assertNotIn(RC, port.commands)
+                    continue
+                self.assertIsNone(reader.poll(rc_request))
+                self.assertEqual(port.commands[-1], RC)
+                if rc_reply == 615:  # 600 ms from STATUS request, not its last byte
+                    with self.assertRaisesRegex(ValueError, "MSP"):
+                        reader.poll(rc_reply)
+                else:
+                    self.assertEqual(reader.poll(rc_reply), tuple(port.channels))
+
     def test_fragmented_jumbo_adjustments(self):
         port = FC()
         port.info[ADJUSTMENT_RANGES] = bytes(290) + bytes((0, 4, 20, 48, 5, 2, 0, 0, 0, 0))
@@ -160,6 +182,30 @@ class VerifyTests(unittest.TestCase):
                 self.assertIn(7, audit["candidates"])
         self.assertTrue(analyze(port, dict(cfg, txpower_channel=7), 7)["conflicts"])
         self.assertTrue(analyze(port, dict(relay_enabled=True, relay_led_channel=13), 7)["conflicts"])
+        for invalid in (dict(cfg, txpower_channel=17), dict(relay_enabled=True, relay_led_channel=17)):
+            audit = analyze(port, invalid, 7)
+            self.assertTrue(audit["conflicts"])
+            self.assertFalse(audit["candidates"])
+
+    def test_saved_snapshot_switches_must_match_their_position_counts(self):
+        for settings in (
+                dict(autotune_channel=9),
+                dict(autotune_channel=9, dual_enabled=True, band1_min=2400, band1_max=2430,
+                     band2_min=2455, band2_max=2480),
+                dict(relay_enabled=True, relay_led_channel=9, relay_led_pos=31),
+                dict(relay_enabled=True, relay_led_channel=8, relay_led_pos=21)):
+            cfg = dict(settings, snapshot=True)
+            for channel in (7, None):
+                with self.subTest(settings=settings, channel=channel):
+                    audit = analyze(FC(), cfg, channel, snapshot=True)
+                    self.assertIn("SNAPSHOT", " ".join(audit["conflicts"]))
+                    self.assertFalse(audit["candidates"])
+                    self.assertNotIn("binding_phrase", cfg)
+        for ch, code in ((9, 21), (8, 31)):
+            cfg = dict(snapshot=True, relay_enabled=True, relay_led_channel=ch, relay_led_pos=code)
+            audit = analyze(FC(), cfg, 7, snapshot=True)
+            self.assertFalse(audit["conflicts"])
+            self.assertIn(7, audit["candidates"])
 
     def test_unreachable_mode_depends_on_selected_codec(self):
         port = FC()
@@ -213,7 +259,8 @@ class VerifyPageTests(unittest.TestCase):
 
         test_dir = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(milstudio, "app_dir", return_value=test_dir))
-        self.enterContext(patch("backend.list_ports", return_value=["COM5"]))
+        ports = self.enterContext(patch("backend.list_ports", return_value=["COM5"]))
+        self.enterContext(patch("pages.list_ports", ports))
         serial = self.enterContext(patch("bench_page.serial.Serial"))
         app = milstudio.MilStudio()
 
@@ -229,6 +276,143 @@ class VerifyPageTests(unittest.TestCase):
         clock = self.enterContext(patch("bench_page.time.monotonic_ns", return_value=0))
         return app, page, serial, clock
 
+    def _tick(self, page, clock, ms=15):
+        clock.return_value += ms * 1_000_000
+        page.after_cancel(page.timer)
+        page._tick()
+
+    def _complete(self, page, serial, clock, *, move=False):
+        for _ in range(250):
+            if not page.active:
+                break
+            if move and page.audit:
+                serial.return_value.channels[page.run.channel - 1] = 1000 + 500 * page.run.target
+            self._tick(page, clock, 20)
+        self.assertFalse(page.active)
+        self.assertTrue(serial.return_value.closed)
+
+    def test_monitor_excludes_guard_samples_and_inventory_pause(self):
+        _, page, serial, clock = self._bench()
+        port = serial.return_value = FC()
+        port.channels[8] = 1900
+        page.scan_usb()
+        for _ in range(250):
+            if not page.active:
+                break
+            if page.run.samples == 2 and not page.audit:
+                port.channels[8] = 1000
+            self._tick(page, clock)
+        self.assertTrue(port.closed)
+        self.assertEqual(page.report["result"], "statistics")
+        stats = page.report["statistics"]
+        # Guard samples at 60 and 120 ms. Inventory ends before the first
+        # measured RC at 600 ms; the next 34 samples arrive 60 ms apart.
+        self.assertEqual(stats["duration_ms"], 2040)
+        self.assertEqual(stats["samples"], 35)
+        self.assertEqual(stats["max_msp_gap_ms"], 60)
+        self.assertEqual((stats["min_us"][8], stats["max_us"][8]), (1000, 1000))
+        self.assertIsNone(page.run.changed[8])
+        self.assertNotIn("1900", page.channels[8].cget("text"))
+
+    def test_monitor_still_rejects_unsafe_guard_samples(self):
+        _, page, serial, clock = self._bench()
+        port = serial.return_value = FC()
+        port.channels[4] = 1900
+        page.scan_usb()
+        self._complete(page, serial, clock)
+        self.assertEqual(port.commands, [BOXIDS, STATUS, RC])
+        self.assertIsNone(page.report)
+        self.assertIn("ARM", page.message.cget("text"))
+
+    def test_changed_or_removed_port_clears_previous_pass(self):
+        app, page, serial, clock = self._bench()
+        for method in ("manual", "refresh", "removed"):
+            with self.subTest(method=method):
+                page.port.set("COM5")
+                serial.return_value = FC()
+                page.start_usb()
+                self._complete(page, serial, clock, move=True)
+                self.assertEqual(page.report["result"], "ok")
+                with patch("backend.list_ports", return_value=["COM5", "COM9"]):
+                    page._ports()
+                page.port.set("COM5")
+                app.update_idletasks()
+                self.assertIsNotNone(page.report)
+                if method == "manual":
+                    page.port.set("COM9")
+                else:
+                    with patch("backend.list_ports", return_value=["COM9"] if method == "refresh" else []):
+                        page._ports()
+                app.update_idletasks()
+                self.assertEqual(page.port.get(), "" if method == "removed" else "COM9")
+                self.assertIsNone(page.report)
+                self.assertIsNone(page.run)
+                self.assertFalse(page.evidence.cget("text"))
+                self.assertFalse(page.stats.cget("text"))
+                self.assertIn("Повторите VERIFY", page.message.cget("text"))
+                for field in page.channels:
+                    self.assertNotIn("мкс", field.cget("text"))
+
+    def test_incompatible_snapshot_blocks_aux_prompts_without_the_vault(self):
+        app, page, serial, clock = self._bench()
+        app.cfg.update(snapshot=True, autotune_channel=9)
+        page.selectors[1].set("SNAPSHOT")
+        serial.return_value = FC()
+        with patch.object(app, "vault_phrase", side_effect=AssertionError("Unexpected vault access")):
+            page.start_usb()
+            self._complete(page, serial, clock, move=True)
+        self.assertEqual(page.report["result"], "conflict")
+        self.assertFalse(page.report["steps"])
+        self.assertNotIn("Шаг", page.message.cget("text"))
+        self.assertIn("SNAPSHOT: CH9", page.evidence.cget("text"))
+        for token in ("PRIVATE", "SECRET", "binding_phrase"):
+            self.assertNotIn(token, json.dumps(page.report))
+
+    def test_stale_status_cannot_prompt_or_complete_monitor(self):
+        _, page, serial, clock = self._bench()
+        for monitor in (False, True):
+            with self.subTest(monitor=monitor):
+                page.stop()
+                port = serial.return_value = FC()
+                (page.scan_usb if monitor else page.start_usb)()
+                for _ in range(100):
+                    if (page.reader.info and page.reader.next == RC and page.reader.pending is None
+                            and bool(page.audit) == monitor):
+                        break
+                    self._tick(page, clock)
+                else:
+                    self.fail("Expected a disarmed STATUS after inventory")
+                self.assertEqual(port.commands[-1], STATUS)
+                port.flags = 1 << port.box_ids.index(27)  # FAILSAFE while the UI was paused
+                self._tick(page, clock, 2500)
+                self.assertTrue(port.closed)
+                self.assertEqual(port.commands[-1], STATUS)
+                self.assertIsNone(page.report)
+                self.assertNotIn("Шаг", page.message.cget("text"))
+                self.assertIn("MSP", page.message.cget("text"))
+
+    def test_rc_expiring_during_read_is_not_observed(self):
+        _, page, serial, clock = self._bench()
+        port = serial.return_value = FC()
+        read = port.read
+
+        def slow_read(size):
+            data = read(size)
+            if port.commands[-1] == RC and not port.buffer:
+                clock.return_value += 600_000_000
+            return data
+
+        port.read = slow_read
+        page.start_usb()
+        for _ in range(10):
+            if not page.active:
+                break
+            self._tick(page, clock)
+        self.assertTrue(port.closed)
+        self.assertEqual(port.commands, [BOXIDS, STATUS, RC])
+        self.assertEqual(page.run.samples, 0)
+        self.assertIsNone(page.report)
+
     def test_preflight_position_change_cannot_start_a_hold(self):
         _, page, serial, clock = self._bench()
         for after_samples, initial, moved in ((1, 1200, 1400), (2, 1600, 1800)):
@@ -241,9 +425,7 @@ class VerifyPageTests(unittest.TestCase):
                         break
                     if page.run.samples == after_samples:
                         port.channels[6] = moved
-                    clock.return_value += 8_000_000
-                    page.after_cancel(page.timer)
-                    page._tick()
+                    self._tick(page, clock, 8)
                 self.assertTrue(port.closed)
                 self.assertIn("AUX изменился", page.message.cget("text"))
                 self.assertFalse(page.run.steps)
@@ -253,21 +435,9 @@ class VerifyPageTests(unittest.TestCase):
     def test_actions_report_invalidation_and_lab(self):
         app, page, serial, clock = self._bench()
 
-        def complete(move=False):
-            for _ in range(250):
-                if not page.active:
-                    break
-                if move and page.audit:
-                    serial.return_value.channels[page.run.channel - 1] = 1000 + 500 * page.run.target
-                clock.return_value += 20_000_000
-                page.after_cancel(page.timer)
-                page._tick()
-            self.assertFalse(page.active)
-            self.assertTrue(serial.return_value.closed)
-
         serial.return_value = FC()
         page.scan_usb()
-        complete()
+        self._complete(page, serial, clock)
         self.assertEqual(page.report["result"], "statistics")
         self.assertFalse(page.report["steps"])
         for token in ("SECRET", "PRIVATE", "COM5"):
@@ -277,7 +447,7 @@ class VerifyPageTests(unittest.TestCase):
         self.assertIsNone(page.report)
         serial.return_value = FC()
         page.start_usb()
-        complete()
+        self._complete(page, serial, clock)
         self.assertEqual(page.report["result"], "conflict")
         self.assertNotIn("Шаг", page.message.cget("text"))
         app.cfg["autotune_channel"] = 17
@@ -285,13 +455,13 @@ class VerifyPageTests(unittest.TestCase):
             serial.return_value = FC()
             serial.return_value.info[command] = data
             page.start_usb()
-            complete()
+            self._complete(page, serial, clock)
             self.assertEqual(page.report["result"], "unknown")
             self.assertNotIn("Шаг", page.message.cget("text"))
         serial.return_value = FC()
         page.start_usb()
         app.cfg.update(snapshot=True)
-        complete()
+        self._complete(page, serial, clock)
         self.assertIsNone(page.report)
         page.selectors[1].set("Hybrid")
         page.selectors[3].set("CH9")
@@ -302,7 +472,7 @@ class VerifyPageTests(unittest.TestCase):
             page.start_usb()
             for phrase in ("SNAPSHOT", "двухпозиционный", "-50", "порог превышен"):
                 self.assertIn(phrase, page.summary.cget("text"))
-            complete(move=True)
+            self._complete(page, serial, clock, move=True)
             self.assertEqual(page.report["result"], "ok")
             self.assertEqual(len(page.report["steps"]), 2)
         lab = Mock()

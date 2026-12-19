@@ -116,6 +116,7 @@ typedef enum : uint8_t
     RATE_ZARNITSA_14HZ,
     RATE_ZARNITSA_7HZ,
     RATE_ZARNITSA_44HZ,
+    RATE_ZARNITSA_3HZ,
 
     RATE_LORA_DUAL_100HZ_8CH = 100,
     RATE_LORA_DUAL_150HZ,
@@ -292,7 +293,7 @@ extern LR1121Driver Radio;
 
 #elif defined(RADIO_SX128X)
 #if defined(ZARNITSA_SLOW_LINK)
-#define RATE_MAX 4
+#define RATE_MAX 5
 // The index is a placeholder; SetRFLinkRate selects the dedicated bind profile.
 #define RATE_BINDING RATE_ZARNITSA_24HZ
 extern expresslrs_mod_settings_s ZarnitsaBindMod;
@@ -309,6 +310,9 @@ extern SX1280Driver Radio;
 expresslrs_mod_settings_s *get_elrs_airRateConfig(uint8_t index);
 expresslrs_rf_pref_params_s *get_elrs_RFperfParams(uint8_t index);
 uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval);
+#if defined(TARGET_TX)
+uint8_t packetRateForDisplay(uint8_t fallback);
+#endif
 
 uint8_t TLMratioEnumToValue(expresslrs_tlm_ratio_e const enumval);
 uint8_t TLMBurstMaxForRateRatio(uint16_t const rateHz, uint8_t const ratioDiv);

@@ -137,6 +137,11 @@ uint32_t serialBaud;
 #endif
 
 SerialIO *serialIO = nullptr;
+// Reused across UART shutdown/startup; never allocate a new log sink per switch.
+static NullStream nullLog;
+// SYNC changes config before the deferred UART replacement. Only the
+// installed MAVLink driver can service its queues in the meantime.
+static SerialMavlink *activeMavlink = nullptr;
 
 #define SERIAL_PROTOCOL_RX Serial
 #define SERIAL1_PROTOCOL_RX Serial1
@@ -191,7 +196,7 @@ static bool lastPacketWasTelemetry = false;
 
 ///////Variables for Telemetry and Link Quality///////////////
 uint32_t LastValidPacket = 0;           //Time the last valid packet was recv
-uint32_t LastSyncPacket = 0;            //Time the last valid packet was recv
+static volatile uint32_t LastSyncPacket = 0; // Updated by the RX interrupt during acquisition
 
 static uint32_t SendLinkStatstoFCintervalLastSent;
 static uint8_t SendLinkStatstoFCForcedSends;
@@ -398,8 +403,15 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
 static void ICACHE_RAM_ATTR HandleFHSS()
 {
     const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
-    if (!interval || InBindingMode || (OtaNonce % interval != 0) || (connectionState == disconnected))
+    if (!interval || InBindingMode || connectionState == disconnected)
+        return;
+    if (OtaNonce % interval != 0)
     {
+#if defined(ZARNITSA_BASE_TLM)
+        // No TX_DONE for a reserved but silent reply (e.g. acquisition).
+        if (lastPacketWasTelemetry && !geminiMode && FHSSrestoreControl(Radio, true))
+            LbtCcaTimerStart();
+#endif
         return;
     }
 
@@ -430,7 +442,8 @@ static void ICACHE_RAM_ATTR HandleFHSS()
     }
     else
     {
-        Radio.SetFrequencyReg(FHSSgetNextFreq(), SX12XX_Radio_All, false);
+        const bool reply = FHSSisTelemetrySlot(OtaNonce, ExpressLRS_currTlmDenom);
+        Radio.SetFrequencyReg(FHSSgetNextFreq(reply), SX12XX_Radio_All, false);
     }
 
 #if defined(RADIO_SX127X)
@@ -493,18 +506,22 @@ void ICACHE_RAM_ATTR LinkStatsToOta(OTA_LinkStats_s * const ls)
 
 bool ICACHE_RAM_ATTR HandleSendDataDl()
 {
-    uint8_t modresult = OtaNonce % ExpressLRS_currTlmDenom;
-
-    if ((connectionState == disconnected) || (ExpressLRS_currTlmDenom == 1) || (alreadyTLMresp == true) || (modresult != 0) || !teamraceHasModelMatch)
+    if (connectionState == disconnected || alreadyTLMresp || !FHSSisTelemetrySlot(OtaNonce, ExpressLRS_currTlmDenom))
     {
         return false; // don't bother sending tlm if disconnected or TLM is off
     }
+#if !defined(ZARNITSA_SLOW_LINK)
+    if (!teamraceHasModelMatch)
+        return false;
+#endif
 
     alreadyTLMresp = true;
+    const bool forceTlmOff = config.GetForceTlmOff();
 #if defined(ZARNITSA_SLOW_LINK)
-    // TX skips this slot even during acquisition. Do not signal a usable
-    // link before timing lock or start a long reply while changing SF.
-    if (connectionState != connected || ExpressLRS_nextAirRateIndex != ExpressLRS_currAirRate_Modparams->index)
+    // Even a silent slot is reserved by TX. Exclude it from LQ and noise
+    // and return to control on the next boundary if there will be no IRQ.
+    if (!teamraceHasModelMatch || connectionState != connected || forceTlmOff ||
+        ExpressLRS_nextAirRateIndex != ExpressLRS_currAirRate_Modparams->index)
         return true;
 #endif
 
@@ -516,7 +533,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     bool tlmQueued = false;
     if (firmwareOptions.is_airport)
     {
-        tlmQueued = ((SerialAirPort *)serialIO)->isTlmQueued();
+        tlmQueued = serialIO && ((SerialAirPort *)serialIO)->isTlmQueued();
     }
     else
     {
@@ -526,7 +543,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     bool otaTypeSelected = false;
 #if defined(ZARNITSA_SESSION_LINK)
     OTA_AutoTune_s sessionPkt;
-    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+    if (!forceTlmOff && !firmwareOptions.is_airport && !geminiMode &&
         SessionLink_RxGetTelemetry(&sessionPkt))
     {
         // Echo the session-reseed packet so the TX stops repeating it early;
@@ -547,7 +564,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     // A queued map gets its deadline only when the proposal is first sent.
     // Do not let a heartbeat or new proposal consume the last poll reply.
     if (!otaTypeSelected && !isArmed && connectionHasModelMatch && !SwitchModePending &&
-        !config.GetForceTlmOff() && !firmwareOptions.is_airport &&
+        !firmwareOptions.is_airport &&
         rateReadiness.reply(OtaNonce, otaPkt.std.autotune.applyNonce))
     {
         otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
@@ -557,8 +574,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 #endif
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
-    if (!otaTypeSelected &&
-        !config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+    if (!otaTypeSelected && !forceTlmOff && !firmwareOptions.is_airport && !geminiMode &&
         AutoTune_RxGetTelemetry(&autoTunePkt))
     {
         // Send the AUTO_TUNE sub-band mask instead of a LinkStats packet;
@@ -638,7 +654,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     }
 
     SX12XX_Radio_Number_t transmittingRadio;
-    if (config.GetForceTlmOff())
+    if (forceTlmOff)
     {
         transmittingRadio = SX12XX_Radio_NONE;
     }
@@ -650,6 +666,14 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
             transmittingRadio = Radio.GetStrongestReceivingRadio(); // Pick the radio with best rf connection to the tx.
         }
     }
+
+#if defined(ZARNITSA_SLOW_LINK)
+    // TXnb(NONE) would take the SX1280 out of continuous RX. A deferred
+    // TX_DONE can be dropped or restart RX mid-uplink. Keep listening and
+    // let HandleFHSS restore the control carrier at the next slot instead.
+    if (transmittingRadio == SX12XX_Radio_NONE)
+        return true;
+#endif
 
     // Gemini flips frequencies between radios on the rx side only.  This is to help minimise antenna cross polarization.
     // The payloads need to be switch when this happens.
@@ -663,12 +687,14 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         Radio.TXnb((uint8_t*)&otaPktGemini, sendGeminiBuffer, (uint8_t*)&otaPkt, transmittingRadio);
     }
 
+#if !defined(ZARNITSA_SLOW_LINK)
     if (transmittingRadio == SX12XX_Radio_NONE)
     {
         // No packet will be sent due to LBT / Telem forced off.
         // Defer TXdoneCallback() to prepare for TLM when the IRQ is normally triggered.
         deferExecutionMicros(ExpressLRS_currAirRate_RFperfParams->TOA, Radio.TXdoneCallback);
     }
+#endif
 
     return true;
 }
@@ -921,7 +947,7 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
         const auto kind = lastPacketWasTelemetry ? Zarnitsa::telemetry :
                           LQCalc.currentIsSet() ? traceKind : Zarnitsa::missed;
         Zarnitsa::trace.record(now, OtaNonce, ExpressLRS_currAirRate_Modparams->interval,
-            ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(), noise,
+            ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(lastPacketWasTelemetry && !geminiMode), noise,
             traceHasRc ? Zarnitsa::traceAge(now - traceRcMs) : UINT16_MAX);
     }
     traceKind = Zarnitsa::missed;
@@ -1107,7 +1133,8 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_DataUl(OTA_Packet_s const * const ot
 {
     if (firmwareOptions.is_airport)
     {
-        OtaUnpackAirportData(otaPktPtr, &((SerialAirPort *)serialIO)->apOutputBuffer);
+        if (serialIO)
+            OtaUnpackAirportData(otaPktPtr, &((SerialAirPort *)serialIO)->apOutputBuffer);
         return;
     }
 
@@ -1212,8 +1239,6 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
 #if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
     if (otaSync->switchEncMode)
     {
-        if ((otaSync->rfRateEnum & 0xc0) != 0xc0)
-            return false;
         proposedRateEnum = (expresslrs_RFrates_e)Zarnitsa::snapshotRate(otaSync->rfRateEnum);
     }
 #endif
@@ -1474,6 +1499,10 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 
 void ICACHE_RAM_ATTR TXdoneISR()
 {
+#if defined(ZARNITSA_BASE_TLM)
+    if (lastPacketWasTelemetry && !geminiMode && !InBindingMode && connectionState != disconnected)
+        FHSSrestoreControl(Radio, false);
+#endif
     Radio.RXnb();
     LbtCcaTimerStart();
 #if defined(DEBUG_RX_SCOREBOARD)
@@ -1498,9 +1527,9 @@ void DataUlReceiveComplete()
         break;
     case MSP_ELRS_MAVLINK_TLM: // 0xFD
         // raw mavlink data
-        if (config.GetSerialProtocol() == PROTOCOL_MAVLINK)
+        if (activeMavlink && config.GetSerialProtocol() == PROTOCOL_MAVLINK)
         {
-            ((SerialMavlink *)serialIO)->forwardMessage(DataUlBuffer);
+            activeMavlink->forwardMessage(DataUlBuffer);
         }
         break;
     default:
@@ -1533,7 +1562,7 @@ static void setupSerial()
         BackpackOrLogStrm = &Serial;
         #endif
         #else
-        BackpackOrLogStrm = new NullStream();
+        BackpackOrLogStrm = &nullLog;
         #endif
         serialIO = new SerialNOOP();
         return;
@@ -1624,7 +1653,8 @@ static void setupSerial()
     }
     else if (mavlinkSerialOutput)
     {
-        serialIO = new SerialMavlink(SERIAL_PROTOCOL_TX, SERIAL_PROTOCOL_RX);
+        activeMavlink = new SerialMavlink(SERIAL_PROTOCOL_TX, SERIAL_PROTOCOL_RX);
+        serialIO = activeMavlink;
     }
     else if (config.GetSerialProtocol() == PROTOCOL_MSP_DISPLAYPORT)
     {
@@ -1651,18 +1681,28 @@ static void setupSerial()
     BackpackOrLogStrm = &Serial;
 #endif
 #else
-    BackpackOrLogStrm = new NullStream();
+    BackpackOrLogStrm = &nullLog;
 #endif
+}
+
+static SerialIO *detachSerial(SerialIO *&port)
+{
+    // TOCK can run again by the time the deferred callback fires. Unpublish
+    // the driver first, without masking interrupts across UART I/O or delete.
+    noInterrupts();
+    SerialIO *old = port;
+    port = nullptr;
+    interrupts();
+    return old;
 }
 
 #if defined(PLATFORM_ESP32)
 static void serial1Shutdown()
 {
-    if(serial1IO != nullptr)
+    if (auto *old = detachSerial(serial1IO))
     {
         Serial1.end();
-        delete serial1IO;
-        serial1IO = nullptr;
+        delete old;
     }
 }
 
@@ -1745,6 +1785,7 @@ void reconfigureSerial1()
 {
     serial1Shutdown();
     setupSerial1();
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE);
 }
 #else
     void setupSerial1() {};
@@ -1753,12 +1794,12 @@ void reconfigureSerial1()
 
 static void serialShutdown()
 {
-    BackpackOrLogStrm = new NullStream();
-    if(serialIO != nullptr)
+    BackpackOrLogStrm = &nullLog;
+    activeMavlink = nullptr;
+    if (auto *old = detachSerial(serialIO))
     {
         Serial.end();
-        delete serialIO;
-        serialIO = nullptr;
+        delete old;
     }
 }
 
@@ -1766,6 +1807,8 @@ void reconfigureSerial()
 {
     serialShutdown();
     setupSerial();
+    // The config commit event may already have run against the old driver.
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE);
 }
 
 static void setupConfigAndPocCheck()
@@ -2290,7 +2333,7 @@ void setup()
     {
         // In the failure case we set the logging to the null logger so nothing crashes
         // if it decides to log something
-        BackpackOrLogStrm = new NullStream();
+        BackpackOrLogStrm = &nullLog;
 
         // Register the WiFi with the framework
         static device_affinity_t wifi_device[] = {
@@ -2320,7 +2363,7 @@ void setup()
         Serial.begin(serialBaud);
         BackpackOrLogStrm = &Serial;
         #else
-        BackpackOrLogStrm = new NullStream();
+        BackpackOrLogStrm = &nullLog;
         #endif
 
         // Init EEPROM and load config, checking powerup count
@@ -2383,6 +2426,15 @@ void setup()
     RFmodeLastCycled = millis();
 }
 
+static constexpr bool syncLockExpired(uint32_t now, uint32_t lastSync, uint16_t timeoutMs)
+{
+    // SYNC can arrive after loop() sampled now. A negative age is fresh,
+    // while a positive age still counts across millis() rollover.
+    return int32_t(now - lastSync) > timeoutMs;
+}
+static_assert(!syncLockExpired(100, 101, 2500) && !syncLockExpired(2499, UINT32_MAX, 2500) &&
+              syncLockExpired(2500, UINT32_MAX, 2500), "SYNC lock timeout must tolerate ISR timing and wrap");
+
 #if defined(PLATFORM_ESP32_C3)
 void main_loop()
 #else
@@ -2421,7 +2473,7 @@ void loop()
         SendLinkStatstoFCForcedSends = 2;
     }
 
-    if (connectionState == tentative && (now - LastSyncPacket > ExpressLRS_currAirRate_RFperfParams->RxLockTimeoutMs))
+    if (connectionState == tentative && syncLockExpired(now, LastSyncPacket, ExpressLRS_currAirRate_RFperfParams->RxLockTimeoutMs))
     {
         DBGLN("Bad sync, aborting");
         LostConnection(true);
@@ -2466,7 +2518,8 @@ void loop()
         DataDlSender.SetDataToTransmit(DataDlBuffer, nextPlayloadSize);
     }
 
-    if (config.GetSerialProtocol() == PROTOCOL_MAVLINK && !DataDlSender.IsActive() && ((SerialMavlink *)serialIO)->GetNextPayload(&nextPlayloadSize, DataDlBuffer))
+    if (activeMavlink && config.GetSerialProtocol() == PROTOCOL_MAVLINK && !DataDlSender.IsActive() &&
+        activeMavlink->GetNextPayload(&nextPlayloadSize, DataDlBuffer))
     {
         DataDlSender.SetDataToTransmit(DataDlBuffer, nextPlayloadSize);
     }

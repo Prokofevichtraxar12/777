@@ -39,11 +39,16 @@ void POWERMGNT::setPower(PowerLevels_e level)
 static void sample(uint32_t value)
 {
     uint32_t channels[CRSF_NUM_CHANNELS] = {};
-    channels[11] = value;
+    const unsigned index = txPowerConfig.channel - 1;
+    channels[index] = value;
     input.RCDataReceived(channels, CRSF_NUM_CHANNELS, false);
     Zarnitsa::RcFrame frame;
     input.readFromISR(frame);
-    assert(frame.received == nowUs && frame.channels[11] == value);
+    uint32_t stamp;
+    assert(input.readChannel(index, stamp) == value && stamp == nowUs);
+    assert(frame.received == nowUs);
+    if (index < 12)
+        assert(frame.channels[index] == value);
     assert(frame.channels[4] == CRSF_CHANNEL_VALUE_1000);
 }
 
@@ -55,7 +60,7 @@ int main()
     assert(txPowerConfig.channel == 0);
     return 0;
 #endif
-    assert(txPowerConfig.channel == 12 && txPowerConfig.posCount == 3);
+    assert((txPowerConfig.channel == 12 || txPowerConfig.channel == 16) && txPowerConfig.posCount == 3);
     TxPower_Update(250); // no handset data yet
     nowUs = 100;
     sample(CRSF_CHANNEL_VALUE_UNSET);
@@ -65,6 +70,9 @@ int main()
     TxPower_Update(750); // stale
     assert(writes == 0);
     sample(CRSF_CHANNEL_VALUE_STD_MIN);
+    // The next CRSF frame has started updating the shared array, but
+    // it has not yet published a timestamp. Use only the committed frame.
+    ChannelData[txPowerConfig.channel - 1] = CRSF_CHANNEL_VALUE_STD_MAX;
     TxPower_Update(1000);
     assert(writes == 1 && POWERMGNT::currPower() == PWR_25mW);
     assert(TxPower_Level(PWR_100mW) == PWR_25mW && !TxPower_Dynamic(true));
@@ -85,4 +93,13 @@ int main()
     TxPower_Update(2000);
     assert(writes == 3 && POWERMGNT::currPower() == POWERMGNT::getMaxPower());
     assert(TxPower_Level(PWR_10mW) == POWERMGNT::getMaxPower() && !TxPower_Dynamic(true));
+    sample(CRSF_CHANNEL_VALUE_STD_MIN);
+    uint32_t shortInput[8] = {};
+    ++nowUs;
+    input.RCDataReceived(shortInput, 8, false);
+    TxPower_Update(2250);
+    assert(writes == 3); // CH12/16 absent, do not apply a stale position
+    ++nowUs;
+    input.RCDataReceived(shortInput, 4, true);
+    assert(input.GetRCdataLastRecv() == nowUs - 1); // no CH5, no fresh input
 }

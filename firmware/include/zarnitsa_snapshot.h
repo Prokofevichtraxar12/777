@@ -1,6 +1,7 @@
 #pragma once
 
 #include "crsf_protocol.h"
+#include "zarnitsa_link.h"
 
 namespace Zarnitsa
 {
@@ -11,15 +12,22 @@ constexpr uint8_t snapshotStates = 3 * 3 * 3 * 2;
 constexpr uint8_t snapshotInvalid = snapshotStates + 3 * 3;
 static_assert(snapshotInvalid == 63, "SNAPSHOT must leave one reserved code");
 
-// Revision 5 has exactly four working RF modes (40..43). Preserve the
-// CRSF power report in SYNC rather than consuming a fast switch turn.
+// One SYNC byte: marker | four CRSF power bits | three RF index bits.
+// The old two-bit index aliased 3 Hz (44) to 24 Hz (40).
+constexpr uint8_t snapshotFirstRate = 40;
+static_assert(rateCount <= 8, "Snapshot SYNC rate field exhausted");
+
 constexpr uint8_t snapshotSync(uint8_t rate, uint8_t power)
 {
-    return 0xc0 | ((power & 15) << 2) | (rate & 3);
+    return 0x80 | ((power & 15) << 3) | (rate - snapshotFirstRate);
 }
 
-constexpr uint8_t snapshotRate(uint8_t tag) { return 40 + (tag & 3); }
-constexpr uint8_t snapshotPower(uint8_t tag) { return (tag >> 2) & 15; }
+// Unknown tags must fail enumRatetoIndex, never select the default rate.
+constexpr uint8_t snapshotRate(uint8_t tag)
+{
+    return (tag & 0x80) && (tag & 7) < rateCount ? snapshotFirstRate + (tag & 7) : UINT8_MAX;
+}
+constexpr uint8_t snapshotPower(uint8_t tag) { return (tag >> 3) & 15; }
 
 inline uint8_t ICACHE_RAM_ATTR trit(uint32_t value)
 {

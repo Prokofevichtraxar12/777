@@ -3,6 +3,11 @@
 #include "targets.h"
 #include "random.h"
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+#include "SX12xxDriverCommon.h"
+#define ZARNITSA_BASE_TLM
+#endif
+
 #if defined(RADIO_SX127X)
 #define FreqCorrectionMax ((int32_t)(100000/FREQ_STEP))
 #elif defined(RADIO_LR1121)
@@ -59,6 +64,13 @@ extern uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 #if defined(AUTO_TUNE)
 extern bool FHSSprobeActive;
 extern bool FHSSprobeSlot[FHSS_SEQUENCE_LEN];
+#endif
+
+#if defined(ZARNITSA_BASE_TLM)
+// Indexed by logical channel, not by hop. With no usable CUSTOM_FREQ
+// both directions use the ordinary control map, including probes.
+extern bool FHSStelemetryBaseActive;
+extern uint8_t FHSStelemetryChannel[Zarnitsa::channels];
 #endif
 
 // version/domain string
@@ -132,17 +144,30 @@ static inline uint8_t FHSSmapChannel(uint8_t channel)
     return channel;
 }
 
-// Probe slots are selected from the shared seeded sequence, not a local timer.
-// RX quality accounting and both radios must resolve the exact same channel.
-static inline uint8_t FHSSgetCurrChannel()
+// Denominator 1 means telemetry is disabled. Std is resolved before this.
+static inline bool FHSSisTelemetrySlot(uint8_t nonce, uint8_t denom)
+{
+    return denom > 1 && nonce % denom == 0;
+}
+
+// Resolve the same physical channel for the synthesizer and slot trace.
+// Control quality accounting always uses the original map, including probes.
+static inline uint8_t FHSSgetCurrChannel(bool telemetry = false)
 {
     const uint8_t index = FHSSptr;
+#if !defined(ZARNITSA_BASE_TLM)
+    (void)telemetry;
+#endif
 #if defined(CUSTOM_FREQ2)
     // The two passes may assign the same logical channel to different
     // bands. Look up by hop, not by logical channel or local packet count.
     return FHSSchannelRemap[index];
 #else
     const uint8_t channel = FHSSsequence[index];
+#if defined(ZARNITSA_BASE_TLM)
+    if (telemetry && FHSStelemetryBaseActive)
+        return FHSStelemetryChannel[channel];
+#endif
 #if defined(AUTO_TUNE)
     if (FHSSprobeActive && FHSSprobeSlot[index])
     {
@@ -195,11 +220,11 @@ static inline void FHSSsetCurrIndex(const uint8_t value)
 
 // Resolve a hop already selected by the slot clock, including after a
 // flash write during which the synthesizer could not be programmed.
-static inline uint32_t FHSSgetCurrFreq()
+static inline uint32_t FHSSgetCurrFreq(bool telemetry = false)
 {
     if (FHSSusePrimaryFreqBand)
     {
-        return FHSSconfig->freq_start + (freq_spread * FHSSgetCurrChannel() / FREQ_SPREAD_SCALE) - FreqCorrection;
+        return FHSSconfig->freq_start + (freq_spread * FHSSgetCurrChannel(telemetry) / FREQ_SPREAD_SCALE) - FreqCorrection;
     }
     else
     {
@@ -207,11 +232,27 @@ static inline uint32_t FHSSgetCurrFreq()
     }
 }
 
-static inline uint32_t FHSSgetNextFreq()
+static inline uint32_t FHSSgetNextFreq(bool telemetry = false)
 {
     FHSSptr = (FHSSptr + 1) % FHSSgetSequenceCount();
-    return FHSSgetCurrFreq();
+    return FHSSgetCurrFreq(telemetry);
 }
+
+#if defined(ZARNITSA_BASE_TLM)
+// The uplink after a reply uses the second slot of the same hop. The
+// completion IRQ and slot-boundary fallback must not restart RX/CCA twice.
+template <typename Driver>
+static inline bool FHSSrestoreControl(Driver &radio, bool listen)
+{
+    if (!FHSStelemetryBaseActive)
+        return false;
+    const uint32_t control = FHSSgetCurrFreq();
+    if (radio.currFreq == control)
+        return false;
+    radio.SetFrequencyReg(control, SX12XX_Radio_All, listen);
+    return true;
+}
+#endif
 
 static inline const char *FHSSgetRegulatoryDomain()
 {

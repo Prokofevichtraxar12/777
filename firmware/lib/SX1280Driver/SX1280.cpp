@@ -484,6 +484,7 @@ void ICACHE_RAM_ATTR SX1280Driver::TXnb(uint8_t * data, bool sendGeminiBuffer, u
     }
 #endif
 
+#if !defined(ZN_SINGLE_TX)
     // Normal diversity mode
     if (GPIO_PIN_NSS_2 != UNDEF_PIN && radioNumber != SX12XX_Radio_All)
     {
@@ -497,14 +498,17 @@ void ICACHE_RAM_ATTR SX1280Driver::TXnb(uint8_t * data, bool sendGeminiBuffer, u
             instance->SetMode(fallBackMode, SX12XX_Radio_1);
         }
     }
+#endif
 
     RFAMP.TXenable(radioNumber); // do first to allow PA stablise
+#if !defined(ZN_SINGLE_TX)
     if (sendGeminiBuffer)
     {
         hal.WriteBuffer(SX1280_TX_BUFFER_BASE, data, PayloadLength, SX12XX_Radio_1);
         hal.WriteBuffer(SX1280_TX_BUFFER_BASE, dataGemini, PayloadLength, SX12XX_Radio_2);
     }
     else
+#endif
     {
         hal.WriteBuffer(SX1280_TX_BUFFER_BASE, data, PayloadLength, radioNumber);
     }

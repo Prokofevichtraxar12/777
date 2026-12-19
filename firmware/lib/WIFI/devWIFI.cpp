@@ -47,7 +47,7 @@
 #include "devVTXSPI.h"
 #endif
 
-#include "WebContent.h"
+#include ELRS_WEB_HEADER
 #include "WebOptions.h"
 
 #include "config.h"

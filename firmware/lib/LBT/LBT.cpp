@@ -15,7 +15,7 @@ static uint32_t rxStartTime;
 bool LbtIsEnabled = false;
 static uint32_t validRSSIdelayUs = 0;
 
-static uint32_t SpreadingFactorToRSSIvalidDelayUs(uint8_t SF, uint8_t radio_type)
+static uint32_t SpreadingFactorToRSSIvalidDelayUs(uint8_t SF, uint8_t radio_type, uint8_t bw)
 {
 #if defined(RADIO_LR1121)
   if (radio_type == RadioBandMod::Combined::LORA_2G4 || radio_type == RadioBandMod::Combined::LORA_DUAL)
@@ -60,11 +60,12 @@ static uint32_t SpreadingFactorToRSSIvalidDelayUs(uint8_t SF, uint8_t radio_type
       case SX1280_LORA_SF7: return 218;
       case SX1280_LORA_SF8: return 480;
 #if defined(ZARNITSA_SLOW_LINK)
-      // Allow for TX->RX and one symbol at BW800 (nominal 812.5 kHz).
-      case SX1280_LORA_SF9: return 700;
-      case SX1280_LORA_SF10: return 1330;
-      case SX1280_LORA_SF11: return 2600;
-      case SX1280_LORA_SF12: return 5120;
+      // Allow for TX->RX and one symbol at BW800 (nominal 812.5 kHz);
+      // the BW406 waveform doubles the symbol time.
+      case SX1280_LORA_SF9: return bw == SX1280_LORA_BW_0400 ? 1400 : 700;
+      case SX1280_LORA_SF10: return bw == SX1280_LORA_BW_0400 ? 2660 : 1330;
+      case SX1280_LORA_SF11: return bw == SX1280_LORA_BW_0400 ? 5200 : 2600;
+      case SX1280_LORA_SF12: return bw == SX1280_LORA_BW_0400 ? 10240 : 5120;
 #endif
       default: return 480;
     }
@@ -83,17 +84,15 @@ void LbtEnableIfRequired()
 #if defined(RADIO_LR1121)
     LbtIsEnabled &= (RadioBandMod::isB2G4(ExpressLRS_currAirRate_Modparams->radio_type) || RadioBandMod::isBDUAL(ExpressLRS_currAirRate_Modparams->radio_type));
 #endif
-    validRSSIdelayUs = SpreadingFactorToRSSIvalidDelayUs(ExpressLRS_currAirRate_Modparams->sf, ExpressLRS_currAirRate_Modparams->radio_type);
+    validRSSIdelayUs = SpreadingFactorToRSSIvalidDelayUs(ExpressLRS_currAirRate_Modparams->sf, ExpressLRS_currAirRate_Modparams->radio_type, ExpressLRS_currAirRate_Modparams->bw);
 }
 
 static int8_t ICACHE_RAM_ATTR PowerEnumToLBTLimit(PowerLevels_e txPower, RadioBandMod::Combined radio_type)
 {
-  // Calculated from EN 300 328, adjusted for 800kHz BW for sx1280
+  // Reference LoRa limits for BW800; LbtChannelIsClear accounts for BW406.
   // TL = -70 dBm/MHz + 10*log10(0.8MHz) + 10 × log10 (100 mW / Pout) (Pout in mW e.i.r.p.)
   // This threshold should be offset with a #define config for each HW that corrects for antenna gain,
   // different RF frontends.
-  // TODO: Maybe individual adjustment offset for differences in
-  // rssi reading between bandwidth setting is also necessary when other BW than 0.8MHz are used.
 #if defined(RADIO_LR1121)
   if (radio_type == RadioBandMod::Combined::LORA_2G4 || radio_type == RadioBandMod::Combined::LORA_DUAL)
   {
@@ -169,19 +168,18 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
     return radioNumber;
   }
 
-  // Read rssi after waiting the minimum RSSI valid delay.
-  // If this function is called long enough after RX enable,
-  // this will always be ok on first try as is the case for TX.
+#if defined(ZN_SINGLE_TX)
+  // A power change can enable CCA between slots while the chip is idle.
+  // An old timestamp is not evidence of listening on the current carrier.
+  if (!Radio.IsReceiving())
+  {
+    Radio.RXnb();
+    LbtCcaTimerStart();
+  }
+#endif
 
-  // TODO: Better way than busypolling this for RX?
-  // this loop should only run for RX, where listen before talk RX is started right after FHSS hop
-  // so there is no dead-time to run RX before telemetry TX is supposed to happen.
-  // if flipping the logic, so telemetry TX happens right before FHSS hop, then TX-side ends up with polling here instead?
-  // Maybe it could be skipped if there was only TX of telemetry happening when FHSShop does not happen.
-  // Then RX for LBT could stay enabled from last received packet, and RSSI would be valid instantly.
-  // But for now, FHSShops and telemetry rates does not divide evenly, so telemetry will some times happen
-  // right after FHSS and we need wait here.
-
+  // RX can reply immediately after a hop. TX can also arrive here just
+  // after returning from a missed downlink on a different carrier.
   const uint32_t elapsed = micros() - rxStartTime;
   if(elapsed < validRSSIdelayUs)
   {
@@ -189,9 +187,14 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
   }
 
   int8_t rssiInst1 = -128;
-  int8_t rssiInst2 = -128;
   SX12XX_Radio_Number_t clearChannelsMask = SX12XX_Radio_NONE;
-  const int8_t rssiCutOff = PowerEnumToLBTLimit(POWERMGNT::currPower(), ExpressLRS_currAirRate_Modparams->radio_type);
+  int8_t rssiCutOff = PowerEnumToLBTLimit(POWERMGNT::currPower(), ExpressLRS_currAirRate_Modparams->radio_type);
+#if defined(ZARNITSA_SLOW_LINK)
+  // At half the LoRa bandwidth the same power density corresponds to
+  // 10*log10(406.25/812.5) = -3.01 dB less integrated channel power.
+  if (ExpressLRS_currAirRate_Modparams->bw == SX1280_LORA_BW_0400)
+    rssiCutOff -= 3;
+#endif
 
 #if defined(RADIO_LR1121)
   Radio.StartRssiInst(radioNumber);
@@ -211,6 +214,8 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
     }
   }
 
+#if !defined(ZN_SINGLE_TX)
+  int8_t rssiInst2 = -128;
   if (isDualRadio() && radioNumber & SX12XX_Radio_2)
   {
     rssiInst2 = Radio.GetRssiInst(SX12XX_Radio_2);
@@ -220,12 +225,7 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
         clearChannelsMask |= SX12XX_Radio_2;
     }
   }
-
-  // Useful to debug if and how long the rssi wait is, and rssi threshold rssiCutOff
-  // if (clearChannelsMask != radioNumber)
-  // {
-  //   DBGLN("wait: %d, cutoff: %d, rssi: %d %d %d, %s", validRSSIdelayUs - elapsed, rssiCutOff, rssiInst1, rssiInst2, clearChannelsMask, clearChannelsMask ? "clear" : "in use");
-  // }
+#endif
 
   if(clearChannelsMask)
   {

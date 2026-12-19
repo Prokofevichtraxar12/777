@@ -5,6 +5,7 @@ import json
 import struct
 
 from UnifiedConfiguration import findFirmwareEnd
+from zn_link import PLAIN_REVISION, SNAPSHOT_REVISION
 
 
 GRIDS = {
@@ -22,10 +23,11 @@ def unpack_expectation(data):
     return settings, digest.hex()
 
 
-def modulation(index, rate, sf, preamble, period):
-    # Xtensa expresslrs_mod_settings_s: BW800, LI 4/8, Std 1:4, hop every two slots.
-    return struct.pack("<9B3xI2B2x", index, 1, rate, 0x18, sf << 4, 7,
-                       preamble, 7, 2, period, 8, 1)
+def modulation(index, rate, sf, preamble, period, bw=0x18, tlm=7):
+    # Xtensa expresslrs_mod_settings_s: LI 4/8, hop every two slots.
+    # Defaults: BW800, replies 1:4. The 3 Hz profile is BW406 with 1:8 replies.
+    return struct.pack("<9B3xI2B2x", index, 1, rate, bw, sf << 4, 7,
+                       preamble, tlm, 2, period, 8, 1)
 
 
 RATES = {
@@ -33,9 +35,11 @@ RATES = {
     14: modulation(1, 41, 11, 8, 71429),
     7: modulation(2, 42, 12, 8, 142857),
     44: modulation(3, 43, 9, 12, 22727),
+    3: modulation(4, 44, 12, 8, 333333, bw=0x26, tlm=6),
 }
 RATE_TABLE = b"".join(RATES.values())
-BIND = {50: modulation(0, 21, 8, 12, 20000), **RATES}
+# The fifth working waveform is not a supported Bind choice.
+BIND = {50: modulation(0, 21, 8, 12, 20000), **{hz: RATES[hz] for hz in (44, 24, 14, 7)}}
 
 
 def grid_table(count):
@@ -55,8 +59,8 @@ def profile(board, image, expected=None):
             or not isinstance(link, list) or len(link) != 15
             or not all(type(n) is int for n in link[:-1])
             or link[1] not in GRIDS or link[9] not in BIND
-            or not ((link[0] == 4 and 0 <= link[13] <= 127 and link[13].bit_count() <= 4)
-                    or (link[0] == 5 and link[13] == 128 and link[2] != 9 and link[12] != 90))
+            or not ((link[0] == PLAIN_REVISION and 0 <= link[13] <= 127 and link[13].bit_count() <= 4)
+                    or (link[0] == SNAPSHOT_REVISION and link[13] == 128 and link[2] != 9 and link[12] != 90))
             or not isinstance(link[-1], str) or not link[-1]):
         raise ValueError("Unknown board or radio profile")
     if expected is not None:

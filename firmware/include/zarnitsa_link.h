@@ -5,14 +5,15 @@
 #include <atomic>
 #endif
 
-// Radio slots, not the rate of fresh RC frames. Each rate has its own LoRa SF.
+// Radio slots, not the rate of fresh RC frames. SF12 has two bandwidths.
 namespace Zarnitsa
 {
-constexpr uint8_t rateCount = 4;
+constexpr uint8_t rateCount = 5;
+// Allocate revisions in pairs. 8/9 have the five rates but no base-band replies.
 #if defined(ZN_SNAPSHOT)
-constexpr uint8_t wireRevision = 5; // switchEncMode=1 means Snapshot, not Hybrid
+constexpr uint8_t wireRevision = 11;
 #else
-constexpr uint8_t wireRevision = 4;
+constexpr uint8_t wireRevision = 10;
 #endif
 
 // Personalised images already have a complete, locally provisioned UID.
@@ -85,8 +86,8 @@ constexpr bool handsetReady(uint32_t lastRc, uint32_t now)
     return lastRc != 0 && uint32_t(now - lastRc) <= 1000000U;
 }
 
-// Keep persisted indices 0/1/2 for 24/14/7. The new 44 Hz entry is last
-// in both the radio table and Lua, so the conversion is its own inverse.
+// Keep persisted indices 0/1/2 for 24/14/7. Indices 3/4 (44/3 Hz) are
+// the same in both tables, so the conversion is its own inverse.
 constexpr uint8_t reverseRate(uint8_t index)
 {
     return index < 3 ? 2 - index : (index < rateCount ? index : rateCount);
@@ -147,6 +148,58 @@ public:
 };
 
 #if defined(TARGET_TX) || defined(UNIT_TEST)
+// The UI can ask for Bind while the loop is waiting for a radio IRQ.
+// A subsequent ARM or disconnect cancels the request, even if still busy.
+class BindRequest
+{
+    std::atomic<uint32_t> requested{0};
+
+public:
+    void request() { requested.store(1); }
+    void cancel() { requested.store(0); }
+    bool pending() const { return requested.load() != 0; }
+
+    bool take(bool allowed, bool idle)
+    {
+        if (!allowed)
+        {
+            cancel();
+            return false;
+        }
+        return idle && requested.exchange(0);
+    }
+};
+
+// The slot interrupt can run with the flash cache off during a settings
+// write. Count ticks in RAM; replay all of them, even across nonce wrap,
+// once the main loop can safely call the map and session handlers again.
+// reset/take run with the same-core timer stopped or interrupts masked.
+class CommitSlots
+{
+    volatile uint32_t pending = 0;
+    uint8_t traceNonce = 0;
+
+public:
+    void reset(uint8_t nonce)
+    {
+        pending = 0;
+        traceNonce = nonce;
+    }
+
+    __attribute__((always_inline)) uint8_t tick()
+    {
+        ++pending;
+        return ++traceNonce;
+    }
+
+    uint32_t take()
+    {
+        const uint32_t count = pending;
+        pending = 0;
+        return count;
+    }
+};
+
 // If RX missed a move from 1:4 to 1:8, *every* new service slot falls
 // inside its old downlink. An ordinary downlink is not an acknowledgement:
 // multiples of eight still work. Reuse the disarmed SYNC echo on an odd

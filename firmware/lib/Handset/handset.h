@@ -99,6 +99,10 @@ public:
      */
     void RCDataReceived(uint32_t channels[], size_t channelCount, bool armed)
     {
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+        if (channelCount < 5 || channelCount > CRSF_NUM_CHANNELS)
+            return;
+#endif
         for (unsigned ch=0; ch<channelCount; ++ch)
             ChannelData[ch] = channels[ch];
 #if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
@@ -116,6 +120,7 @@ public:
      */
 #if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
     uint32_t GetRCdataLastRecv() const { return input.timestamp(); }
+    uint32_t readChannel(unsigned index, uint32_t &sampledAt) { return input.readChannel(index, sampledAt); }
     void readFromISR(Zarnitsa::RcFrame &frame) { input.readFromISR(frame); }
     void expireRC(uint32_t sampled) { input.expire(sampled); }
 #else

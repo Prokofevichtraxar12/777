@@ -27,7 +27,6 @@ typedef struct devserial_ctx_s {
   SerialIO **io;
   bool frameAvailable;
   bool frameMissed ;
-  connectionState_e lastConnectionState;
   uint8_t lastTeamracePosition;
   teamraceOutputInhibitState_e teamraceOutputInhibitState;
 } devserial_ctx_t;
@@ -56,10 +55,8 @@ void ICACHE_RAM_ATTR crsfRCFrameMissed()
 static int start()
 {
     serial0.io = &serialIO;
-    serial0.lastConnectionState = disconnected;
 #if defined(PLATFORM_ESP32)
     serial1.io = &serial1IO;
-    serial1.lastConnectionState = disconnected;
 #endif
 
     return DURATION_IMMEDIATELY;
@@ -67,18 +64,16 @@ static int start()
 
 static int event(devserial_ctx_t *ctx)
 {
-    if ((*(ctx->io)) != nullptr)
+    if (auto *io = *ctx->io)
     {
-        if (ctx->lastConnectionState != connectionState)
-        {
-            (*(ctx->io))->setFailsafe(connectionState == disconnected);
-        }
-        (*(ctx->io))->event();
+        // A replacement driver has no knowledge of a previous disconnect.
+        io->setFailsafe(connectionState == disconnected);
+        io->event();
     }
 
-    ctx->lastConnectionState = connectionState;
-
-    return DURATION_IGNORE;
+    // CRSF stops its timeout. Let the installed driver choose its cadence
+    // again, even if the link state did not change during replacement.
+    return DURATION_IMMEDIATELY;
 }
 
 static int event0()
@@ -331,7 +326,7 @@ device_t Serial0_device = {
     .start = start,
     .event = event0,
     .timeout = timeout0,
-    .subscribe = EVENT_CONNECTION_CHANGED | EVENT_CONFIG_MODEL_CHANGED
+    .subscribe = EVENT_CONNECTION_CHANGED | EVENT_CONFIG_MODEL_CHANGED | EVENT_CONFIG_SERIAL_CHANGE
 };
 
 #if defined(PLATFORM_ESP32)
@@ -340,7 +335,7 @@ device_t Serial1_device = {
     .start = start,
     .event = event1,
     .timeout = timeout1,
-    .subscribe = EVENT_CONNECTION_CHANGED | EVENT_CONFIG_MODEL_CHANGED
+    .subscribe = EVENT_CONNECTION_CHANGED | EVENT_CONFIG_MODEL_CHANGED | EVENT_CONFIG_SERIAL_CHANGE
 };
 #endif
 

@@ -83,13 +83,14 @@ static void displayIdleScreen(bool init)
         disp_message = MSG_NONE;
     }
 
+    const uint8_t rate = packetRateForDisplay(config.GetRate());
     // compute log2(ExpressLRS_currTlmDenom) (e.g. 128=7, 64=6, etc)
     uint8_t tlmIdx = __builtin_ffs(ExpressLRS_currTlmDenom) - 1;
     if (changed == 0)
     {
         changed |= last_message != disp_message ? CHANGED_ALL : 0;
         changed |= last_temperature != temperature ? CHANGED_TEMP : 0;
-        changed |= last_rate != config.GetRate() ? CHANGED_RATE : 0;
+        changed |= last_rate != rate ? CHANGED_RATE : 0;
         changed |= last_power != config.GetPower() ? CHANGED_POWER : 0;
         changed |= last_dynamic != config.GetDynamicPower() ? CHANGED_POWER : 0;
         changed |= last_run_power != (uint8_t)(POWERMGNT::currPower()) ? CHANGED_POWER : 0;
@@ -102,7 +103,7 @@ static void displayIdleScreen(bool init)
     {
         last_message = disp_message;
         last_temperature = temperature;
-        last_rate = config.GetRate();
+        last_rate = rate;
         last_power = config.GetPower();
         last_tlm = tlmIdx;
         last_motion = config.GetMotionMode();
@@ -131,7 +132,7 @@ static void setupValueIndex(bool init)
     case STATE_PACKET:
         values_min = 0;
         values_max = display->getValueCount((menu_item_t)state_machine.getParentState())-1;
-        values_index = config.GetRate();
+        values_index = packetRateForDisplay(config.GetRate());
         break;
     case STATE_SWITCH:
         values_min = 0;
@@ -198,30 +199,36 @@ static void displayValueIndex(bool init)
     display->displayValue((menu_item_t)state_machine.getParentState(), values_index);
 }
 
+static void stepValueIndex(int direction)
+{
+    const auto menu = state_machine.getParentState();
+    const int count = values_max - values_min + 1;
+    int next = values_index;
+    // Skip unavailable entries without renumbering the stored enum. If no
+    // rate fits the handset, leave the selection alone after one full pass.
+    for (int i = 0; i < count; ++i)
+    {
+        next = (next - values_min + count + direction) % count + values_min;
+        if (menu == STATE_PACKET &&
+            (get_elrs_airRateConfig(next)->interval < handset->getMinPacketInterval() || !isSupportedRFRate(next)))
+            continue;
+#if defined(ZARNITSA_SLOW_LINK)
+        if (menu == STATE_TELEMETRY && !TxConfig::IsTlmSupported(next))
+            continue;
+#endif
+        values_index = next;
+        return;
+    }
+}
+
 static void incrementValueIndex(bool init)
 {
-    uint8_t values_count = values_max - values_min + 1;
-    values_index = (values_index - values_min + 1) % values_count + values_min;
-    if (state_machine.getParentState() == STATE_PACKET)
-    {
-        while (get_elrs_airRateConfig(values_index)->interval < handset->getMinPacketInterval() || !isSupportedRFRate(values_index))
-        {
-            values_index = (values_index - values_min + 1) % values_count + values_min;
-        }
-    }
+    stepValueIndex(1);
 }
 
 static void decrementValueIndex(bool init)
 {
-    uint8_t values_count = values_max - values_min + 1;
-    values_index = (values_index - values_min + values_count - 1) % values_count + values_min;
-    if (state_machine.getParentState() == STATE_PACKET)
-    {
-        while (get_elrs_airRateConfig(values_index)->interval < handset->getMinPacketInterval() || !isSupportedRFRate(values_index))
-        {
-            values_index = (values_index - values_min + values_count - 1) % values_count + values_min;
-        }
-    }
+    stepValueIndex(-1);
 }
 
 static void saveValueIndex(bool init)

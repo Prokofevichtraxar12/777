@@ -2,12 +2,10 @@
 
 import hashlib
 import json
-import os
 from pathlib import Path
 import struct
-import tempfile
 
-from config_gen import BIND_RATES, RATES, fast_mask, radio_plan, render
+from config_gen import BIND_RATES, RATES, atomic_update, fast_mask, radio_plan, render
 from devices import RECEIVERS, TRANSMITTERS
 
 
@@ -34,11 +32,13 @@ def build_expectation(cfg):
     return struct.pack("<12H32s", *settings, digest)
 
 
-def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
+def twin(pair, cfg, hz=24, mode="Wide", ratio=None, channel=7):
     """Exercise one 8-bit nonce cycle and its wrap. No RF propagation model."""
     tx, rx = pair
     if tx not in TRANSMITTERS or rx not in RECEIVERS:
         raise ValueError("Выберите поддерживаемые TX и RX.")
+    if ratio is None:  # Telem Ratio = Std, as in zarnitsa_profiles.h
+        ratio = 8 if hz == 3 else 4
     if hz not in RATES or mode not in ("Wide", "Hybrid") or ratio not in (2, 4, 8, 16):
         raise ValueError("Неизвестный режим радиолинии.")
     if channel not in range(6, 13):
@@ -240,17 +240,17 @@ class BlackBox:
         return cases
 
     def record(self, incident):
-        cases = self._cases()
-        if incident in cases:
-            return
-        cases.append(incident)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent)
+        def append():
+            cases = self._cases()
+            if incident not in cases:
+                return json.dumps([*cases[-99:], incident])
+
+        # Re-read once if another window finished recording an incident.
+        # A still-busy destination is reported by the caller, not overwritten.
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
-                json.dump(cases[-100:], out)
-            os.replace(tmp, self.path)
-        finally:
-            Path(tmp).unlink(missing_ok=True)
+            atomic_update(self.path, append)
+        except FileExistsError:
+            atomic_update(self.path, append)
 
     def replay(self):
         cases = self._cases()

@@ -43,6 +43,10 @@ uint8_t FHSSsequence[FHSS_SEQUENCE_LEN], FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 bool FHSSremapActive, FHSSusePrimaryFreqBand = true, FHSSuseDualBand = false;
 uint16_t primaryBandCount;
 bool FHSSprobeActive, FHSSprobeSlot[FHSS_SEQUENCE_LEN];
+#if defined(ZARNITSA_BASE_TLM)
+bool FHSStelemetryBaseActive;
+uint8_t FHSStelemetryChannel[Zarnitsa::channels];
+#endif
 
 #if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
 #define ZARNITSA_RADIO_OPTIONS
@@ -67,6 +71,10 @@ namespace tx {
 bool FHSSremapActive;
 bool FHSSprobeActive, FHSSprobeSlot[FHSS_SEQUENCE_LEN];
 uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
+#if defined(ZARNITSA_BASE_TLM)
+bool FHSStelemetryBaseActive;
+uint8_t FHSStelemetryChannel[Zarnitsa::channels];
+#endif
 #define TARGET_TX 1
 #include "autotune.cpp"
 #undef TARGET_TX
@@ -201,6 +209,7 @@ static void checkBands(unsigned mode)
     {
         const auto ch = FHSSgetCurrChannel();
         assert(ch == tx::FHSSchannelRemap[FHSSptr]);
+        assert(FHSSgetCurrChannel(true) == ch && FHSSgetCurrFreq(true) == FHSSgetCurrFreq());
         if (FHSSonSyncChannel())
         {
             assert(ch == sync_channel);
@@ -492,6 +501,19 @@ static void testWideService()
 static void testModelRate()
 {
     using namespace Zarnitsa;
+    // The main loop must remain able to service TX_DONE while Bind waits.
+    BindRequest bindRequest;
+    bindRequest.request();
+    assert(!bindRequest.take(true, false) && bindRequest.pending());
+    assert(bindRequest.take(true, true) && !bindRequest.pending());
+    assert(!bindRequest.take(true, true));
+    bindRequest.request();
+    assert(!bindRequest.take(false, false)); // ARM while radio is busy
+    assert(!bindRequest.take(true, true));
+    bindRequest.request();
+    bindRequest.cancel(); // handset disconnected
+    assert(!bindRequest.take(true, true));
+
     uint8_t live = 0;
     int rtc = 17;
     ModelRate rate;
@@ -525,9 +547,9 @@ static void testModelRate()
 static void testRateSelection()
 {
     using namespace Zarnitsa;
-    const uint8_t luaRates[] = {RATE_ZARNITSA_7HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_24HZ, RATE_ZARNITSA_44HZ};
-    const uint8_t rfRates[] = {RATE_ZARNITSA_24HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_7HZ, RATE_ZARNITSA_44HZ};
-    assert(reverseRate(4) == rateCount && reverseRate(255) == rateCount);
+    const uint8_t luaRates[] = {RATE_ZARNITSA_7HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_24HZ, RATE_ZARNITSA_44HZ, RATE_ZARNITSA_3HZ};
+    const uint8_t rfRates[] = {RATE_ZARNITSA_24HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_7HZ, RATE_ZARNITSA_44HZ, RATE_ZARNITSA_3HZ};
+    assert(reverseRate(5) == rateCount && reverseRate(255) == rateCount);
     OtaUpdateSerializers(smWideOr8ch, OTA4_PACKET_SIZE);
     for (uint8_t current = 0; current < rateCount; ++current)
     for (uint8_t choice = 0; choice < rateCount; ++choice)
@@ -827,6 +849,31 @@ static std::string streamTrace(const Zarnitsa::Trace &log, size_t chunk)
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    // A write may finish before the next tick, span a wrap, or get another
+    // tick while the main loop is replaying a batch or tuning the synthesizer.
+    CommitSlots paused;
+    for (uint8_t start : {0, 1, 254, 255})
+    {
+        paused.reset(start);
+        assert(paused.take() == 0);
+        unsigned traced = start;
+        uint8_t replayed = start;
+        for (unsigned count : {1, 2, 40, 256, 513})
+        {
+            for (unsigned i = 0; i < count; ++i)
+                assert(paused.tick() == uint8_t(++traced));
+            const auto batch = paused.take();
+            assert(batch == count);
+            assert(paused.tick() == uint8_t(++traced));
+            replayed += batch;
+            assert(paused.take() == 1);
+            assert(++replayed == uint8_t(traced));
+            assert(paused.take() == 0);
+        }
+        paused.tick();
+        paused.reset(0); // a waveform change starts at the new initial frequency
+        assert(paused.take() == 0 && paused.tick() == 1);
+    }
     struct RegisterBus
     {
         uint8_t registers[2] = {0x15, 0x2a};
@@ -856,10 +903,13 @@ static void testSlowLink()
     assert(json.find("\"total\":257,\"events\":[[1,1,14,4,1,0,-128,1],") != std::string::npos);
     assert(json.find(",[256,0,14,4,1,0,-128,256]]}") != std::string::npos);
     assert(traceAge(UINT32_MAX) == 65534 && traceAge(1U - UINT32_MAX) == 2);
-    for (unsigned hz : {7, 14, 24, 44})
+    for (unsigned hz : {3, 7, 14, 24, 44})
     {
+        log.record(0, 0, periodUs(hz), 8, rc, 0, -128, 0);
+        assert(log.at(log.count() - 1).hz == hz);
         const unsigned mixer = mixerPeriod(periodUs(hz), 5000);
-        assert(mixer >= 5000 && mixer < 6000 && periodUs(hz) % mixer < 32);
+        // Integer rounding loses less than one microsecond per mixer tick.
+        assert(mixer >= 5000 && mixer < 6000 && periodUs(hz) % mixer < periodUs(hz) / mixer);
         const unsigned bytes = 11520 / (1000000 / mixer) * 87 / 100;
         assert(replyBudget(bytes, 27, 24) >= 15);
         for (unsigned rx = 4; rx <= 64; ++rx)
@@ -918,25 +968,28 @@ static void testSlowLink()
     assert(ch7Gap(smWideOr8ch, 0) == 16 && ch7Gap(smWideOr8ch, 17) == 32);
     assert(ch7Gap(smHybridOr16ch, 0) == 9 && ch7Gap(smHybridOr16ch, 10) == 10);
     assert(periodUs(7) == 142857 && periodUs(14) == 71429 && periodUs(24) == 41667);
-    assert(validRate(9) == 0 && !maySelect(4, false));
+    assert(validRate(9) == 0 && !maySelect(5, false));
     for (unsigned i = 0; i < rateCount; ++i)
         assert(maySelect(i, false) && !maySelect(i, true));
     assert(Zarnitsa::bind.mod.interval == int32_t(periodUs(BINDING_RATE)));
     assert(bind50.mod.sf == SX1280_LORA_SF8 && bind50.mod.interval == 20000);
     assert(bind50.mod.PreambleLen == 12 && bind50.perf.TOA == 10798);
-    const Profile profiles[] = {rate24, rate14, rate7, rate44};
-    const uint32_t airtimes[] = {36960, 68781, 127336, 20410};
-    const uint8_t rates[] = {24, 14, 7, 44};
-    const uint8_t sf[] = {10, 11, 12, 9};
-    const uint8_t preamble[] = {10, 8, 8, 12};
+    const Profile profiles[] = {rate24, rate14, rate7, rate44, rate3};
+    const uint32_t airtimes[] = {36960, 68781, 127336, 20410, 254672};
+    const uint8_t rates[] = {24, 14, 7, 44, 3};
+    const uint8_t sf[] = {10, 11, 12, 9, 12};
+    const uint8_t preamble[] = {10, 8, 8, 12, 8};
+    const uint8_t bw[] = {SX1280_LORA_BW_0800, SX1280_LORA_BW_0800, SX1280_LORA_BW_0800,
+                          SX1280_LORA_BW_0800, SX1280_LORA_BW_0400};
+    const uint8_t tlm[] = {TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_8};
     for (unsigned i = 0; i < rateCount; ++i)
     {
         const auto &mod = profiles[i].mod;
         const uint32_t interval = mod.interval, toa = profiles[i].perf.TOA;
         assert(mod.index == i && mod.enum_rate == RATE_ZARNITSA_24HZ + i);
         assert(mod.sf == sf[i] * 16 && mod.PreambleLen == preamble[i]);
-        assert(mod.bw == SX1280_LORA_BW_0800 && mod.cr == SX1280_LORA_CR_LI_4_8);
-        assert(mod.FHSShopInterval == 2 && mod.PayloadLength == 8 && mod.TLMinterval == TLM_RATIO_1_4);
+        assert(mod.bw == bw[i] && mod.cr == SX1280_LORA_CR_LI_4_8);
+        assert(mod.FHSShopInterval == 2 && mod.PayloadLength == 8 && mod.TLMinterval == tlm[i]);
         assert(interval == periodUs(rates[i]) && toa == airtimes[i]);
         // SX1280 Rev 3.3 §7.4.4.3, implicit 8-byte LI 4/8, no radio CRC.
         // Use quarter symbols to account for the 4.25-symbol overhead.
@@ -944,7 +997,8 @@ static void testSlowLink()
         const uint32_t perSymbol = sf[i] <= 10 ? sf[i] : sf[i] - 2;
         const uint32_t symbols = mod.PreambleLen + (bits + perSymbol - 1) / perSymbol;
         const uint64_t duration = (4 * symbols + 17) * (1ULL << sf[i]) * 1000000ULL;
-        const uint32_t minimumUs = (duration + 3249999) / 3250000; // 4 × 812500 Hz
+        const uint64_t bwHz = bw[i] == SX1280_LORA_BW_0400 ? 1625000 : 3250000; // 4 × BW
+        const uint32_t minimumUs = (duration + bwHz - 1) / bwHz;
         assert(toa >= minimumUs && toa - minimumUs < 100);
         assert(2 * minimumUs > interval); // halving BW wouldn't fit
         assert(quietWindow(100, interval, toa, false));
@@ -952,7 +1006,7 @@ static void testSlowLink()
         assert(!quietWindow(interval / 2, interval, toa, false));
         // The response completes after the telemetry tick (CRC nonce has
         // advanced), but before the next uplink, even with CE listen time.
-        const uint32_t cca[] = {1330, 2600, 5120, 700};
+        const uint32_t cca[] = {1330, 2600, 5120, 700, 10240};
         assert(2 * toa + replyDelayUs > interval);
         assert(2 * toa + replyDelayUs + cca[i] + 500 < 2 * interval);
         const uint32_t dwell = scanDwellMs(interval);
@@ -967,7 +1021,8 @@ static void testSlowLink()
         {
             unsigned rxIndex = initial;
             uint32_t start = UINT32_MAX - 100;
-            for (unsigned step = 0; step < rateCount && profiles[rxIndex].mod.sf != mod.sf; ++step)
+            for (unsigned step = 0; step < rateCount &&
+                            (profiles[rxIndex].mod.sf != mod.sf || profiles[rxIndex].mod.bw != mod.bw); ++step)
             {
                 const uint32_t period = profiles[rxIndex].mod.interval;
                 const uint32_t now = start + scanDwellMs(period);
@@ -1279,6 +1334,128 @@ static void testBaseRange()
     assert(!FHSSremapActive && !FHSSprobeActive);
 }
 
+#if defined(ZARNITSA_BASE_TLM)
+struct TestRadio
+{
+    uint32_t currFreq;
+    unsigned writes;
+    bool listening;
+
+    void SetFrequencyReg(uint32_t word, SX12XX_Radio_Number_t radios, bool listen)
+    {
+        assert(radios == SX12XX_Radio_All);
+        currFreq = word;
+        listening = listen;
+        ++writes;
+    }
+};
+
+static void checkReplyBand(unsigned low, unsigned high)
+{
+    rx::buildSubBandTable(low, high);
+    tx::buildSubBandTable(low, high);
+    assert(FHSStelemetryBaseActive && tx::FHSStelemetryBaseActive);
+    assert(rx::inBase[sync_channel]); // always retained for control
+    bool covered[Zarnitsa::channels] = {};
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
+    {
+        const uint8_t tlm = FHSStelemetryChannel[ch];
+        assert(tlm < domain.freq_count && tlm == tx::FHSStelemetryChannel[ch]);
+        covered[tlm] = true;
+    }
+    // Use the physical bounds, not inBase[]: that mask adds the SYNC
+    // channel even when the user chose a range excluding the midpoint.
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
+    {
+        const auto hz = Zarnitsa::firstHz + ch * Zarnitsa::stepHz;
+        assert(covered[ch] == (hz >= low * 1000000UL && hz <= high * 1000000UL));
+    }
+
+    rx::installMap(rx::poolMask & ~1U);
+    assert(FHSSremapActive && FHSSprobeActive);
+    for (unsigned denom : {1, 2, 4, 8, 16})
+    {
+        FHSSsetCurrIndex(0);
+        // Cover the entire joint hop/telemetry cycle including nonce wrap.
+        const unsigned slots = primaryBandCount * Zarnitsa::hopInterval;
+        unsigned cycle = slots, retunes = 0;
+        while (cycle % denom)
+            cycle += slots;
+        for (unsigned slot = 2; slot <= cycle; slot += 2)
+        {
+            const uint8_t previous = slot - 1;
+            const bool reply = FHSSisTelemetrySlot(previous + 1, denom);
+            assert(reply == (denom > 1 && slot % denom == 0));
+            assert(!FHSSisTelemetrySlot(slot + 1, denom));
+            const uint8_t before = FHSSgetCurrIndex();
+            const uint32_t word = FHSSgetNextFreq(reply);
+            const uint8_t hop = FHSSgetCurrIndex();
+            const uint32_t control = FHSSgetCurrFreq();
+            assert(uint32_t(control * FREQ_STEP) == rx::channelHz(FHSSgetCurrChannel()));
+            if (FHSSonSyncChannel())
+                assert(control == FHSSgetInitialFreq());
+
+            // The flash handoff catches up the pointer without doing SPI.
+            FHSSsetCurrIndex(before);
+            FHSSsetCurrIndex(FHSSgetCurrIndex() + 1);
+            assert(FHSSgetCurrFreq(reply) == word && FHSSgetCurrIndex() == hop);
+            if (!reply)
+            {
+                assert(word == control);
+                continue;
+            }
+            const auto hz = uint32_t(word * FREQ_STEP);
+            assert(hz >= low * 1000000UL && hz <= high * 1000000UL);
+            assert(hz == tx::channelHz(tx::FHSStelemetryChannel[FHSSsequence[hop]]));
+            retunes += word != control;
+            for (bool completed : {false, true})
+            {
+                // A blocked reply stays in continuous RX. No TX_DONE (or
+                // deferred work) is available to restart it on this hop.
+                TestRadio radio{word, 0, !completed};
+                if (completed)
+                {
+                    assert(FHSSrestoreControl(radio, false) == (word != control));
+                    assert(!radio.listening);
+                    radio.listening = true; // RXnb in TXdoneISR
+                }
+                const bool fallback = FHSSrestoreControl(radio, true);
+                assert(fallback == (!completed && word != control));
+                assert(radio.listening);
+                assert(radio.currFreq == control && radio.writes == unsigned(word != control));
+                assert(FHSSgetCurrIndex() == hop);
+                // The trace is recorded after the IRQ; it still names the reply channel.
+                assert(rx::channelHz(FHSSgetCurrChannel(true)) == hz);
+            }
+        }
+        assert(!FHSSgetCurrIndex() && bool(retunes) == (denom != 1));
+    }
+}
+
+static void testTelemetryBaseBand()
+{
+    reset(4, false);
+    const bool wide = domain.freq_count == 96;
+    checkReplyBand(wide ? 2163 : 2410, wide ? 2288 : 2430); // outside SYNC
+    checkReplyBand(wide ? 2300 : 2420, wide ? 2410 : 2470); // includes SYNC
+    for (unsigned high : {0, 2401})
+    {
+        rx::buildSubBandTable(high ? 2400 : 0, high);
+        tx::buildSubBandTable(high ? 2400 : 0, high);
+        assert(!FHSStelemetryBaseActive && !tx::FHSStelemetryBaseActive);
+        rx::installMap(rx::poolMask & ~1U);
+        for (unsigned i = 0; i < primaryBandCount; ++i)
+        {
+            FHSSsetCurrIndex(i);
+            assert(FHSSgetCurrFreq(true) == FHSSgetCurrFreq());
+            TestRadio silent{FHSSgetCurrFreq(true), 0, true};
+            assert(!FHSSrestoreControl(silent, true));
+            assert(silent.listening && !silent.writes && FHSSgetCurrIndex() == i);
+        }
+    }
+}
+#endif
+
 // Drop the first N proposals and confirmations. Start close to nonce wrap.
 static void exchange(unsigned dropProposals, unsigned dropAcks, uint8_t denom)
 {
@@ -1364,6 +1541,7 @@ static void testCrc()
     OTA_Packet_s sync{};
     sync.std.type = PACKET_TYPE_SYNC;
     OtaGeneratePacketCrc(&sync);
+    const bool compiledBase = FHSStelemetryBaseActive;
     useSaved = true;
     rx::AutoTune_Init();
     assert(rx::autoTuneConfig.channel == 0 && rx::autoTuneConfig.freqMax[0] == 2480);
@@ -1372,6 +1550,15 @@ static void testCrc()
     assert(!OtaValidatePacketCrc(&mismatched));
     tx::AutoTune_Init();
     assert(OtaCrcInitializer == savedTag);
+    // A Wi-Fi override is applied before the table is built. Channel 0
+    // disables adaptation, not the configured reply band.
+    assert(FHSStelemetryBaseActive && tx::FHSStelemetryBaseActive);
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
+    {
+        assert(FHSStelemetryChannel[ch] == tx::FHSStelemetryChannel[ch]);
+        const auto hz = rx::channelHz(FHSStelemetryChannel[ch]);
+        assert(hz >= 2400000000UL && hz < (domain.freq_count == 96 ? 2480000000UL : 2430000000UL));
+    }
     if (domain.freq_count != 96)
     {
         assert(FHSSremapActive);
@@ -1381,6 +1568,7 @@ static void testCrc()
     useSaved = false;
     rx::AutoTune_Init();
     tx::AutoTune_Init();
+    assert(FHSStelemetryBaseActive == compiledBase && tx::FHSStelemetryBaseActive == compiledBase);
     OtaUpdateCrcInitFromUid();
     assert(OtaValidatePacketCrc(&sync));
 #endif
@@ -1413,6 +1601,9 @@ int main()
     testSlowLink();
     testNoise();
     testFullDomain();
+#if !defined(CUSTOM_FREQ2)
+    testTelemetryBaseBand();
+#endif
 #endif
     testQuality();
     testSessionReseed();

@@ -2,8 +2,9 @@
 #include <algorithm>
 #include <cstring>
 #include "stubborn_receiver.h"
+#include "telemetry_protocol.h"
 
-StubbornReceiver::StubbornReceiver()
+StubbornReceiver::StubbornReceiver() : maxPackageIndex(0)
 {
     ResetState();
     data = nullptr;
@@ -24,6 +25,7 @@ void StubbornReceiver::ResetState()
     currentPackage = 1;
     currentOffset = 0;
     telemetryConfirm = false;
+    finishedData = false;
 }
 
 bool StubbornReceiver::GetCurrentConfirm()
@@ -42,6 +44,10 @@ void StubbornReceiver::SetDataToReceive(uint8_t* dataToReceive, uint8_t maxLengt
 
 void StubbornReceiver::ReceiveData(uint8_t const packageIndex, uint8_t const * const receiveData, uint8_t dataLen)
 {
+    if (maxPackageIndex == ELRS4_DATA_DL_MAX_PACKAGES && length < ELRS4_DATA_DL_NO_FRAGMENT &&
+        packageIndex == ELRS4_DATA_DL_NO_FRAGMENT)
+        return; // stats/ACK only; keep both the assembly cursor and ACK bit
+
     // Resync
     if (packageIndex == maxPackageIndex)
     {

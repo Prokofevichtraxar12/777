@@ -17,6 +17,7 @@ class Reader:
     def __init__(self, port):
         self.port = port
         self.pending = None
+        self.deadline = 0
         self.next = BOXIDS
         self.buffer = bytearray()
         self.mask = 0
@@ -31,8 +32,17 @@ class Reader:
         self.info.clear()
         self.next = INVENTORY[0]
 
+    def check_deadline(self, now):
+        if now >= self.deadline:
+            raise ValueError("Нет свежего ответа MSP. Проверьте порт и закройте конфигуратор.")
+
     def poll(self, now):
         """Return CH1–12 after a fresh disarmed status, or None while waiting."""
+        # STATUS and RC share one deadline from the STATUS request. A stalled
+        # event loop must not renew it between replies or before sending RC.
+        if self.pending is None and self.next != RC:
+            self.deadline = now + 600
+        self.check_deadline(now)
         if self.pending is None:
             # The allowlist contains only empty, read-only MSP v1 requests.
             if self.next not in READS:
@@ -41,9 +51,6 @@ class Reader:
             if self.port.write(request) != len(request):
                 raise ValueError("Ошибка запроса MSP.")
             self.pending = self.next
-            self.deadline = now + 600
-        if now >= self.deadline:
-            raise ValueError("Нет ответа MSP. Проверьте порт и закройте конфигуратор.")
         self.buffer.extend(self.port.read(512))
         if len(self.buffer) < 5:
             return None

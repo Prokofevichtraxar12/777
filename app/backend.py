@@ -93,7 +93,7 @@ class Runner:
 
     def flash_wifi(self, preset, key, address, expected):
         argv = ["flash-private", preset, "--wifi", "--address", address]
-        return self.run(argv, "Прошивка %s по WiFi" % preset, material=key + expected)
+        return self.run(argv, "Прошивка %s по Wi-Fi" % preset, material=key + expected)
 
     def _worker(self, cmd, summary, material):
         ok = False
@@ -109,7 +109,7 @@ class Runner:
                     self.on_line("!! Нет подходящего образа. Проверьте пару, плату и "
                                  "хранилище или соберите заново.")
                 elif self._proc.returncode == 4:
-                    self.on_line("!! Образ не соответствует профилю или устарел. Сохраните «Связь» "
+                    self.on_line("!! Образ не соответствует профилю или устарел. Сохраните параметры связи "
                                  "и пересоберите обе платы. Эта операция не записала образ.")
                 elif self._proc.returncode:
                     self.on_line("!! Проверьте зависимости flasher/requirements.txt, "

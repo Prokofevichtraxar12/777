@@ -6,7 +6,7 @@ local packed = {} -- example: {"T01", "T02", false, "T04"}
 
 local sensors = {"RQly", "TQly", "1RSS", "TRSS", "RSNR", "TSNR"}
 -- Private Zarnitsa CRSF rf_Mode IDs, not menu positions or measured throughput.
-local rates = {[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9"}
+local rates = {[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9", [44]="3Hz SF12 BW406"}
 local values, averages, samples = {}, {}, {}
 local page, lastRead, lastAlarm, online, rate
 local rows = math.min(5, math.ceil(#packed / 4))
@@ -108,7 +108,11 @@ local function drawLink()
     end
   end
   text(1, 55, rate or "RFMD ---")
-  if rows > 0 then text(72, 55, "+/- Temp") end
+  if rows > 0 then
+    -- Leave a pixel after the 14-character BW406 label on a 128px LCD.
+    local compact = rate == rates[44]
+    text(compact and 86 or 72, 55, compact and "+/-Temp" or "+/- Temp")
+  end
 end
 
 local function drawPacked()

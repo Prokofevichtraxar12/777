@@ -84,10 +84,10 @@ static_assert(RATE_MAX == Zarnitsa::rateCount, "Invalid profile count");
 expresslrs_mod_settings_s ZarnitsaBindMod = Zarnitsa::bind.mod;
 expresslrs_rf_pref_params_s ZarnitsaBindPerf = Zarnitsa::bind.perf;
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
-    Zarnitsa::rate24.mod, Zarnitsa::rate14.mod, Zarnitsa::rate7.mod, Zarnitsa::rate44.mod
+    Zarnitsa::rate24.mod, Zarnitsa::rate14.mod, Zarnitsa::rate7.mod, Zarnitsa::rate44.mod, Zarnitsa::rate3.mod
 };
 expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
-    Zarnitsa::rate24.perf, Zarnitsa::rate14.perf, Zarnitsa::rate7.perf, Zarnitsa::rate44.perf
+    Zarnitsa::rate24.perf, Zarnitsa::rate14.perf, Zarnitsa::rate7.perf, Zarnitsa::rate44.perf, Zarnitsa::rate3.perf
 };
 #else
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
@@ -138,16 +138,24 @@ expresslrs_rf_pref_params_s * ICACHE_RAM_ATTR get_elrs_RFperfParams(uint8_t inde
 uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval)
 {
 #if defined(ZARNITSA_SLOW_LINK)
-    // The last index is the fastest, not the slowest. Walk in menu order.
+    // Neither saved indices nor menu order are sorted by speed (3 Hz is
+    // appended after 44 Hz). Pick the closest supported rate at or below
+    // the request, including 3 Hz when the handset cannot manage 7 Hz.
     if (rateIndex >= RATE_MAX)
         return RATE_MAX;
-    for (int option = Zarnitsa::reverseRate(rateIndex); option >= 0; --option)
+    const uint32_t requested = ExpressLRS_AirRateConfig[rateIndex].interval;
+    uint8_t best = RATE_MAX;
+    uint32_t bestInterval = UINT32_MAX;
+    for (uint8_t idx = 0; idx < RATE_MAX; ++idx)
     {
-        const uint8_t idx = Zarnitsa::reverseRate(option);
-        if (uint32_t(ExpressLRS_AirRateConfig[idx].interval) >= minInterval && isSupportedRFRate(idx))
-            return idx;
+        const uint32_t interval = ExpressLRS_AirRateConfig[idx].interval;
+        if (interval >= requested && interval >= minInterval && interval < bestInterval && isSupportedRFRate(idx))
+        {
+            best = idx;
+            bestInterval = interval;
+        }
     }
-    return RATE_MAX;
+    return best;
 #else
     while (rateIndex < RATE_MAX)
     {
@@ -212,6 +220,20 @@ uint8_t ExpressLRS_currTlmDenom = 1;
 connectionState_e connectionState = disconnected;
 expresslrs_mod_settings_s *ExpressLRS_currAirRate_Modparams = nullptr;
 expresslrs_rf_pref_params_s *ExpressLRS_currAirRate_RFperfParams = nullptr;
+
+#if defined(TARGET_TX)
+uint8_t packetRateForDisplay(uint8_t fallback)
+{
+#if defined(ZARNITSA_SLOW_LINK)
+    // A model change need not change the radio. Read the applied profile
+    // once, including across Bind exit where the flag clears before Config.
+    const auto *const applied = __atomic_load_n(&ExpressLRS_currAirRate_Modparams, __ATOMIC_ACQUIRE);
+    if (applied && applied != &ZarnitsaBindMod)
+        return applied->index;
+#endif
+    return fallback;
+}
+#endif
 
 // Current state of channels, CRSF format
 uint32_t ChannelData[CRSF_NUM_CHANNELS];

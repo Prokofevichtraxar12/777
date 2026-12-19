@@ -51,6 +51,9 @@ static void testFrameHandoff()
         mailbox.readFromISR(frame);
         for (unsigned i = 0; i < 12; ++i)
             assert(frame.channels[i] == (bool(frame.received & 1) != (i == 4) ? pos[0] : pos[2]));
+        uint32_t stamp;
+        const uint32_t local = mailbox.readChannel(15, stamp);
+        assert(local == (stamp & 1 ? pos[0] : pos[2]));
     } while (frame.received < 100000);
     writer.join();
     mailbox.expire(99999); // stale check overlapped a fresh publication
@@ -113,17 +116,39 @@ static void testStickPrecision()
     }
 }
 
+static void testSync()
+{
+    using namespace Zarnitsa;
+    OtaUpdateSerializers(smHybridOr16ch, OTA4_PACKET_SIZE);
+    bool used[256] = {};
+    for (unsigned i = 0; i < rateCount; ++i)
+    {
+        const uint8_t rate = RATE_ZARNITSA_24HZ + i;
+        for (uint8_t power = 0; power < 16; ++power)
+        {
+            OTA_Packet_s packet{};
+            packet.std.type = PACKET_TYPE_SYNC;
+            auto &sync = packet.std.sync;
+            sync.switchEncMode = smHybridOr16ch;
+            sync.rfRateEnum = snapshotSync(rate, power);
+            OtaGeneratePacketCrc(&packet);
+            assert(OtaValidatePacketCrc(&packet));
+            assert(!used[sync.rfRateEnum]);
+            used[sync.rfRateEnum] = true;
+            assert(snapshotRate(sync.rfRateEnum) == rate);
+            assert(snapshotPower(sync.rfRateEnum) == power);
+        }
+    }
+    for (unsigned tag = 0; tag < 256; ++tag)
+        if (!used[tag])
+            assert(snapshotRate(tag) == UINT8_MAX);
+}
+
 int main()
 {
     testFrameHandoff();
     testStickPrecision();
-    static_assert(Zarnitsa::wireRevision == 5, "Snapshot requires a distinct paired revision");
-    for (int rate = 40; rate <= 43; ++rate)
-        for (int power = 0; power < 16; ++power)
-        {
-            auto tag = Zarnitsa::snapshotSync(rate, power);
-            assert(Zarnitsa::snapshotRate(tag) == rate && Zarnitsa::snapshotPower(tag) == power);
-        }
+    testSync();
     for (unsigned i = 0; i < 4; ++i)
         input[i] = 200 + i * 351;
     for (unsigned state = 0; state < 54; ++state)

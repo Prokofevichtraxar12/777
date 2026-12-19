@@ -2,9 +2,10 @@
 #include <algorithm>
 #include <cstring>
 #include "stubborn_sender.h"
+#include "telemetry_protocol.h"
 
 StubbornSender::StubbornSender()
-    : data(nullptr), length(0)
+    : data(nullptr), length(0), maxPackageIndex(0)
 {
     ResetState();
 }
@@ -42,6 +43,7 @@ void StubbornSender::SetDataToTransmit(uint8_t* dataToTransmit, uint8_t lengthTo
 
     length = lengthToTransmit;
     data = dataToTransmit;
+    bytesLastPayload = 0;
     currentOffset = 0;
     currentPackage = 1;
     waitCount = 0;
@@ -56,7 +58,6 @@ uint8_t StubbornSender::GetCurrentPayload(uint8_t *outData, uint8_t maxLen)
 {
     uint8_t packageIndex;
 
-    bytesLastPayload = 0;
     switch (senderState)
     {
     case RESYNC:
@@ -69,7 +70,15 @@ uint8_t StubbornSender::GetCurrentPayload(uint8_t *outData, uint8_t maxLen)
         // fallthrough
     case SENDING:
         {
-            bytesLastPayload = std::min((uint8_t)(length - currentOffset), maxLen);
+            const uint8_t bytes = std::min((uint8_t)(length - currentOffset), maxLen);
+            // LINKSTATS has one data byte, DATA has five. A delayed ACK
+            // identifies the fragment, not which attempt was received.
+            // Keep its length stable and leave the incompatible slot free
+            // for link statistics and the reverse ACK.
+            if (maxPackageIndex == ELRS4_DATA_DL_MAX_PACKAGES && length < ELRS4_DATA_DL_NO_FRAGMENT &&
+                bytesLastPayload && bytesLastPayload != bytes)
+                return ELRS4_DATA_DL_NO_FRAGMENT;
+            bytesLastPayload = bytes;
             // If this is the last data chunk, and there has been at least one other packet
             // skip the blank packet needed for WAIT_UNTIL_NEXT_CONFIRM
             if (currentPackage > 1 && (currentOffset + bytesLastPayload) >= length)
@@ -106,6 +115,7 @@ void StubbornSender::ConfirmCurrentPayload(bool telemetryConfirmValue)
         }
 
         currentOffset += bytesLastPayload;
+        bytesLastPayload = 0;
         if (currentOffset >= length)
         {
             // A 0th packet is always required so the receiver can
@@ -116,6 +126,8 @@ void StubbornSender::ConfirmCurrentPayload(bool telemetryConfirmValue)
             else
                 nextSenderState = SENDER_IDLE;
         }
+        else
+            nextSenderState = SEND_PENDING; // do not acknowledge a fragment not yet sent
 
         currentPackage++;
         telemetryConfirmExpectedValue = !telemetryConfirmExpectedValue;
@@ -127,7 +139,7 @@ void StubbornSender::ConfirmCurrentPayload(bool telemetryConfirmValue)
     case WAIT_UNTIL_NEXT_CONFIRM:
         if (telemetryConfirmValue == telemetryConfirmExpectedValue)
         {
-            nextSenderState = (senderState == RESYNC_THEN_SEND) ? SENDING : SENDER_IDLE;
+            nextSenderState = (senderState == RESYNC_THEN_SEND) ? SEND_PENDING : SENDER_IDLE;
             telemetryConfirmExpectedValue = !telemetryConfirmValue;
         }
         // switch to resync if tx does not confirm value fast enough

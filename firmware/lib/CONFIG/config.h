@@ -145,13 +145,23 @@ public:
         return m_model->rate;
 #endif
     }
-    uint8_t GetTlm() const {
 #if defined(ZARNITSA_SLOW_LINK)
+    static constexpr bool IsManualTlm(uint8_t tlm) {
         // Session, rate readiness and map changes all require feedback.
-        if (m_model->tlm < TLM_RATIO_1_16 || m_model->tlm > TLM_RATIO_1_2)
+        return tlm >= TLM_RATIO_1_16 && tlm <= TLM_RATIO_1_2;
+    }
+    static constexpr bool IsTlmSupported(uint8_t tlm) {
+        return tlm == TLM_RATIO_STD || IsManualTlm(tlm);
+    }
+#endif
+    uint8_t GetTlm() const {
+        const uint8_t tlm = m_model->tlm;
+#if defined(ZARNITSA_SLOW_LINK)
+        // One range check keeps the unreachable Race/Off branches out of IRAM.
+        if (!IsManualTlm(tlm))
             return TLM_RATIO_STD;
 #endif
-        return m_model->tlm;
+        return tlm;
     }
 #if defined(TX_POWER) && defined(TARGET_TX)
     uint8_t GetPower() const { return TxPower_Level(m_model->power); }
@@ -172,7 +182,8 @@ public:
     uint8_t GetAntennaMode() const { return m_model->txAntenna; }
     uint8_t GetLinkMode() const { return m_model->linkMode; }
     bool GetModelMatch() const { return m_model->modelMatch; }
-    bool     IsModified() const { return m_modified != 0; }
+    bool     IsModified() const;
+    bool     CommitReady(uint32_t now) const;
     uint8_t  GetVtxBand() const { return m_config.vtxBand; }
     uint8_t  GetVtxChannel() const { return m_config.vtxChannel; }
     uint8_t  GetVtxPower() const { return m_config.vtxPower; }
@@ -223,6 +234,7 @@ public:
     bool SetModelId(uint8_t modelId);
 
 private:
+    void MarkModelChanged();
 #if !defined(PLATFORM_ESP32)
     void UpgradeEepromV5ToV6();
     void UpgradeEepromV6ToV7();
@@ -231,10 +243,14 @@ private:
 
     tx_config_t m_config;
     ELRS_EEPROM *m_eeprom;
-    uint32_t     m_modified;
+    uint32_t     m_modified = 0;
     model_config_t *m_model;
-    uint8_t     m_modelId;
 #if defined(PLATFORM_ESP32)
+    static_assert(CONFIG_TX_MODEL_CNT <= 64, "TX model dirty mask too small");
+    bool        m_committing = false;
+    bool        m_writeFailed = false;
+    uint32_t    m_lastFailureMs = 0;
+    uint64_t    m_dirtyModels = 0;
     nvs_handle  handle;
 #endif
 };

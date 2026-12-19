@@ -35,7 +35,7 @@
     "D50Hz(-112dBm);25Hz(-123dBm);50Hz(-120dBm);100Hz(-117dBm);100Hz Full(-112dBm);200Hz(-112dBm);200Hz Full(-111dBm);250Hz(-111dBm);" \
     "K1000 Full(-101dBm)"
 #elif defined(ZARNITSA_SLOW_LINK)
-#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz;44Hz"
+#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz;44Hz;3Hz"
 #elif defined(RADIO_SX128X)
 #define STR_LUA_PACKETRATES \
     "50Hz(-115dBm);100Hz Full(-112dBm);150Hz(-112dBm);250Hz(-108dBm);333Hz Full(-105dBm);500Hz(-105dBm);" \
@@ -1115,12 +1115,7 @@ void TXModuleEndpoint::registerParameters()
 void TXModuleEndpoint::updateParameters()
 {
   bool isMavlinkMode = config.GetLinkMode() == TX_MAVLINK_MODE;
-  uint8_t currentRate = adjustPacketRateForBaud(config.GetRate());
-#if defined(ZARNITSA_SLOW_LINK)
-  // A live model selection can retain a different SF than its saved default.
-  if (ExpressLRS_currAirRate_Modparams && !InBindingMode)
-    currentRate = ExpressLRS_currAirRate_Modparams->index;
-#endif
+  const uint8_t currentRate = packetRateForDisplay(adjustPacketRateForBaud(config.GetRate()));
 #if defined(RADIO_LR1121)
   // calculate currentRfBand from current packet-rate
   currentRfBand = RadioBandMod::getBand(get_elrs_airRateConfig(currentRate)->radio_type);

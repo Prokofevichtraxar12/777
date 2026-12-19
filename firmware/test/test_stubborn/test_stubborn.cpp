@@ -416,6 +416,44 @@ void test_stubborn_link_variable_size_per_call(void)
     }
 }
 
+// A service frame can postpone the ACK until a differently sized reply
+// has already been built. Exercise loss of the ACK and of the data itself.
+void test_stubborn_link_mixed_width_retries()
+{
+    uint8_t message[64];
+    for (unsigned i = 0; i < sizeof(message); ++i)
+        message[i] = i + 1;
+    for (uint8_t length = 1; length <= sizeof(message); ++length)
+    for (unsigned firstWidth : {1U, 5U})
+    for (unsigned missed = 0; missed < 6; ++missed)
+    for (bool delivered : {false, true})
+    {
+        StubbornSender tx;
+        StubbornReceiver rx;
+        uint8_t received[64] = {};
+        tx.setMaxPackageIndex(ELRS4_DATA_DL_MAX_PACKAGES);
+        rx.setMaxPackageIndex(ELRS4_DATA_DL_MAX_PACKAGES);
+        tx.SetDataToTransmit(message, length);
+        rx.SetDataToReceive(received, sizeof(received));
+        for (unsigned slot = 0; tx.IsActive() && slot < 100; ++slot)
+        {
+            uint8_t packet[5] = {};
+            const uint8_t width = slot % 2 ? 6 - firstWidth : firstWidth;
+            const auto index = tx.GetCurrentPayload(packet, width);
+            const auto ack = rx.GetCurrentConfirm();
+            if (slot != missed || delivered)
+                rx.ReceiveData(index, packet, width);
+            if (index == ELRS4_DATA_DL_NO_FRAGMENT)
+                TEST_ASSERT_EQUAL(ack, rx.GetCurrentConfirm());
+            if (slot != missed)
+                tx.ConfirmCurrentPayload(rx.GetCurrentConfirm());
+        }
+        TEST_ASSERT_FALSE(tx.IsActive());
+        TEST_ASSERT_TRUE(rx.HasFinishedData());
+        TEST_ASSERT_EQUAL_UINT8_ARRAY(message, received, length);
+    }
+}
+
 /***
  * @brief: Make sure the packageIndex does not advance before the package is actually retreived with `GetCurrentPayload`
 */
@@ -522,6 +560,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_stubborn_link_multiple_packages);
     RUN_TEST(test_stubborn_link_resync_then_send);
     RUN_TEST(test_stubborn_link_variable_size_per_call);
+    RUN_TEST(test_stubborn_link_mixed_width_retries);
     RUN_TEST(test_stubborn_link_premature_advance);
     RUN_TEST(test_stubborn_link_forlorn_receiver);
     UNITY_END();

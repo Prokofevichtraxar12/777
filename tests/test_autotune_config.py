@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "firmware/python"))
 import config_gen
 from diagnostics import build_expectation, radio_settings
+from zn_link import PLAIN_REVISION, SNAPSHOT_REVISION
 
 
 class BuildEnv(dict):
@@ -84,7 +86,18 @@ class ConfigTest(unittest.TestCase):
         ):
             with self.subTest(profile=profile, grid=grid):
                 self.assertEqual(build_flags(profile, extra, metadata=True),
-                                 [4, grid, *radio_settings(profile or {}), "000000"])
+                                 [PLAIN_REVISION, grid, *radio_settings(profile or {}), "000000"])
+
+    def test_firmware_and_build_revisions_match(self):
+        self.assertNotEqual(PLAIN_REVISION, SNAPSHOT_REVISION)
+        for snapshot in (False, True):
+            revision = build_flags(dict(self.profile, snapshot=snapshot), metadata=True)[0]
+            source = ('#include "zarnitsa_link.h"\n'
+                      f'static_assert(Zarnitsa::wireRevision == {revision}, "zn-link mismatch");\n')
+            flags = ["-DZN_SNAPSHOT"] if snapshot else []
+            subprocess.run([os.environ.get("CXX", "g++"), "-std=c++11", "-fsyntax-only",
+                            "-I", ROOT / "firmware/include", *flags, "-x", "c++", "-"],
+                           input=source, text=True, check=True)
 
     def test_generic_build_tracks_the_public_profile_for_both_roles(self):
         cfg = dict(self.profile, relay_enabled=True, txpower_enabled=True, txpower_p1=10, txpower_p2=-25)
@@ -100,13 +113,20 @@ class ConfigTest(unittest.TestCase):
                 self.assertNotEqual(opts["zn-config"], build_flags(cfg, "-DTX_POWER=\"8,10,25\"",
                                                                    rx=rx, options=True)["zn-config"])
 
+    def test_image_check_uses_the_effective_desktop_name(self):
+        from check_pair import profile_callsign
+        custom = config_gen.render(dict(self.profile, callsign="One_Two-12345678"))
+        self.assertEqual(profile_callsign(custom), "One_Two-12345678")
+        self.assertIsNone(profile_callsign(custom + config_gen.render(self.profile)))
+        self.assertIsNone(profile_callsign("#-DDEVICE_NAME=\"comment\""))
+
     def test_pair_binding_rate_independent_of_autotune(self):
         for hz in (7, 14, 24, 44, 50):
             profile = dict(self.profile, binding_rate=hz, autotune_enabled=False)
             self.assertFalse(config_gen.validate(profile))
             self.assertIn(f"-DBINDING_RATE={hz}", build_flags(profile))
             self.assertEqual(build_flags(profile, metadata=True)[2:-1], [0] * 7 + [hz] + [0] * 4)
-        for hz in (0, 25, 82, 145):
+        for hz in (0, 3, 25, 82, 145):
             self.assertTrue(config_gen.validate(dict(self.profile, binding_rate=hz)))
             with self.assertRaises(ValueError):
                 build_flags(self.profile, f"-DBINDING_RATE={hz}")
@@ -201,7 +221,7 @@ class ConfigTest(unittest.TestCase):
         for rx in False, True:
             self.assertIn("-DZN_SNAPSHOT", build_flags(cfg, rx=rx))
             self.assertEqual(build_flags(cfg, metadata=True, rx=rx),
-                             [5, 100, *radio_settings(cfg), "000000"])
+                             [SNAPSHOT_REVISION, 100, *radio_settings(cfg), "000000"])
         self.assertEqual(radio_settings(cfg)[-1], 128)
         for override in (dict(fast_mask=1), dict(autotune_channel=9), dict(snapshot="yes"),
                          dict(relay_enabled=True, relay_led_channel=9, relay_led_pos=31)):
@@ -216,7 +236,8 @@ class ConfigTest(unittest.TestCase):
             profile = dict(cfg, autotune_channel=ch)
             self.assertFalse(config_gen.validate(profile))
             self.assertIn(f"-DCUSTOM_FREQ2=2457,2480,0,{mode}", build_flags(profile))
-            self.assertEqual(build_flags(profile, metadata=True), [4, 100, *radio_settings(profile), "000000"])
+            self.assertEqual(build_flags(profile, metadata=True),
+                             [PLAIN_REVISION, 100, *radio_settings(profile), "000000"])
         self.assertEqual(config_gen.switch_assignments(cfg), {7: ["CUSTOM_FREQ2"]})
         for changes in (dict(band2_min=2440), dict(band2_min=2479), dict(autotune_enabled=False),
                         dict(autotune_channel=0), dict(custom_min=2410, custom_max=2430),
