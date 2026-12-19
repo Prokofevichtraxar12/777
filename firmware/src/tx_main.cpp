@@ -2,6 +2,7 @@
 
 #include "autotune.h"
 #include "SessionLink.h"
+#include "AirCrypto.h"
 #include "relay.h"
 #include "txpower.h"
 #include "CRSFHandset.h"
@@ -242,6 +243,9 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
     DBGLN("TLM crc error");
     return false;
   }
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_CryptPacket(otaPktPtr);
+#endif
 
   LastTLMpacketRecv_Ms = millis();
   LqTQly.add();
@@ -253,6 +257,12 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
     {
       Radio.hasSecondRadioGotData = false;
     }
+#if defined(ZARNITSA_AIR_CRYPTO)
+    else
+    {
+      AirCrypto_CryptPacket(otaPktPtrSecond);
+    }
+#endif
   }
 
   Radio.GetLastPacketStats();
@@ -552,6 +562,9 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   // InitialFreq has been set, so lets also reset the FHSS Idx and Nonce.
   FHSSsetCurrIndex(0);
   OtaNonce = 0;
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_NonceSync(0);
+#endif
 #if defined(AUTO_TUNE)
   AutoTune_ResetLink();
 #endif
@@ -704,6 +717,11 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   if (otaPkt.std.type == PACKET_TYPE_SYNC)
     NextPacketIsDataUl = false;
 #endif
+#if defined(ZARNITSA_AIR_CRYPTO)
+  // Encrypt the payload before the CRC seals the on-air bytes; no-op unless
+  // the session crypto layer is active (SYNC always stays plaintext)
+  AirCrypto_CryptPacket(&otaPkt);
+#endif
   ///// Next, Calculate the CRC and put it into the buffer /////
   OtaGeneratePacketCrc(&otaPkt);
 
@@ -753,6 +771,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 void ICACHE_RAM_ATTR nonceAdvance()
 {
   OtaNonce++;
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_NonceSync(OtaNonce);
+#endif
   const uint8_t nextNonce = OtaNonce + 1;
   const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
   if (interval && nextNonce % interval == 0)
@@ -816,6 +837,11 @@ void ICACHE_RAM_ATTR timerCallback()
   // Nonce advances on every timer tick
   if (!InBindingMode)
     OtaNonce++;
+#endif
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_NonceSync(OtaNonce);
+#endif
+#if !defined(ZARNITSA_SLOW_LINK)
 
   // If HandleTLM has started Receive mode, TLM packet reception should begin shortly
   // Skip transmitting on this slot
@@ -1040,6 +1066,9 @@ void ICACHE_RAM_ATTR TXdoneISR()
       // A 10.8 ms uplink, turnaround and 10.8 ms reply fit even at 24 Hz.
       // Prepare CRC and LQ now, not at the next timer interrupt.
       OtaNonce = nextNonce;
+#if defined(ZARNITSA_AIR_CRYPTO)
+      AirCrypto_NonceSync(nextNonce);
+#endif
       LqTQly.inc();
       TelemetryRcvPhase = ttrpExpectingTelem;
 #else

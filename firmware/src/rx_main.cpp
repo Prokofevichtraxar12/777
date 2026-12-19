@@ -4,6 +4,7 @@
 
 #include "autotune.h"
 #include "SessionLink.h"
+#include "AirCrypto.h"
 #include "relay.h"
 #include "failsafe.h"
 #include "crc.h"
@@ -588,6 +589,13 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         }
     }
 
+#if defined(ZARNITSA_AIR_CRYPTO)
+    AirCrypto_CryptPacket(&otaPkt);
+    if (sendGeminiBuffer)
+    {
+        AirCrypto_CryptPacket(&otaPktGemini);
+    }
+#endif
     OtaGeneratePacketCrc(&otaPkt);
     if (sendGeminiBuffer)
     {
@@ -1234,6 +1242,11 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
         #endif
         return false;
     }
+#if defined(ZARNITSA_AIR_CRYPTO)
+    // CRC over the on-air bytes passed, so the crypto layer matches; the
+    // CTR keystream now turns the payload back into plaintext in place
+    AirCrypto_CryptPacket(otaPktPtr);
+#endif
 
     // The extEvent defines where TOCK timer ISR is to be synced to, i.e. where the packet period begins.
     // For rates where the TOA is longer than half the packet period schedule the TOCK for rougly 1x TOA before
@@ -1260,6 +1273,12 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
         {
             Radio.hasSecondRadioGotData = false;
         }
+#if defined(ZARNITSA_AIR_CRYPTO)
+        else
+        {
+            AirCrypto_CryptPacket(otaPktPtrSecond);
+        }
+#endif
     }
 
     switch (otaPktPtr->std.type)
