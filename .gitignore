@@ -14,6 +14,7 @@ app/assets/
 app/build/
 app/dist/
 flasher/out/
+/proshivka/
 *.bin
 *.bin.gz
 *.dump

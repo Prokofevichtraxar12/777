@@ -87,6 +87,27 @@ def seal(path, board, build_dir, key, uid, expected=None):
         Path(tmp).unlink(missing_ok=True)
 
 
+def _write_private(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def export_flashable(path, board, key, folder, name):
+    """Персонализированный образ для веб-страницы: .bin и сжатый .bin.gz, без распаковки."""
+    image = unseal(Path(path), board, key)["firmware.bin"]
+    folder = Path(folder)
+    _write_private(folder / (name + ".bin"), image)
+    _write_private(folder / (name + ".bin.gz"), gzip.compress(image, compresslevel=9))
+
+
 def unseal(path, board, key):
     blob = _read(path)
     start = len(MAGIC)
