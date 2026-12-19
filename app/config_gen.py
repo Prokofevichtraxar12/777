@@ -50,9 +50,13 @@ def validate(cfg):
         if len(subbands) < 4:
             errors.append("AUTO_TUNE: выберите не менее 4 из 24 поддиапазонов вместе с SYNC")
     if cfg.get("relay_enabled"):
-        led_ch = int(cfg.get("relay_led_channel", 0))
-        if not 0 <= led_ch <= 16:
-            errors.append("RELAY: канал LED должен быть 0..16")
+        # In OTA4 CH14 mirrors ARM; CH13, CH15 and CH16 are not sent.
+        led_ch = int(cfg.get("relay_led_channel", 8))
+        if not 1 <= led_ch <= 12:
+            errors.append("RELAY: для LED доступны CH1..CH12, CH14 дублирует ARM")
+        count, position = divmod(int(cfg.get("relay_led_pos", 31)), 10)
+        if not (2 <= count <= 9 and 1 <= position <= count):
+            errors.append("RELAY: неверная позиция LED (например, 31, 32 или 33 для трёх положений)")
     if cfg.get("failsafe_enabled"):
         fs_ch = int(cfg.get("failsafe_channel", 0))
         if not 1 <= fs_ch <= 16:

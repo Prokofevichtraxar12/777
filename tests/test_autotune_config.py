@@ -62,6 +62,14 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertTrue(config_gen.validate(dict(self.profile, **changes)))
 
+    def test_led_rejects_unavailable_channels_and_invalid_positions(self):
+        profile = dict(self.profile, relay_enabled=True, relay_led_channel=12, relay_led_pos=33)
+        self.assertFalse(config_gen.validate(profile))
+        for channel in (0, 13, 14, 15, 16):
+            self.assertTrue(config_gen.validate(dict(profile, relay_led_channel=channel)))
+        for position in (0, 11, 20, 23, 30, 34, 100):
+            self.assertTrue(config_gen.validate(dict(profile, relay_led_pos=position)))
+
 
 if __name__ == "__main__":
     unittest.main()

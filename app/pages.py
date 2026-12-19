@@ -247,10 +247,10 @@ class LinkPage(ctk.CTkScrollableFrame):
         rgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.relay_ch = tk.IntVar(value=cfg.get("relay_led_channel", 8))
         self.relay_pos = tk.IntVar(value=cfg.get("relay_led_pos", 31))
-        labeled_spin(rgrid, "Канал CH1..CH16", self.relay_ch, 1, 16
+        labeled_spin(rgrid, "Канал CH1..CH12", self.relay_ch, 1, 12
                      ).grid(row=0, column=0, sticky="w", pady=3)
         labeled_spin(rgrid, "Позиция (N*10+позиция, 31 = 3-поз., поз.1)",
-                     self.relay_pos, 11, 99).grid(row=1, column=0, sticky="w", pady=3)
+                     self.relay_pos, 21, 99).grid(row=1, column=0, sticky="w", pady=3)
         self.relay_inv = tk.BooleanVar(value=cfg.get("relay_led_mode", 0) == 1)
         ctk.CTkCheckBox(rgrid, text="Инверсия", variable=self.relay_inv,
                         fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
