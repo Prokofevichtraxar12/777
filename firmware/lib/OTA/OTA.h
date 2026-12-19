@@ -232,9 +232,6 @@ extern GeneratePacketCrc_t OtaGeneratePacketCrc;
 #if defined(TARGET_TX) || defined(UNIT_TEST)
 typedef void (*PackChannelData_t)(OTA_Packet_s * const otaPktPtr, const uint32_t *channelData, bool stubbornAck);
 extern PackChannelData_t OtaPackChannelData;
-#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
-void OtaPublishSnapshot(const uint32_t *channels);
-#endif
 #if defined(UNIT_TEST)
 void OtaSetHybrid8NextSwitchIndex(uint8_t idx);
 void OtaSetFullResNextChannelSet(bool next);

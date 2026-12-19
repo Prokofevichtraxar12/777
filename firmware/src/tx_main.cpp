@@ -683,10 +683,15 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   // Do not send a stale channels packet to the RX if one has not been received from the handset
   // Only legacy builds allow bench transmission without a first input.
   bool dontSendChannelData = false;
-  uint32_t lastRcData = handset->GetRCdataLastRecv();
 #if defined(ZARNITSA_SLOW_LINK)
+  Zarnitsa::RcFrame input;
+  handset->readFromISR(input);
+  const uint32_t lastRcData = input.received;
+  const uint32_t *rcChannels = input.channels;
   if (!InBindingMode && !firmwareOptions.is_airport && !Zarnitsa::handsetReady(lastRcData, micros()))
 #else
+  const uint32_t lastRcData = handset->GetRCdataLastRecv();
+  const uint32_t *rcChannels = ChannelData;
   if (!InBindingMode && lastRcData && (micros() - lastRcData > 1000000))
 #endif
   {
@@ -844,7 +849,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
       // always enable DataUl after a channel package since the slot is only used if DataUlSender has data to send
       NextPacketIsDataUl = true;
 
-      OtaPackChannelData(&otaPkt, ChannelData, DataDlReceiver.GetCurrentConfirm());
+      OtaPackChannelData(&otaPkt, rcChannels, DataDlReceiver.GetCurrentConfirm());
     }
   }
 

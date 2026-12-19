@@ -1,8 +1,8 @@
 #pragma once
 
 #include "common.h"
-#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT) && defined(TARGET_TX)
-#include "OTA.h"
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+#include "zarnitsa_input.h"
 #endif
 
 typedef void (*RcChannelsOverrideCallback_fn)(uint32_t channels[], size_t channelCnt);
@@ -97,18 +97,16 @@ public:
     /**
      * Inform the handset that a valid RC packet has been received
      */
-    void RCDataReceived(uint32_t channels[], size_t channelCount)
+    void RCDataReceived(uint32_t channels[], size_t channelCount, bool armed)
     {
-#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT) && defined(TARGET_TX)
-        // A truncated PPM input cannot supply the declared switch set.
-        if (channelCount < 12 && OtaSwitchModeCurrent == smHybridOr16ch)
-            return;
-        if (channelCount >= 12)
-            OtaPublishSnapshot(channels);
-#endif
         for (unsigned ch=0; ch<channelCount; ++ch)
             ChannelData[ch] = channels[ch];
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+        input.publish(channels, channelCount, armed, micros());
+#else
+        (void)armed;
         RCdataLastRecv = micros();
+#endif
         if (RCdataCallback)
             RCdataCallback();
     }
@@ -116,7 +114,12 @@ public:
     /**
      * @return the time in microseconds when the last RC packet was received from the handset
      */
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+    uint32_t GetRCdataLastRecv() const { return input.timestamp(); }
+    void readFromISR(Zarnitsa::RcFrame &frame) { input.readFromISR(frame); }
+#else
     uint32_t GetRCdataLastRecv() const { return RCdataLastRecv; }
+#endif
 
 #if defined(DEBUG_TX_FREERUN)
     /**
@@ -137,7 +140,11 @@ protected:
     int32_t RequestedRCpacketInterval = 5000; // default to 200hz as per 'normal'
 
 private:
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+    Zarnitsa::RcInput input;
+#else
     volatile uint32_t RCdataLastRecv = 0;
+#endif
 };
 
 #ifdef TARGET_TX

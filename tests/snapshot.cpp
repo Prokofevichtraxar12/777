@@ -1,7 +1,9 @@
 #include "OTA.h"
 #include "common.h"
+#include "zarnitsa_input.h"
 #include "zarnitsa_snapshot.h"
 #include <cassert>
+#include <thread>
 
 Stream *BackpackOrLogStrm = &Serial;
 uint8_t ExpressLRS_currTlmDenom = 4;
@@ -16,7 +18,41 @@ static void setState(unsigned state)
     input[8] = pos[2 * (state % 2)];
     for (unsigned i = 9; i < 12; ++i)
         input[i] = pos[(state + i) % 3];
-    OtaPublishSnapshot(input);
+}
+
+static void testFrameHandoff()
+{
+    for (unsigned size = 0; size <= 255; ++size)
+        assert(Zarnitsa::validRcSize(size) == (size == 24 || size == 25));
+    Zarnitsa::RcInput mailbox;
+    Zarnitsa::RcFrame frame;
+    mailbox.readFromISR(frame);
+    assert(!frame.received);
+    uint32_t low[16], high[16];
+    for (unsigned i = 0; i < 16; ++i) { low[i] = pos[0]; high[i] = pos[2]; }
+    // CRSF status can disagree with raw CH5. A later input cannot change
+    // any field after the timer samples a frame, even during packing.
+    mailbox.publish(low, 16, true, 1);
+    mailbox.readFromISR(frame);
+    mailbox.publish(high, 16, false, 2);
+    OtaUpdateSerializers(smHybridOr16ch, OTA4_PACKET_SIZE);
+    OTA_Packet_s packet{};
+    OtaPackChannelData(&packet, frame.channels, false);
+    OtaUnpackChannelData(&packet, output);
+    assert(frame.received == 1 && mailbox.timestamp() == 2);
+    for (unsigned i = 0; i < 9; ++i)
+        assert(output[i] == (i == 4 ? pos[2] : pos[0]));
+
+    std::thread writer([&]() {
+        for (unsigned i = 3; i <= 100000; ++i)
+            mailbox.publish(i & 1 ? low : high, 16, i & 1, i);
+    });
+    do {
+        mailbox.readFromISR(frame);
+        for (unsigned i = 0; i < 12; ++i)
+            assert(frame.channels[i] == (bool(frame.received & 1) != (i == 4) ? pos[0] : pos[2]));
+    } while (frame.received < 100000);
+    writer.join();
 }
 
 static uint8_t transmit(bool drop = false)
@@ -47,6 +83,7 @@ static uint8_t transmit(bool drop = false)
 
 int main()
 {
+    testFrameHandoff();
     static_assert(Zarnitsa::wireRevision == 5, "Snapshot requires a distinct paired revision");
     for (int rate = 40; rate <= 43; ++rate)
         for (int power = 0; power < 16; ++power)
@@ -76,11 +113,9 @@ int main()
             while (transmit() >= 54) {}
             setState(target);
             transmit(true); // lose the first opportunity, no feedback to TX
-            for (int i = 0; i < 4; ++i) input[5 + i] = 0; // shared input changes mid-read
             uint8_t code = transmit();
             if (code >= 54) code = transmit();
             assert(code == target);
-            setState(target);
             for (int i = 5; i <= 8; ++i) assert(output[i] == input[i]);
         }
     }

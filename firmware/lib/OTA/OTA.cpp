@@ -177,7 +177,8 @@ static void ICACHE_RAM_ATTR PackChannelDataHybridCommon(OTA_Packet4_s * const ot
     PackUInt11ToChannels4x10(&channelData[0], &ota4->rc.ch, &Decimate11to10_Limit);
 
     // send armed status to receiver
-    #if defined(UNIT_TEST)
+    #if defined(UNIT_TEST) || defined(ZARNITSA_SLOW_LINK)
+    // Zarnitsa passes an ISR-local frame with ARM resolved by the handset.
     ota4->rc.isArmed = CRSF_to_BIT(channelData[4]);
     #else
     ota4->rc.isArmed = isArmed;
@@ -253,13 +254,7 @@ void OtaSetHybrid8NextSwitchIndex(uint8_t idx) { Hybrid8NextSwitchIndex = idx; }
 #endif
 
 #if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
-static std::atomic<uint32_t> publishedSwitches{0x3f3f3f3f};
 static Zarnitsa::SnapshotSender snapshotSender;
-
-void OtaPublishSnapshot(const uint32_t *channels)
-{
-    publishedSwitches.store(Zarnitsa::snapshotInput(channels), std::memory_order_relaxed);
-}
 #endif
 
 // Hybrid: sticks and ARM in every RC packet, plus one indexed AUX sample.
@@ -270,7 +265,7 @@ void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, 
     PackChannelDataHybridCommon(ota4, channelData);
 
 #if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
-    const uint32_t word = publishedSwitches.load(std::memory_order_relaxed);
+    const uint32_t word = Zarnitsa::snapshotInput(channelData);
     ota4->rc.switches = (stubbornAck << 6) | snapshotSender.next(word);
 #else
     // Actually send switchIndex - 1 in the packet, to shift down 1-7 (0b111) to 0-6 (0b110)

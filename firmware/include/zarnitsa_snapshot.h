@@ -21,7 +21,7 @@ constexpr uint8_t snapshotSync(uint8_t rate, uint8_t power)
 constexpr uint8_t snapshotRate(uint8_t tag) { return 40 + (tag & 3); }
 constexpr uint8_t snapshotPower(uint8_t tag) { return (tag >> 2) & 15; }
 
-inline uint8_t trit(uint32_t value)
+inline uint8_t ICACHE_RAM_ATTR trit(uint32_t value)
 {
     return value < 592 ? 0 : value > 1392 ? 2 : 1;
 }
@@ -31,9 +31,8 @@ inline uint16_t ICACHE_RAM_ATTR tritValue(uint8_t value)
     return value == 1 ? CRSF_CHANNEL_VALUE_MID : BIT_to_CRSF(value == 2);
 }
 
-// Form a single atomic publication from the handset's private, complete
-// CRSF frame. Never read four switches individually across the ISR boundary.
-inline uint32_t snapshotInput(const uint32_t *ch)
+// Only read the ISR's private copy, shared by the stick and ARM packer.
+inline uint32_t ICACHE_RAM_ATTR snapshotInput(const uint32_t *ch)
 {
     uint32_t word = ((trit(ch[5]) * 3 + trit(ch[6])) * 3 + trit(ch[7])) * 2 + CRSF_to_BIT(ch[8]);
     for (unsigned i = 0; i < 3; ++i)

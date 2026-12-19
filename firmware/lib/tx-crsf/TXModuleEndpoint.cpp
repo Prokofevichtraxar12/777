@@ -105,6 +105,11 @@ void TXModuleEndpoint::handleMessage(const crsf_header_t *message)
 
 void TXModuleEndpoint::RcPacketToChannelsData(const crsf_header_t *message) // data is packed as 11 bits per channel
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    // A valid transport CRC does not imply a full 16-channel payload.
+    if (!Zarnitsa::validRcSize(message->frame_size))
+        return;
+#endif
     const auto payload = (uint8_t *)message + sizeof(crsf_header_t);
     constexpr unsigned srcBits = 11;
     constexpr unsigned dstBits = 11;
@@ -175,5 +180,5 @@ void TXModuleEndpoint::RcPacketToChannelsData(const crsf_header_t *message) // d
 #endif
     }
 
-    handset->RCDataReceived(localChannelData, CRSF_NUM_CHANNELS);
+    handset->RCDataReceived(localChannelData, CRSF_NUM_CHANNELS, armCmd);
 }
