@@ -89,6 +89,9 @@ def binding_id(phrase):
 def render(cfg):
     lines = [HEADER]
     lines.append("-DZARNITSA_VAULT_BINDING\n")
+    # Сеансовый слой FHSS/CRC: после коннекта пара пересевает хоппинг и CRC
+    # от случайного session nonce, при обрыве возвращается на UID-рендеву.
+    lines.append("-DZARNITSA_SESSION_LINK\n")
 
     callsign = cfg.get("callsign", "").strip()
     if callsign:
