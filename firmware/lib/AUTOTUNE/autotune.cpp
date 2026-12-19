@@ -16,11 +16,6 @@
 
 autotune_config_t autoTuneConfig;
 
-#if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
-bool FHSStelemetryBaseActive;
-uint8_t FHSStelemetryChannel[FHSS_SEQUENCE_LEN];
-#endif
-
 // Sub-bands inside the configured frequency bounds (the "pool")
 static uint32_t poolMask;
 // Mask currently installed in the FHSS remap table
@@ -88,12 +83,21 @@ static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
     poolMask = 0;
     channelCount = FHSSconfig->freq_count;
     uint32_t baseMask = 0;
+#if defined(ZARNITSA_BASE_TLM)
+    unsigned replyCount = 0;
+#endif
     for (uint32_t ch = 0; ch < channelCount; ch++)
     {
         chSubBand[ch] = (uint8_t)(ch * AUTOTUNE_SUBBANDS / channelCount);
         // Test the actual channel centre, not an overlapping sub-band.
         const uint32_t hz = channelHz(ch);
-        inBase[ch] = ch == sync_channel || (hz >= low * 1000000UL && hz <= high * 1000000UL);
+        const bool inside = hz >= low * 1000000UL && hz <= high * 1000000UL;
+#if defined(ZARNITSA_BASE_TLM)
+        // The permanent rendezvous exception belongs to control only.
+        if (inside)
+            FHSStelemetryChannel[replyCount++] = ch;
+#endif
+        inBase[ch] = ch == sync_channel || inside;
         if (inBase[ch])
             baseMask |= 1UL << chSubBand[ch];
         inPool[ch] = ch == sync_channel;
@@ -131,22 +135,13 @@ static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
     }
     preferredPlan = useBase && __builtin_popcount(overlap) >= AUTOTUNE_MIN_SUBBANDS
                   ? AUTOTUNE_BASE | overlap : poolMask;
-#if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
-    FHSStelemetryBaseActive = useBase;
-    if (useBase)
+#if defined(ZARNITSA_BASE_TLM)
+    FHSStelemetryBaseActive = useBase && replyCount != 0;
+    if (FHSStelemetryBaseActive)
     {
-        // Round-robin over base channels, indexed by logical channel: even
-        // spread with no division in the hop ISR, and identical on both
-        // sides because it derives from the shared radio profile.
-        uint8_t baseList[FHSS_SEQUENCE_LEN];
-        unsigned baseCount = 0;
-        for (unsigned ch = 0; ch < channelCount; ++ch)
-        {
-            if (inBase[ch])
-                baseList[baseCount++] = ch;
-        }
-        for (unsigned ch = 0; ch < channelCount; ++ch)
-            FHSStelemetryChannel[ch] = baseList[ch % baseCount];
+        // Repeat the sorted prefix in place; no scratch array or ISR division.
+        for (unsigned ch = replyCount; ch < channelCount; ++ch)
+            FHSStelemetryChannel[ch] = FHSStelemetryChannel[ch - replyCount];
     }
 #endif
 #if !defined(CUSTOM_FREQ2)

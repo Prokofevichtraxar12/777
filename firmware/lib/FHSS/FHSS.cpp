@@ -96,6 +96,10 @@ uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 bool FHSSprobeActive = false;
 bool FHSSprobeSlot[FHSS_SEQUENCE_LEN];
 #endif
+#if defined(ZARNITSA_BASE_TLM)
+bool FHSStelemetryBaseActive;
+uint8_t FHSStelemetryChannel[Zarnitsa::channels];
+#endif
 
 uint16_t primaryBandCount;
 uint16_t secondaryBandCount;

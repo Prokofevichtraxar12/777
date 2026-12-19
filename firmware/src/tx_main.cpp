@@ -691,8 +691,9 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
 static void ICACHE_RAM_ATTR traceSlot(Zarnitsa::TraceKind kind, uint32_t lastRc)
 {
   if (InBindingMode || firmwareOptions.is_airport) return;
+  const bool reply = kind == Zarnitsa::telemetry && !splitFrequencies();
   Zarnitsa::trace.record(millis(), OtaNonce, ExpressLRS_currAirRate_Modparams->interval,
-                         ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(), -128,
+                         ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(reply), -128,
                          lastRc ? Zarnitsa::traceAge((micros() - lastRc) / 1000U) : UINT16_MAX);
 }
 #endif
@@ -764,7 +765,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   // uplink for SYNC by sending RC on the preceding hop. Otherwise service
   // traffic at 1:2 can repeatedly consume the receiver's acquisition window.
   const bool reserveSync = connectionState == disconnected && !InBindingMode && NonceFHSSresult == 1 &&
-      ExpressLRS_currTlmDenom > 1 && (OtaNonce + 1) % ExpressLRS_currTlmDenom == 0 &&
+      FHSSisTelemetrySlot(OtaNonce + 1, ExpressLRS_currTlmDenom) &&
       FHSSsequence[(FHSSgetCurrIndex() + 1) % FHSSgetSequenceCount()] == sync_channel;
   const bool wideRC = !InBindingMode && !firmwareOptions.is_airport && OtaSwitchModeCurrent == smWideOr8ch;
   const bool timed = connectionState == connected && !InBindingMode && !firmwareOptions.is_airport &&
@@ -1052,13 +1053,12 @@ void ICACHE_RAM_ATTR timerCallback()
     // Indicate no telemetry packet received to the DP system
     DynamicPower_TelemetryUpdate(DYNPOWER_UPDATE_MISSED);
   }
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-  if (TelemetryRcvPhase == ttrpExpectingTelem && FHSStelemetryBaseActive)
-  {
-    // Back from the base band to this pair's control channel: the next
-    // uplink goes out there.
-    Radio.SetFrequencyReg(FHSSgetCurrFreq(), SX12XX_Radio_All, false);
-  }
+#if defined(ZARNITSA_BASE_TLM)
+  // A missed or invalid reply has no successful RX_DONE. Start a fresh
+  // listen window on the control carrier before the next CCA check.
+  if (TelemetryRcvPhase == ttrpExpectingTelem && !InBindingMode && !splitFrequencies() &&
+      FHSSrestoreControl(Radio, LbtIsEnabled))
+    LbtCcaTimerStart();
 #endif
   TelemetryRcvPhase = ttrpTransmitting;
 
@@ -1179,14 +1179,8 @@ static void ConfigChangeCommit()
   while (retunePending)
   {
     retunePending = false;
-    uint32_t freq = FHSSgetCurrFreq();
-    const bool listen = ExpressLRS_currTlmDenom > 1 && (OtaNonce + 1) % ExpressLRS_currTlmDenom == 0;
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-    if (listen && FHSStelemetryBaseActive)
-    {
-      freq = FHSSgetTelemetryFreq();
-    }
-#endif
+    const bool listen = !InBindingMode && FHSSisTelemetrySlot(OtaNonce + 1, ExpressLRS_currTlmDenom);
+    const uint32_t freq = FHSSgetCurrFreq(listen && !splitFrequencies());
     TelemetryRcvPhase = listen ? ttrpPreReceiveGap : ttrpTransmitting;
     interrupts();
     Radio.SetFrequencyReg(freq, SX12XX_Radio_All, listen || LbtIsEnabled);
@@ -1252,6 +1246,11 @@ static void CheckConfigChangePending()
 #endif
     {
       Radio.SetTxIdleMode();
+#if defined(ZARNITSA_SLOW_LINK)
+      // A quick commit can finish before the next alarm. The phase reset
+      // below then bypasses the normal return from telemetry, including CCA.
+      retunePending = true;
+#endif
       TelemetryRcvPhase = ttrpTransmitting;
     }
     ConfigChangeCommit();
@@ -1266,8 +1265,15 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
     return false; // Already received tlm, do not run ProcessDownlinkPacket() again.
   }
 
-  LbtCcaTimerStart();
   const bool packetSuccessful = ProcessDownlinkPacket(status);
+#if defined(ZARNITSA_BASE_TLM)
+  // After a valid reply the remainder of this slot is available for CCA
+  // on the next uplink. Never retune on a rejected packet.
+  if (packetSuccessful && TelemetryRcvPhase == ttrpExpectingTelem &&
+      !commitInProgress && !InBindingMode && !splitFrequencies())
+    FHSSrestoreControl(Radio, LbtIsEnabled);
+#endif
+  LbtCcaTimerStart();
   return packetSuccessful;
 }
 
@@ -1279,7 +1285,7 @@ static void ICACHE_RAM_ATTR prepareNextSlot()
     const uint8_t nextNonce = OtaNonce + 1;
 
     // If TLM enabled and next packet is going to be telemetry, or in LBT mode, start listening to have a large receive window (time-wise)
-    const bool nextIsTLM = ExpressLRS_currTlmDenom != 1 && ((OtaNonce + 1) % ExpressLRS_currTlmDenom) == 0;
+    const bool nextIsTLM = FHSSisTelemetrySlot(nextNonce, ExpressLRS_currTlmDenom);
     const bool doRx = nextIsTLM || LbtIsEnabled;
 
     // If the next packet should be on the next FHSS frequency, do the hop
@@ -1310,16 +1316,7 @@ static void ICACHE_RAM_ATTR prepareNextSlot()
       }
       else
       {
-        uint32_t freq = FHSSgetNextFreq();
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-        // Listen for the reply inside the CUSTOM_FREQ base band: the RX
-        // transmits telemetry there, not on the control channel.
-        if (nextIsTLM && FHSStelemetryBaseActive)
-        {
-          freq = FHSSgetTelemetryFreq();
-        }
-#endif
-        Radio.SetFrequencyReg(freq, SX12XX_Radio_All, doRx);
+        Radio.SetFrequencyReg(FHSSgetNextFreq(nextIsTLM), SX12XX_Radio_All, doRx);
       }
     }
     else if (doRx)

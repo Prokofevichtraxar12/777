@@ -43,11 +43,9 @@ uint8_t FHSSsequence[FHSS_SEQUENCE_LEN], FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 bool FHSSremapActive, FHSSusePrimaryFreqBand = true, FHSSuseDualBand = false;
 uint16_t primaryBandCount;
 bool FHSSprobeActive, FHSSprobeSlot[FHSS_SEQUENCE_LEN];
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-// The rx/tx namespaces build their own tables; these satisfy the global
-// inline and let the test check the tuning-word formula directly.
+#if defined(ZARNITSA_BASE_TLM)
 bool FHSStelemetryBaseActive;
-uint8_t FHSStelemetryChannel[FHSS_SEQUENCE_LEN];
+uint8_t FHSStelemetryChannel[Zarnitsa::channels];
 #endif
 
 #if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
@@ -73,6 +71,10 @@ namespace tx {
 bool FHSSremapActive;
 bool FHSSprobeActive, FHSSprobeSlot[FHSS_SEQUENCE_LEN];
 uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
+#if defined(ZARNITSA_BASE_TLM)
+bool FHSStelemetryBaseActive;
+uint8_t FHSStelemetryChannel[Zarnitsa::channels];
+#endif
 #define TARGET_TX 1
 #include "autotune.cpp"
 #undef TARGET_TX
@@ -1293,72 +1295,114 @@ static void testBaseRange()
     assert(!FHSSremapActive && !FHSSprobeActive);
 }
 
-#if defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
-static void testTelemetryBaseBand()
+#if defined(ZARNITSA_BASE_TLM)
+struct TestRadio
 {
-    // Without CUSTOM_FREQ there is no base band: telemetry follows control.
-    reset(4, false);
-    rx::buildSubBandTable();
-    tx::buildSubBandTable();
-    assert(!rx::FHSStelemetryBaseActive && !tx::FHSStelemetryBaseActive);
+    uint32_t currFreq;
+    unsigned writes;
+    bool listening;
 
-    // A configured base band pins every downlink slot to base channels,
-    // with both sides deriving the identical table from the shared profile.
-    const bool wide = domain.freq_count == 96;
-    const auto low = wide ? 2163 : 2410;
-    const auto high = wide ? 2288 : 2430;
+    void SetFrequencyReg(uint32_t word, SX12XX_Radio_Number_t radios, bool listen)
+    {
+        assert(radios == SX12XX_Radio_All);
+        currFreq = word;
+        listening = listen;
+        ++writes;
+    }
+};
+
+static void checkReplyBand(unsigned low, unsigned high)
+{
     rx::buildSubBandTable(low, high);
     tx::buildSubBandTable(low, high);
-    assert(rx::FHSStelemetryBaseActive && tx::FHSStelemetryBaseActive);
-    bool covered[FHSS_SEQUENCE_LEN] = {};
+    assert(FHSStelemetryBaseActive && tx::FHSStelemetryBaseActive);
+    assert(rx::inBase[sync_channel]); // always retained for control
+    bool covered[Zarnitsa::channels] = {};
     for (unsigned ch = 0; ch < domain.freq_count; ++ch)
     {
-        const uint8_t tlm = rx::FHSStelemetryChannel[ch];
-        assert(tlm == tx::FHSStelemetryChannel[ch]);
-        assert(rx::inBase[tlm]);
+        const uint8_t tlm = FHSStelemetryChannel[ch];
+        assert(tlm < domain.freq_count && tlm == tx::FHSStelemetryChannel[ch]);
         covered[tlm] = true;
     }
+    // Use the physical bounds, not inBase[]: that mask adds the SYNC
+    // channel even when the user chose a range excluding the midpoint.
     for (unsigned ch = 0; ch < domain.freq_count; ++ch)
-        assert(!rx::inBase[ch] || covered[ch]); // round-robin reaches every base channel
-
-    // The tuning word for a slot resolves the slot's logical channel
-    // through the base table, never through the control remap.
-    memcpy(FHSStelemetryChannel, rx::FHSStelemetryChannel, sizeof FHSStelemetryChannel);
-    rx::installMap(rx::poolMask & ~1U); // control remap must not leak into the downlink
-    assert(FHSSremapActive);
-    for (unsigned i = 0; i < primaryBandCount; ++i)
     {
-        FHSSsetCurrIndex(i);
-        const uint8_t tlm = rx::FHSStelemetryChannel[FHSSsequence[FHSSptr]];
-        const uint32_t expected = FHSSconfig->freq_start +
-            freq_spread * tlm / FREQ_SPREAD_SCALE - FreqCorrection;
-        assert(FHSSgetTelemetryFreq() == expected);
-        assert(uint32_t(FHSSgetTelemetryFreq() * FREQ_STEP) == rx::channelHz(tlm));
+        const auto hz = Zarnitsa::firstHz + ch * Zarnitsa::stepHz;
+        assert(covered[ch] == (hz >= low * 1000000UL && hz <= high * 1000000UL));
     }
 
-    // Walk the slot clock the way both mains do: hop on even slots, divert
-    // on downlink slots, return on the following slot. The return must land
-    // on the same control channel the pair would have used, and the RX slot
-    // condition must match the TX (OtaNonce + 1) prepare condition.
-    for (auto denom : {2, 4, 8, 16})
+    rx::installMap(rx::poolMask & ~1U);
+    assert(FHSSremapActive && FHSSprobeActive);
+    for (unsigned denom : {1, 2, 4, 8, 16})
     {
         FHSSsetCurrIndex(0);
-        uint32_t control = 0;
-        for (unsigned slot = 0; slot < 2 * primaryBandCount; ++slot)
+        // Cover the entire joint hop/telemetry cycle including nonce wrap.
+        const unsigned slots = primaryBandCount * Zarnitsa::hopInterval;
+        unsigned cycle = slots, retunes = 0;
+        while (cycle % denom)
+            cycle += slots;
+        for (unsigned slot = 2; slot <= cycle; slot += 2)
         {
-            if (slot % Zarnitsa::hopInterval == 0)
-                control = FHSSgetNextFreq();
-            assert(FHSSisTelemetrySlot((uint8_t)slot, denom) ==
-                   (denom > 1 && (uint8_t)slot % denom == 0));
-            if (FHSSisTelemetrySlot((uint8_t)slot, denom))
+            const uint8_t previous = slot - 1;
+            const bool reply = FHSSisTelemetrySlot(previous + 1, denom);
+            assert(reply == (denom > 1 && slot % denom == 0));
+            assert(!FHSSisTelemetrySlot(slot + 1, denom));
+            const uint8_t before = FHSSgetCurrIndex();
+            const uint32_t word = FHSSgetNextFreq(reply);
+            const uint8_t hop = FHSSgetCurrIndex();
+            const uint32_t control = FHSSgetCurrFreq();
+            assert(uint32_t(control * FREQ_STEP) == rx::channelHz(FHSSgetCurrChannel()));
+            if (FHSSonSyncChannel())
+                assert(control == FHSSgetInitialFreq());
+
+            // The flash handoff catches up the pointer without doing SPI.
+            FHSSsetCurrIndex(before);
+            FHSSsetCurrIndex(FHSSgetCurrIndex() + 1);
+            assert(FHSSgetCurrFreq(reply) == word && FHSSgetCurrIndex() == hop);
+            if (!reply)
             {
-                const uint8_t tlm = rx::FHSStelemetryChannel[FHSSsequence[FHSSptr]];
-                assert(uint32_t(FHSSgetTelemetryFreq() * FREQ_STEP) == rx::channelHz(tlm));
+                assert(word == control);
+                continue;
             }
-            else
+            const auto hz = uint32_t(word * FREQ_STEP);
+            assert(hz >= low * 1000000UL && hz <= high * 1000000UL);
+            assert(hz == tx::channelHz(tx::FHSStelemetryChannel[FHSSsequence[hop]]));
+            retunes += word != control;
+            for (bool completed : {false, true})
             {
-                assert(FHSSgetCurrFreq() == control);
+                TestRadio radio{word, 0, false};
+                if (completed)
+                    FHSSrestoreControl(radio, false); // completion IRQ
+                const bool fallback = FHSSrestoreControl(radio, true);
+                assert(fallback == (!completed && word != control));
+                assert(radio.listening == fallback);
+                assert(radio.currFreq == control && radio.writes == unsigned(word != control));
+                assert(FHSSgetCurrIndex() == hop);
+                // The trace is recorded after the IRQ; it still names the reply channel.
+                assert(rx::channelHz(FHSSgetCurrChannel(true)) == hz);
             }
+        }
+        assert(!FHSSgetCurrIndex() && bool(retunes) == (denom != 1));
+    }
+}
+
+static void testTelemetryBaseBand()
+{
+    reset(4, false);
+    const bool wide = domain.freq_count == 96;
+    checkReplyBand(wide ? 2163 : 2410, wide ? 2288 : 2430); // outside SYNC
+    checkReplyBand(wide ? 2300 : 2420, wide ? 2410 : 2470); // includes SYNC
+    for (unsigned high : {0, 2401})
+    {
+        rx::buildSubBandTable(high ? 2400 : 0, high);
+        tx::buildSubBandTable(high ? 2400 : 0, high);
+        assert(!FHSStelemetryBaseActive && !tx::FHSStelemetryBaseActive);
+        rx::installMap(rx::poolMask & ~1U);
+        for (unsigned i = 0; i < primaryBandCount; ++i)
+        {
+            FHSSsetCurrIndex(i);
+            assert(FHSSgetCurrFreq(true) == FHSSgetCurrFreq());
         }
     }
 }

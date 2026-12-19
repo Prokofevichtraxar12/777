@@ -395,34 +395,18 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
     LbtEnableIfRequired();
 }
 
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-// Set when a downlink slot tuned to the base band. The following slot
-// reuses this pair's control channel, so the radio must return to it.
-static bool tlmBaseDiverted;
-static void ICACHE_RAM_ATTR restoreControlFreq()
-{
-    tlmBaseDiverted = false;
-    if (connectionState != disconnected && !InBindingMode)
-    {
-        Radio.SetFrequencyReg(FHSSgetCurrFreq(), SX12XX_Radio_All, false);
-    }
-}
-#endif
-
 static void ICACHE_RAM_ATTR HandleFHSS()
 {
     const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-    // Fallback return from the base band for a downlink that never went
-    // out (rate change, acquisition, model mismatch). The normal return
-    // happens earlier, in TXdoneISR.
-    if (tlmBaseDiverted)
+    if (!interval || InBindingMode || connectionState == disconnected)
+        return;
+    if (OtaNonce % interval != 0)
     {
-        restoreControlFreq();
-    }
+#if defined(ZARNITSA_BASE_TLM)
+        // No TX_DONE for a reserved but silent reply (e.g. acquisition).
+        if (lastPacketWasTelemetry && !geminiMode && FHSSrestoreControl(Radio, true))
+            LbtCcaTimerStart();
 #endif
-    if (!interval || InBindingMode || (OtaNonce % interval != 0) || (connectionState == disconnected))
-    {
         return;
     }
 
@@ -453,18 +437,8 @@ static void ICACHE_RAM_ATTR HandleFHSS()
     }
     else
     {
-        uint32_t freq = FHSSgetNextFreq();
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-        // Telemetry replies stay inside the CUSTOM_FREQ base band: the
-        // jammer is at the drone, so the ground receiver hears the base
-        // channels while the control pool around it may be wiped out.
-        if (FHSStelemetryBaseActive && FHSSisTelemetrySlot(OtaNonce, ExpressLRS_currTlmDenom))
-        {
-            freq = FHSSgetTelemetryFreq();
-            tlmBaseDiverted = true;
-        }
-#endif
-        Radio.SetFrequencyReg(freq, SX12XX_Radio_All, false);
+        const bool reply = FHSSisTelemetrySlot(OtaNonce, ExpressLRS_currTlmDenom);
+        Radio.SetFrequencyReg(FHSSgetNextFreq(reply), SX12XX_Radio_All, false);
     }
 
 #if defined(RADIO_SX127X)
@@ -527,18 +501,21 @@ void ICACHE_RAM_ATTR LinkStatsToOta(OTA_LinkStats_s * const ls)
 
 bool ICACHE_RAM_ATTR HandleSendDataDl()
 {
-    uint8_t modresult = OtaNonce % ExpressLRS_currTlmDenom;
-
-    if ((connectionState == disconnected) || (ExpressLRS_currTlmDenom == 1) || (alreadyTLMresp == true) || (modresult != 0) || !teamraceHasModelMatch)
+    if (connectionState == disconnected || alreadyTLMresp || !FHSSisTelemetrySlot(OtaNonce, ExpressLRS_currTlmDenom))
     {
         return false; // don't bother sending tlm if disconnected or TLM is off
     }
+#if !defined(ZARNITSA_SLOW_LINK)
+    if (!teamraceHasModelMatch)
+        return false;
+#endif
 
     alreadyTLMresp = true;
 #if defined(ZARNITSA_SLOW_LINK)
-    // TX skips this slot even during acquisition. Do not signal a usable
-    // link before timing lock or start a long reply while changing SF.
-    if (connectionState != connected || ExpressLRS_nextAirRateIndex != ExpressLRS_currAirRate_Modparams->index)
+    // Even a silent slot is reserved by TX. Exclude it from LQ and noise
+    // and return to control on the next boundary if there will be no IRQ.
+    if (!teamraceHasModelMatch || connectionState != connected ||
+        ExpressLRS_nextAirRateIndex != ExpressLRS_currAirRate_Modparams->index)
         return true;
 #endif
 
@@ -955,7 +932,7 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
         const auto kind = lastPacketWasTelemetry ? Zarnitsa::telemetry :
                           LQCalc.currentIsSet() ? traceKind : Zarnitsa::missed;
         Zarnitsa::trace.record(now, OtaNonce, ExpressLRS_currAirRate_Modparams->interval,
-            ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(), noise,
+            ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(lastPacketWasTelemetry && !geminiMode), noise,
             traceHasRc ? Zarnitsa::traceAge(now - traceRcMs) : UINT16_MAX);
     }
     traceKind = Zarnitsa::missed;
@@ -1506,13 +1483,9 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 
 void ICACHE_RAM_ATTR TXdoneISR()
 {
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
-    // Back from the base band to this pair's control channel: the next
-    // uplink arrives there, and the slot-boundary noise read measures it.
-    if (tlmBaseDiverted)
-    {
-        restoreControlFreq();
-    }
+#if defined(ZARNITSA_BASE_TLM)
+    if (lastPacketWasTelemetry && !geminiMode && !InBindingMode && connectionState != disconnected)
+        FHSSrestoreControl(Radio, false);
 #endif
     Radio.RXnb();
     LbtCcaTimerStart();
