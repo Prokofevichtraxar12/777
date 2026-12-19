@@ -34,11 +34,13 @@ def build_expectation(cfg):
     return struct.pack("<12H32s", *settings, digest)
 
 
-def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
+def twin(pair, cfg, hz=24, mode="Wide", ratio=None, channel=7):
     """Exercise one 8-bit nonce cycle and its wrap. No RF propagation model."""
     tx, rx = pair
     if tx not in TRANSMITTERS or rx not in RECEIVERS:
         raise ValueError("Выберите поддерживаемые TX и RX.")
+    if ratio is None:  # Telem Ratio = Std, as in zarnitsa_profiles.h
+        ratio = 8 if hz == 3 else 4
     if hz not in RATES or mode not in ("Wide", "Hybrid") or ratio not in (2, 4, 8, 16):
         raise ValueError("Неизвестный режим радиолинии.")
     if channel not in range(6, 13):

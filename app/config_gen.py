@@ -12,8 +12,8 @@ SUPER_DEFINES_NAME = "super_defines.txt"
 GRID_MIN = 2100
 GRID_MAX = 2700
 SYNC_BIN = 12
-RATES = {24: 10, 14: 11, 7: 12, 44: 9}
-BIND_RATES = (50, *RATES)
+RATES = {24: 10, 14: 11, 7: 12, 44: 9, 3: 12}
+BIND_RATES = (50, 24, 14, 7, 44)  # 3 Hz is a working rate only.
 TX_POWER_LIMIT = 32767  # TX_POWER parser accepts -INT16_MAX..INT16_MAX.
 LEGACY_FAILSAFE_WARNING = (
     "Старый профиль запрашивает подмену каналов FAILSAFE. Она не поддерживается. "

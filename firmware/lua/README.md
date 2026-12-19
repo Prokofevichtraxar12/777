@@ -30,8 +30,9 @@ The `mockup` directory is for host tests only; no script on the radio loads it.
    At the TX root **RTN** reloads the fields. Select **[EXIT]** to close.
 
 For **Packet Rate**, connect a matching RX with live RC input and telemetry
-before editing. Remain disarmed. The slow-link menu offers **7, 14, 24, 44 Hz**
-in that order. The TX may retain the old value during `Rate: wait RX`.
+before editing. Remain disarmed. The slow-link menu offers **7, 14, 24, 44, 3 Hz**
+in that order. Standard telemetry is 1:8 at 3 Hz and 1:4 otherwise.
+The TX may retain the old value during `Rate: wait RX`.
 `Rate unchanged` means the request expired. Wait for telemetry to return,
 reload the menu and verify the actual rate and controls before use.
 
@@ -51,7 +52,7 @@ are skipped without renumbering the wire values.
 - For **znmon**, discover CRSF sensors in the model's Telemetry page,
   stop discovery, then assign `znmon` to a **Script** telemetry screen.
   Open the screen to sample `RQly`, `TQly`, `1RSS`, `TRSS`, `RSNR`, `TSNR`
-  and `RFMD` once per second. RFMD codes 40/41/42/43 mean 24/14/7/44 Hz;
+  and `RFMD` once per second. RFMD codes 40/41/42/43/44 mean 24/14/7/44/3 Hz;
   these are not the editable menu indices or measured packet throughput.
   No link gives `NO TELEMETRY`. Missing or stale values give `---`.
   With [getSourceValue](https://luadoc.edgetx.org/2.11/api-reference/variables/getsourcevalue/)

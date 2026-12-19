@@ -39,8 +39,10 @@ struct Trace
     void ICACHE_RAM_ATTR record(uint32_t ms, uint8_t nonce, uint32_t interval, uint8_t denom,
                                TraceKind kind, uint8_t channel, int8_t noise, uint16_t age)
     {
+        // Also used during flash commits: no division or flash table in the ISR.
         const uint8_t hz = interval == periodUs(24) ? 24 : interval == periodUs(14) ? 14 :
-                           interval == periodUs(7) ? 7 : 44;
+                           interval == periodUs(7) ? 7 : interval == periodUs(44) ? 44 :
+                           interval == periodUs(3) ? 3 : 0;
         entries[total % capacity] = {ms, age, nonce, hz, denom, kind, channel, noise};
         ++total;
     }

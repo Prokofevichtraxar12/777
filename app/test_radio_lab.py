@@ -105,6 +105,17 @@ class LabTests(unittest.TestCase):
         self.assertFalse(result["peaks"][0]["complete"])
         self.assertEqual(result["peaks"][0]["causes"], {"unpaired": 5})
 
+    def test_three_hz_scan_accepts_real_slot_spacing(self):
+        logs = []
+        for start in (0, 300):
+            obj = journal(n=48, start=start, rate=3)
+            for row in obj["events"]:
+                row[3] = 8
+                if row[1] % 8 == 0:
+                    row[4], row[6] = 5, -128
+            logs.append(parse(obj))
+        self.assertTrue(scan(logs)["usable"])
+
     def test_alignment_shifted_clocks_nonce_wrap_and_loss_explanations(self):
         tx = journal("TX", n=22, clock=27000)
         rx = journal(start=3, clock=2**32 - 1000)

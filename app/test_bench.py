@@ -95,6 +95,18 @@ class BenchTests(unittest.TestCase):
             self.assertTrue(all(p["reacquire_ms"] == samples[-1]["aux_ms"] for p in samples))
         self.assertFalse(twin(pair, cfg, 24, "Wide")["snapshot"])
 
+    def test_three_hz_time_and_standard_telemetry(self):
+        pair = "tx12", "sb_nano"
+        for hz in (7, 14, 24, 44):
+            self.assertEqual(twin(pair, {}, hz)["ratio"], 4)
+        for mode, cfg in (("Wide", {}), ("Hybrid", {}), ("Hybrid", {"snapshot": True})):
+            p = twin(pair, cfg, 3, mode)
+            self.assertEqual((p["ratio"], p["sf"], p["rc_ms"]), (8, 12, 667))
+            self.assertEqual((p["rc_loss_ms"], p["margin_ms"]), (1000, -850))
+            self.assertEqual(twin(pair, cfg, 3, mode, 4)["rc_loss_ms"], 1333.3)
+        with self.assertRaises(ValueError):
+            radio_settings({"binding_rate": 3})
+
     def test_fast_switch_conservative_bound_is_hybrid_only(self):
         pair = "tx12", "bf_nano"
         self.assertEqual(twin(pair, {}), twin(pair, {"fast_mask": 2}))
