@@ -4,22 +4,23 @@ RadioMaster TX12 (TX) + SpeedyBee Nano (RX) с функциями AUTO_TUNE,
 LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY, FAILSAFE и TX_POWER.
 
 Запуск из репозитория:  python app/milstudio.py
-Сборка .exe:            app\\build_exe.bat
+Иконки для .exe:        python app/icon_gen.py
 """
 
 import json
 import os
 import sys
 import time
-import tkinter as tk
 
 import customtkinter as ctk
+from PIL import Image, ImageTk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import theme
 import backend
 import config_gen
+import icon_gen
 from vault import Vault
 from devices import DEVICE_ORDER
 from pages import DevicesPage, LinkPage, VaultPage, ProfilesPage, ConsolePage
@@ -52,9 +53,18 @@ class MilStudio(ctk.CTk):
         self.geometry("980x720")
         self.minsize(880, 640)
         self.configure(fg_color=theme.BG_APP)
+        self.emblem = None
         icon_png = os.path.join(app_dir(), "assets", "icon.png")
-        if os.path.isfile(icon_png):
-            self.iconphoto(True, tk.PhotoImage(file=icon_png))
+        if os.path.isfile(icon_gen.MARK):
+            mark = icon_gen.draw(256)
+        elif os.path.isfile(icon_png):
+            with Image.open(icon_png) as image:
+                mark = image.convert("RGBA")
+        else:
+            mark = None
+        if mark is not None:
+            self.iconphoto(True, ImageTk.PhotoImage(mark))
+            self.emblem = ctk.CTkImage(light_image=mark, size=(96, 96))
 
         self.repo_root = backend.find_repo_root()
         self.vault = Vault(os.path.join(app_dir(), VAULT_NAME))
@@ -86,12 +96,12 @@ class MilStudio(ctk.CTk):
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
-        logo = ctk.CTkLabel(self.sidebar, text=APP_NAME, font=theme.FONT_TITLE,
-                            text_color=theme.ACCENT)
-        logo.pack(padx=theme.PAD, pady=(24, 4), anchor="w")
+        logo = ctk.CTkLabel(self.sidebar, text=APP_NAME.upper(), font=theme.FONT_TITLE,
+                            image=self.emblem, compound="top", text_color=theme.TEXT)
+        logo.pack(padx=theme.PAD, pady=(20, 4))
         ctk.CTkLabel(self.sidebar, text="TX12 + SpeedyBee Nano",
                      font=theme.FONT_SMALL,
-                     text_color=theme.TEXT_MUTED).pack(padx=theme.PAD, anchor="w")
+                     text_color=theme.TEXT_MUTED).pack(padx=theme.PAD, pady=(0, 16))
 
         self.nav_buttons = {}
         for key, label in NAV:

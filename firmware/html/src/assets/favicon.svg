@@ -1,9 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 720">
   <defs>
-    <linearGradient id="elrs-bg" x1="256" y1="0" x2="256" y2="512" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#4e71b3"/>
-      <stop offset="1" stop-color="#99c174"/>
+    <linearGradient id="metal" x2=".3" y2="1">
+      <stop stop-color="#7f8286"/>
+      <stop offset=".43" stop-color="#fff"/>
+      <stop offset="1" stop-color="#777980"/>
+    </linearGradient>
+    <linearGradient id="flash" x1="0" y1="0" x2="1" y2=".8">
+      <stop stop-color="#fff3b2"/>
+      <stop offset=".55" stop-color="#ff9500"/>
+      <stop offset="1" stop-color="#d83d00"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="url(#elrs-bg)"/>
+  <rect width="720" height="720" rx="148" fill="#111419"/>
+  <g fill="url(#metal)" stroke="#eee" stroke-width="3">
+    <path d="M214 47h332l73 74-191 189H301l165-172H245q-72 0-134 56z"/>
+    <path d="M104 402l148-157h98L203 402zm350 19 83-81 91 103-145 164H267l90-84h71l68-67z"/>
+  </g>
+  <path fill="url(#flash)" stroke="#ffbb45" stroke-width="4" d="M438 174 230 392h122L155 679l373-365H314z"/>
 </svg>
