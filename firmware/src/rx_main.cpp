@@ -516,10 +516,11 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 #endif
 
     alreadyTLMresp = true;
+    const bool forceTlmOff = config.GetForceTlmOff();
 #if defined(ZARNITSA_SLOW_LINK)
     // Even a silent slot is reserved by TX. Exclude it from LQ and noise
     // and return to control on the next boundary if there will be no IRQ.
-    if (!teamraceHasModelMatch || connectionState != connected ||
+    if (!teamraceHasModelMatch || connectionState != connected || forceTlmOff ||
         ExpressLRS_nextAirRateIndex != ExpressLRS_currAirRate_Modparams->index)
         return true;
 #endif
@@ -542,7 +543,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     bool otaTypeSelected = false;
 #if defined(ZARNITSA_SESSION_LINK)
     OTA_AutoTune_s sessionPkt;
-    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+    if (!forceTlmOff && !firmwareOptions.is_airport && !geminiMode &&
         SessionLink_RxGetTelemetry(&sessionPkt))
     {
         // Echo the session-reseed packet so the TX stops repeating it early;
@@ -563,7 +564,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     // A queued map gets its deadline only when the proposal is first sent.
     // Do not let a heartbeat or new proposal consume the last poll reply.
     if (!otaTypeSelected && !isArmed && connectionHasModelMatch && !SwitchModePending &&
-        !config.GetForceTlmOff() && !firmwareOptions.is_airport &&
+        !firmwareOptions.is_airport &&
         rateReadiness.reply(OtaNonce, otaPkt.std.autotune.applyNonce))
     {
         otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
@@ -573,8 +574,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 #endif
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
-    if (!otaTypeSelected &&
-        !config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+    if (!otaTypeSelected && !forceTlmOff && !firmwareOptions.is_airport && !geminiMode &&
         AutoTune_RxGetTelemetry(&autoTunePkt))
     {
         // Send the AUTO_TUNE sub-band mask instead of a LinkStats packet;
@@ -654,7 +654,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     }
 
     SX12XX_Radio_Number_t transmittingRadio;
-    if (config.GetForceTlmOff())
+    if (forceTlmOff)
     {
         transmittingRadio = SX12XX_Radio_NONE;
     }
@@ -666,6 +666,14 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
             transmittingRadio = Radio.GetStrongestReceivingRadio(); // Pick the radio with best rf connection to the tx.
         }
     }
+
+#if defined(ZARNITSA_SLOW_LINK)
+    // TXnb(NONE) would take the SX1280 out of continuous RX. A deferred
+    // TX_DONE can be dropped or restart RX mid-uplink. Keep listening and
+    // let HandleFHSS restore the control carrier at the next slot instead.
+    if (transmittingRadio == SX12XX_Radio_NONE)
+        return true;
+#endif
 
     // Gemini flips frequencies between radios on the rx side only.  This is to help minimise antenna cross polarization.
     // The payloads need to be switch when this happens.
@@ -679,12 +687,14 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         Radio.TXnb((uint8_t*)&otaPktGemini, sendGeminiBuffer, (uint8_t*)&otaPkt, transmittingRadio);
     }
 
+#if !defined(ZARNITSA_SLOW_LINK)
     if (transmittingRadio == SX12XX_Radio_NONE)
     {
         // No packet will be sent due to LBT / Telem forced off.
         // Defer TXdoneCallback() to prepare for TLM when the IRQ is normally triggered.
         deferExecutionMicros(ExpressLRS_currAirRate_RFperfParams->TOA, Radio.TXdoneCallback);
     }
+#endif
 
     return true;
 }

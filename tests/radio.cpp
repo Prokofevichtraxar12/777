@@ -1410,12 +1410,18 @@ static void checkReplyBand(unsigned low, unsigned high)
             retunes += word != control;
             for (bool completed : {false, true})
             {
-                TestRadio radio{word, 0, false};
+                // A blocked reply stays in continuous RX. No TX_DONE (or
+                // deferred work) is available to restart it on this hop.
+                TestRadio radio{word, 0, !completed};
                 if (completed)
-                    FHSSrestoreControl(radio, false); // completion IRQ
+                {
+                    assert(FHSSrestoreControl(radio, false) == (word != control));
+                    assert(!radio.listening);
+                    radio.listening = true; // RXnb in TXdoneISR
+                }
                 const bool fallback = FHSSrestoreControl(radio, true);
                 assert(fallback == (!completed && word != control));
-                assert(radio.listening == fallback);
+                assert(radio.listening);
                 assert(radio.currFreq == control && radio.writes == unsigned(word != control));
                 assert(FHSSgetCurrIndex() == hop);
                 // The trace is recorded after the IRQ; it still names the reply channel.
@@ -1442,6 +1448,9 @@ static void testTelemetryBaseBand()
         {
             FHSSsetCurrIndex(i);
             assert(FHSSgetCurrFreq(true) == FHSSgetCurrFreq());
+            TestRadio silent{FHSSgetCurrFreq(true), 0, true};
+            assert(!FHSSrestoreControl(silent, true));
+            assert(silent.listening && !silent.writes && FHSSgetCurrIndex() == i);
         }
     }
 }
