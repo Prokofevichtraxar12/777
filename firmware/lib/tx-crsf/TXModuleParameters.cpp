@@ -777,7 +777,11 @@ void TXModuleEndpoint::SetSwitchMode(uint8_t idx)
   if (isDisconnected && !isMavlinkMode)
   {
     config.SetSwitchMode(idx);
+#if !defined(ZARNITSA_SLOW_LINK)
     OtaUpdateSerializers((OtaSwitchMode_e)config.GetSwitchMode(), ExpressLRS_currAirRate_Modparams->PayloadLength);
+#endif
+    // Zarnitsa's config commit applies the serializer with the RF timer
+    // stopped. Never reset the Snapshot cursor from the handset task.
   }
   else if (!isMavlinkMode) // No need to display warning as no switch change can be made while in Mavlink mode.
   {

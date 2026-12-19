@@ -172,6 +172,17 @@ static void reset(uint8_t denom = 16, bool startInAuto = true)
     ChannelData[6] = CRSF_CHANNEL_VALUE_MID;
     rx::AutoTune_Init();
     tx::AutoTune_Init();
+    // During a flash write the slot timer advances without SPI. Retuning
+    // at handoff must resolve exactly the normal hop, without advancing it.
+    for (unsigned i = 0; i < primaryBandCount; ++i)
+    {
+        FHSSsetCurrIndex(i);
+        const auto expected = FHSSgetNextFreq();
+        FHSSsetCurrIndex(i);
+        FHSSsetCurrIndex(FHSSgetCurrIndex() + 1);
+        assert(FHSSgetCurrFreq() == expected);
+        assert(FHSSgetCurrIndex() == (i + 1) % primaryBandCount);
+    }
     if (startInAuto)
     {
         // Quality and loss tests begin after the first manual -> AUTO switch.

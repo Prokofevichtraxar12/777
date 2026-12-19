@@ -165,7 +165,7 @@ MeanAccumulator<int32_t, int8_t, -16> SnrMean;
 
 static uint8_t scanIndex;
 uint8_t ExpressLRS_nextAirRateIndex;
-int8_t SwitchModePending;
+volatile int8_t SwitchModePending;
 
 int32_t PfdPrevRawOffset;
 RXtimerState_e RXtimerState;
@@ -2219,13 +2219,19 @@ static void updateSwitchMode()
     if (SwitchModePending <= 0)
         return;
 
-    OtaUpdateSerializers((OtaSwitchMode_e)(SwitchModePending - 1), ExpressLRS_currAirRate_Modparams->PayloadLength);
 #if defined(ZARNITSA_SLOW_LINK)
-    // The immediate serial ISR must never see reset channels while the
-    // previous mode's completeness flag is still cached.
+    // SYNC can cancel the pending change after the fast-path check.
+    // Apply decoder, mode and completeness together on the single-core RX.
     noInterrupts();
+    if (SwitchModePending <= 0)
+    {
+        interrupts();
+        return;
+    }
     rateReadiness.cancel();
+    traceHasRc = false;
 #endif
+    OtaUpdateSerializers((OtaSwitchMode_e)(SwitchModePending - 1), ExpressLRS_currAirRate_Modparams->PayloadLength);
     ChannelDataReset();
     OtaResetChannelDataComplete();
     SwitchModePending = 0;

@@ -90,7 +90,7 @@ static enum { stbIdle, stbRequested, stbBoosting } syncTelemBoostState = stbIdle
 static volatile uint32_t LastTLMpacketRecv_Ms = 0;
 static uint32_t LinkStatsLastReported_Ms = 0;
 static uint32_t RxDisconnected_Ms = 0;
-static bool commitInProgress = false;
+static volatile bool commitInProgress = false;
 
 LQCALC<100> LqTQly;
 
@@ -100,6 +100,7 @@ static volatile bool ModelUpdatePending;
 #if defined(ZARNITSA_SLOW_LINK)
 Zarnitsa::RateRequest operatorRate;
 static Zarnitsa::RatioRecovery ratioRecovery;
+static volatile bool retunePending = false;
 static Zarnitsa::ModelRate modelRate;
 static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
 static uint32_t pairSessionMs; // exclude RX reports from an earlier link/model
@@ -500,11 +501,12 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
 
 void ICACHE_RAM_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
 {
-  const uint8_t SwitchEncMode = config.GetSwitchMode();
 #if defined(ZARNITSA_SLOW_LINK)
+  const uint8_t SwitchEncMode = OtaSwitchModeCurrent;
   // Only the cleared rateSync branch may override the actual on-air SF.
   const uint8_t Index = ExpressLRS_currAirRate_Modparams->index;
 #else
+  const uint8_t SwitchEncMode = config.GetSwitchMode();
   const uint8_t Index = syncSpamCounter ? config.GetRate() : ExpressLRS_currAirRate_Modparams->index;
 #endif
 
@@ -595,6 +597,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   if (restartTimer)
     hwTimer::stop();
   wasBinding = InBindingMode;
+  retunePending = false; // Radio.Config below selects the initial hop
   NextPacketIsDataUl = true; // allow the initial SYNC at nonce 1
   TelemetryRcvPhase = ttrpTransmitting;
   LastTLMpacketRecv_Ms = 0;
@@ -685,6 +688,8 @@ static void ICACHE_RAM_ATTR traceSlot(Zarnitsa::TraceKind kind, uint32_t lastRc)
 }
 #endif
 
+static void prepareNextSlot();
+
 void ICACHE_RAM_ATTR SendRCdataToRF()
 {
   // Do not send a stale channels packet to the RX if one has not been received from the handset
@@ -716,6 +721,8 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     {
 #if defined(ZARNITSA_SLOW_LINK)
       traceSlot(Zarnitsa::noInput, lastRcData);
+      // There will be no TX_DONE to advance this hop or open the downlink.
+      prepareNextSlot();
 #endif
       return;
     }
@@ -974,6 +981,7 @@ void ICACHE_RAM_ATTR timerCallback()
   if (commitInProgress)
   {
 #if defined(ZARNITSA_SLOW_LINK)
+    retunePending = true;
     TelemetryRcvPhase = ttrpTransmitting; // consume any reserved downlink exactly once
 #endif
     nonceAdvance();
@@ -1146,8 +1154,29 @@ static void ConfigChangeCommit()
   uint32_t changes = config.Commit();
   // Change params after the blocking finishes as a rate change will change the radio freq
   ChangeRadioParams();
+#if defined(ZARNITSA_SLOW_LINK)
+  // The alarm is attached by setup() on this loop's core. Hand back the
+  // radio only after catching up with every hop skipped during the write.
+  // Do not mask interrupts across the SPI transaction.
+  noInterrupts();
+  while (retunePending)
+  {
+    retunePending = false;
+    const uint32_t freq = FHSSgetCurrFreq();
+    const bool listen = ExpressLRS_currTlmDenom > 1 && (OtaNonce + 1) % ExpressLRS_currTlmDenom == 0;
+    TelemetryRcvPhase = listen ? ttrpPreReceiveGap : ttrpTransmitting;
+    interrupts();
+    Radio.SetFrequencyReg(freq, SX12XX_Radio_All, listen || LbtIsEnabled);
+    if (!listen && LbtIsEnabled)
+      LbtCcaTimerStart();
+    noInterrupts();
+  }
+  commitInProgress = false;
+  interrupts();
+#else
   // Clear the commitInProgress flag so normal processing resumes
   commitInProgress = false;
+#endif
   devicesTriggerEvent(changes);
 }
 
@@ -1173,14 +1202,20 @@ static void CheckConfigChangePending()
 
 #if defined(ZARNITSA_SLOW_LINK)
     // Do not spin in the main loop for a whole SF12 packet.
+    noInterrupts();
     if (busyTransmitting || (TelemetryRcvPhase == ttrpExpectingTelem && !LqTQly.currentIsSet()) ||
         (isArmed && modelRate.startup() && config.GetRate() != ExpressLRS_currAirRate_Modparams->index))
+    {
+      interrupts();
       return;
+    }
+    commitInProgress = true;
+    interrupts();
 #else
     while (busyTransmitting);
-#endif
     // Set the commitInProgress flag to prevent any other RF SPI traffic during the commit from RX or scheduled TX
     commitInProgress = true;
+#endif
     // If telemetry expected in the next interval, the radio was in RX mode
     // and will skip sending the next packet when the timer resumes.
     // Return to normal send mode because if the skipped packet happened
@@ -1213,13 +1248,8 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
   return packetSuccessful;
 }
 
-void ICACHE_RAM_ATTR TXdoneISR()
+static void ICACHE_RAM_ATTR prepareNextSlot()
 {
-  if (!busyTransmitting)
-  {
-    return; // Already finished transmission and do not call HandleFHSS() a second time, which may hop the frequency!
-  }
-
   if (connectionState != awaitingModelId)
   {
     const uint8_t hopInterval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
@@ -1276,6 +1306,13 @@ void ICACHE_RAM_ATTR TXdoneISR()
       LbtCcaTimerStart();
     }
   }
+}
+
+void ICACHE_RAM_ATTR TXdoneISR()
+{
+  if (!busyTransmitting)
+    return; // Already finished transmission; never hop twice.
+  prepareNextSlot();
 #if defined(ZARNITSA_SLOW_LINK)
   if (rateInFlight < Zarnitsa::rateCount)
   {
