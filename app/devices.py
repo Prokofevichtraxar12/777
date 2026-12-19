@@ -27,7 +27,7 @@ DEVICES = {
         "wifi_hint": "Сеть Zarnitsa TX, пароль expresslrs",
     },
     "sb_nano": {
-        "name": "SpeedyBee Nano 2.4GHz",
+        "name": "SpeedyBee Nano 2,4 ГГц",
         "target": ("speedybee", "rx_2400", "ss24d"),
         "vendor": "SpeedyBee",
         "model": "Nano",
@@ -37,7 +37,7 @@ DEVICES = {
         "wifi_hint": "Сеть Zarnitsa RX, пароль expresslrs",
     },
     "bf_nano": {
-        "name": "BETAFPV Nano 2.4GHz",
+        "name": "BETAFPV Nano 2,4 ГГц",
         "target": ("betafpv", "rx_2400", "nano"),
         "vendor": "BETAFPV",
         "model": "Nano",

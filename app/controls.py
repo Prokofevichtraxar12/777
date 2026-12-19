@@ -21,6 +21,9 @@ class Card(ctk.CTkFrame):
                          border_width=1, border_color=theme.BORDER, **kw)
 
     def _draw(self, no_color_updates=False):
+        # Resizing a sibling can deliver a final Configure during Tk teardown.
+        if not self._canvas.winfo_exists():
+            return
         super()._draw(no_color_updates)
         # The top edge catches light, the bottom edge falls into shadow.
         w = self._apply_widget_scaling(self._current_width)
@@ -34,6 +37,21 @@ class Card(ctk.CTkFrame):
 
 def card(parent):
     return Card(parent)
+
+
+class LogBox(ctk.CTkTextbox):
+    """CTk 5.2 schedules a recurring scrollbar check, even in a closed popup."""
+
+    _poll = None
+
+    def after(self, ms, func=None, *args):
+        self._poll = super().after(ms, func, *args)
+        return self._poll
+
+    def destroy(self):
+        if self._poll is not None:
+            self.after_cancel(self._poll)
+        super().destroy()
 
 
 def h1(parent, text, icon=None):

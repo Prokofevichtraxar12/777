@@ -139,11 +139,12 @@ def open_lab(parent):
     import customtkinter as ctk
     from tkinter import filedialog
     import theme
+    from controls import LogBox, card, ghost_button, h1, wrap
 
     win = ctk.CTkToplevel(parent)
     win.title("Зарница  ·  Радиолаборатория")
     win.transient(parent.winfo_toplevel())
-    win.geometry("900x630")
+    win.geometry("930x650")
     win.minsize(760, 500)
     win.configure(fg_color=theme.BG_APP)
     win.bind("<Escape>", lambda _: win.destroy())
@@ -193,27 +194,29 @@ def open_lab(parent):
             display(message + "\n" + blackbox_text(current, blackbox(current)), current)
 
     def row(title, buttons):
-        bar = ctk.CTkFrame(win, fg_color=theme.BG_CARD)
-        bar.pack(fill="x", padx=16, pady=4)
-        ctk.CTkLabel(bar, text=title, text_color=theme.TEXT, font=theme.FONT_H2,
-                     width=112).pack(side="left", padx=6)
+        bar = card(win)
+        bar.pack(fill="x", padx=16, pady=5)
+        ctk.CTkLabel(bar, text=title, text_color=theme.ACCENT_HOVER, font=theme.FONT_H2,
+                     width=100).pack(side="left", padx=7)
         for text, labels in buttons:
-            button = ctk.CTkButton(bar, text=text, width=110, fg_color=theme.ACCENT,
-                                   hover_color=theme.ACCENT_HOVER,
-                                   command=(lambda steps=labels: choose(steps)) if labels else export)
-            button.pack(side="left", padx=4, pady=10)
+            button = ghost_button(bar, text, (lambda steps=labels: choose(steps)) if labels else export,
+                                  font=theme.FONT_SMALL, width=106)
+            button.pack(side="left", padx=4, pady=12)
         return button
 
-    ctk.CTkLabel(win, font=theme.FONT_BODY, text_color=theme.TEXT, justify="left", wraplength=710,
-                 text="Без винтов, ARM выключен. Wi-Fi прерывает управление. После прогона на каждой "
-                      "плате в режиме Wi-Fi сохраните через браузер http://10.0.0.1/zn-trace как JSON. "
-                      "Программа читает только локальные файлы.").pack(anchor="w", padx=20, pady=12)
+    h1(win, "Радиолаборатория", "scope").pack(anchor="w", padx=20, pady=(18, 7))
+    wrap(ctk.CTkLabel(win, font=theme.FONT_BODY, text_color=theme.TEXT_MUTED, wraplength=710,
+                      text="Снимите винты и выключите ARM. Wi-Fi прерывает управление. После прогона "
+                           "подключитесь к каждой плате по Wi-Fi и сохраните http://10.0.0.1/zn-trace "
+                           "как JSON. Программа читает только локальные файлы.")).pack(
+                               fill="x", padx=20, pady=(0, 10))
     save = row("BLACKBOX", [("Один журнал", ("TX или RX",)), ("Пара TX + RX", ("TX", "RX")),
                             ("Повторить…", ("Инцидент",)), ("Сохранить инцидент…", None)])
     row("SELF-SCAN", [("Контроль A/A", ORDER[2]), ("Сравнить A/B/B/A", ORDER[4])])
-    report = ctk.CTkTextbox(win, font=theme.FONT_MONO, fg_color=theme.BG_CARD, text_color=theme.TEXT,
-                            wrap="word", padx=14, pady=12)
-    report.pack(fill="both", expand=True, padx=16, pady=(6, 16))
+    report = LogBox(win, font=theme.FONT_MONO, fg_color=theme.BG_INPUT, text_color=theme.TEXT,
+                    border_color=theme.BORDER, border_width=1, corner_radius=12,
+                    wrap="word", padx=10, pady=10, spacing3=3)
+    report.pack(fill="both", expand=True, padx=16, pady=(10, 16))
     display("BLACKBOX\nОткройте один журнал или выберите TX и RX одного прогона. "
             "Сохранение создаёт открытый JSON с событиями и эталоном отчёта. "
             "Повтор проверяет анализатор, а не платы.\n\n"

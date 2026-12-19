@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import sys
+import textwrap
 import time
 import tkinter as tk
 from tkinter import messagebox
@@ -98,9 +99,10 @@ class MilStudio(ctk.CTk):
         self._last_activity = time.monotonic()
         self.bind_all("<KeyPress>", self._activity, add="+")
         self.bind_all("<ButtonPress>", self._activity, add="+")
+        self.bind("<MouseWheel>", self._wheel, add="+")
         if sys.platform.startswith("linux"):
             for event in ("<Button-4>", "<Button-5>"):
-                self.bind_all(event, self._wheel, add="+")
+                self.bind(event, self._wheel, add="+")
         self.after(1000, self._check_idle)
         self._show("devices")
         if self.repo_root is None:
@@ -184,14 +186,21 @@ class MilStudio(ctk.CTk):
         self.motion.set_enabled(bool(self.effects.get()))
 
     def _wheel(self, event):
-        # Linux reports wheel buttons rather than the MouseWheel event used by CTk.
+        # Handle vertical scrolling before CTk's global wheel binding. Leave
+        # native text widgets and horizontal (shift + wheel) scrolling alone.
+        if event.state & 1:
+            return
         widget = event.widget
-        while isinstance(widget, tk.Misc) and not isinstance(widget, (tk.Spinbox, tk.Text)):
+        while isinstance(widget, tk.Misc) and not isinstance(widget, tk.Text):
             if isinstance(widget, ctk.CTkScrollableFrame):
                 canvas = widget._parent_canvas
                 if canvas.yview() != (0.0, 1.0):
-                    canvas.yview_scroll(-1 if event.num == 4 else 1, "units")
-                break
+                    if event.num in (4, 5):
+                        lines = -1 if event.num == 4 else 1
+                    else:
+                        lines = -event.delta / (6 if sys.platform == "darwin" else 120)
+                    self.motion.scroll(canvas, pixels=self._apply_window_scaling(84) * lines)
+                return "break"
             widget = widget.master
 
     def _show(self, key):
@@ -287,7 +296,7 @@ class MilStudio(ctk.CTk):
             self._queue.clear()
             self._queue_cancelled = True
             self.log("Хранилище закрыто: ожидающие операции отменены.")
-            self._set_status("текущий шаг выполняется, остальные отменены", theme.WARNING)
+            self._set_status("Текущий этап выполняется, остальные отменены", theme.WARNING)
         self.pages["link"].refresh_keys()
         self.pages["vault"].refresh()
         self.vault_button.configure(image=theme.icon("lock"), text="Хранилище")
@@ -323,7 +332,7 @@ class MilStudio(ctk.CTk):
     def log(self, line):
         self.pages["console"].append(line)
         if line.startswith("!! "):
-            self._set_status(line[3:90] + "   ·   Консоль →", theme.DANGER)
+            self._set_status(textwrap.shorten(line[3:], 94, placeholder="…") + "   ·   Консоль →", theme.DANGER)
         elif self._step_count and self._running and not self._queue_cancelled and line.startswith("→ "):
             self._set_status(f"Этап {self.progress.step} из {self._step_count}   ·   {line[2:]}", theme.ACCENT)
 
@@ -335,7 +344,7 @@ class MilStudio(ctk.CTk):
         try:
             draft = link.collect()
         except (tk.TclError, ValueError):
-            self.log("!! Проверьте числовые поля в «Связь» перед выбором профиля.")
+            self.log("!! Перед выбором профиля проверьте числовые поля на вкладке «Связь».")
             return
         draft.pop("binding_phrase", None)
         draft.update(values)
@@ -388,7 +397,7 @@ class MilStudio(ctk.CTk):
             return False
         self.cfg = public
         self.log("Записан " + self._link_files.flags)
-        self._set_status("параметры связи сохранены", theme.SUCCESS)
+        self._set_status("Параметры связи сохранены", theme.SUCCESS)
         return True
 
     def _ensure_config(self, build=True):
@@ -407,7 +416,7 @@ class MilStudio(ctk.CTk):
         label = self.cfg.get("binding_label")
         phrase = self.vault_phrase(label)
         if not phrase or self.pages["link"].key_var.get() != label:
-            self.log("!! Откройте хранилище, выберите ключ и сохраните «Связь»")
+            self.log("!! Откройте хранилище, выберите ключ и сохраните параметры связи.")
             return False
         try:
             current = self.pages["link"].collect()
@@ -417,7 +426,7 @@ class MilStudio(ctk.CTk):
             if config_gen.validate(current) or config_gen.render(current) != flags:
                 raise ValueError
         except (TypeError, ValueError, tk.TclError):
-            self.log("!! Проверьте и сохраните настройки в «Связь» перед сборкой или проверкой пары")
+            self.log("!! Перед сборкой или проверкой пары сохраните настройки на вкладке «Связь».")
             return False
         if build:
             try:
@@ -425,7 +434,7 @@ class MilStudio(ctk.CTk):
                     raise ValueError
                 self._link_files.write(flags)
             except (OSError, TypeError, ValueError):
-                self.log("!! Не удалось записать super_defines. Проверьте «Связь» и доступ к файлу")
+                self.log("!! Не удалось записать super_defines.txt. Проверьте параметры связи и доступ к файлу.")
                 return False
         return True
 
@@ -503,7 +512,7 @@ class MilStudio(ctk.CTk):
             else:
                 port = page.selected_port(preset)
                 if not port:
-                    self.log("!! Не выбран COM-порт для " + preset)
+                    self.log("!! Не выбран последовательный порт для " + preset)
                     return
                 endpoint = ("UART", os.path.normcase(port))
                 steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
@@ -528,7 +537,7 @@ class MilStudio(ctk.CTk):
             self.log("!! Хранилище или выбранная пара изменились — операция отменена")
             self._queue.clear()
             self._end_progress()
-            self._set_status("отменено", theme.DANGER)
+            self._set_status("Операция отменена", theme.DANGER)
             return
         self._running = step()
         if not self._running:
@@ -548,13 +557,13 @@ class MilStudio(ctk.CTk):
             self._queue.clear()
             self._queue_cancelled = False
             self._end_progress()
-            self._set_status("отменено" if ok else "ошибка", theme.DANGER)
+            self._set_status("Операция отменена" if ok else "Ошибка · откройте консоль", theme.DANGER)
             return
         if self._queue:
             self._pump()
         else:
             self._end_progress()
-            self._set_status("готов", theme.SUCCESS)
+            self._set_status("Операция завершена", theme.SUCCESS)
 
     def destroy(self):
         self.motion.close()

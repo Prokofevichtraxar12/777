@@ -154,7 +154,7 @@ def analyze(reader, cfg, channel, *, snapshot=False):
         if labels:
             conflicts.append(f"CH{ch} FC: {', '.join(sorted(names))} ↔ {', '.join(labels)}.")
     if channel in assignments:
-        conflicts.append(f"CH{channel} занят в «Связь»: {', '.join(assignments[channel])}.")
+        conflicts.append(f"CH{channel} занят на вкладке «Связь»: {', '.join(assignments[channel])}.")
 
     candidates = [ch for ch in range(6, 13) if ch not in busy and ch not in assignments]
     if unknown or profile_errors or not mapping or any(wire(ch) != ch for ch in range(5, 13)):
@@ -171,7 +171,7 @@ def describe(audit):
     lines = [f"{audit['variant'] or '?'} {audit['version'] or '?'} · API {audit['api'] or '?'} · "
              f"PID #{audit['pid_profile'] + 1} · активны в STATUS: {', '.join(audit['active']) or '—'}"]
     if audit["conflicts"]:
-        lines.append("Конфликт: " + " ".join(audit["conflicts"]) + " Сверьте «Связь» и Modes.")
+        lines.append("Конфликт: " + " ".join(audit["conflicts"]) + " Сверьте вкладку «Связь» с Modes в Betaflight.")
     if audit["unknown"]:
         lines.append("Неизвестно: " + ", ".join(audit["unknown"]) + ". Проверьте вручную в Betaflight.")
     if not audit["conflicts"] and not audit["unknown"]:
@@ -188,7 +188,7 @@ def describe(audit):
     if audit["adjustments"]:
         lines.append("Adjustments: " + " · ".join(
             f"#{r['function']} CH{r['enable']} → CH{r['control']}" for r in audit["adjustments"]))
-    lines.append("Локальная «Связь»: " + (" · ".join(
+    lines.append("Настройки связи: " + (" · ".join(
         f"CH{ch} {', '.join(names)}" for ch, names in audit["assignments"].items()) or "нет назначений"))
     if audit["candidates"]:
         lines.append("Без прочитанных назначений: " + ", ".join(f"CH{ch}" for ch in audit["candidates"])

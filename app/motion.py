@@ -26,6 +26,7 @@ class Motion:
         self.root = root
         self.enabled = True
         self._active = {}
+        self._scroll_targets = {}
         self._timer = None
 
     def watch(self, widget, draw):
@@ -43,6 +44,7 @@ class Motion:
 
     def stop(self, widget):
         self._active.pop(widget, None)
+        self._scroll_targets.pop(widget, None)
         if not self._active:
             self._cancel()
 
@@ -68,9 +70,28 @@ class Motion:
         self._cancel()
         self._tick()  # settle transitions immediately, even when disabling motion
 
+    def scroll(self, canvas, *, pixels=0, position=None):
+        """Combine repeated wheel events without queuing independent timers."""
+        first, last = canvas.yview()
+        visible = last - first
+        if position is None:
+            position = self._scroll_targets.get(canvas, first) + pixels * visible / max(1, canvas.winfo_height())
+        target = max(0, min(1 - visible, position))
+        self._scroll_targets[canvas] = target
+        start = time.perf_counter()
+
+        def move(now, animate):
+            t = min(1, (now - start) / .24) if animate else 1
+            canvas.yview_moveto(target + (first - target) * (1 - t) ** 3)
+            return t < 1
+
+        self.run(canvas, move)
+
     def close(self):
+        self.enabled = False
         self._cancel()
         self._active.clear()
+        self._scroll_targets.clear()
 
 
 class Shimmer(tk.Canvas):

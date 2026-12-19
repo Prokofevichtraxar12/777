@@ -55,12 +55,12 @@ class QueueTests(unittest.TestCase):
         app._step_done(True, "TX — готово")
         rx.assert_not_called()
         self.assertFalse(app.operation_pending)
-        app.status.configure.assert_called_with(text="● отменено", text_color=theme.DANGER)
+        app.status.configure.assert_called_with(text="● Операция отменена", text_color=theme.DANGER)
 
         self.start(rx)
         app._step_done(True, "RX — готово")
         rx.assert_called_once()
-        app.status.configure.assert_called_with(text="● готов", text_color=theme.SUCCESS)
+        app.status.configure.assert_called_with(text="● Операция завершена", text_color=theme.SUCCESS)
 
     def test_idle_lock_cancels_the_queue_but_does_not_hide_step_failures(self):
         app = self.app
@@ -76,13 +76,13 @@ class QueueTests(unittest.TestCase):
                 pending.assert_not_called()
                 self.assertFalse(app.operation_pending)
                 app.status.configure.assert_called_with(
-                    text="● отменено" if ok else "● ошибка", text_color=theme.DANGER)
+                    text="● Операция отменена" if ok else "● Ошибка · откройте консоль", text_color=theme.DANGER)
 
     def test_lock_during_final_step_does_not_cancel_completed_work(self):
         self.start(Mock(return_value=True))
         self.app.lock_vault()
         self.app._step_done(True, "RX — готово")
-        self.app.status.configure.assert_called_with(text="● готов", text_color=theme.SUCCESS)
+        self.app.status.configure.assert_called_with(text="● Операция завершена", text_color=theme.SUCCESS)
 
 
 class SaveTests(unittest.TestCase):

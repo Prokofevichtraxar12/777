@@ -110,3 +110,61 @@ class DesktopVisualTests(unittest.TestCase):
         self.assertFalse(app.progress.winfo_viewable())
         self.assertEqual(app.progress.total, 0)
         self.assertEqual(app.status.cget("text_color"), theme.DANGER)
+
+    def test_demo_animation_is_independent_of_the_reader_and_stops_on_exit(self):
+        app = self.app
+        app._show("bench")
+        bench = app.pages["bench"]
+        app.update()
+        with patch("bench_page.serial.Serial") as serial, patch("bench_page.time.monotonic_ns", return_value=0) as clock:
+            bench.start_demo()
+            app.update_idletasks()
+            self.assertTrue(bench.progress.winfo_viewable())
+            self.assertEqual((bench.progress.step, bench.progress.total), (1, 3))
+            self.assertEqual(bench.stop_button.cget("state"), "normal")
+            app.effects.toggle()
+            self.assertTrue(bench.active)
+            for ms in (750, 970):
+                clock.return_value = ms * 1_000_000
+                bench.after_cancel(bench.timer)
+                bench._tick()
+            self.assertEqual(bench.progress.step, 2)
+            self.assertIsNone(app.motion._timer)
+            app._show("devices")
+            app.update_idletasks()
+            self.assertFalse(bench.active)
+            self.assertIsNone(bench.timer)
+            self.assertFalse(bench.progress.winfo_viewable())
+            self.assertEqual(bench.progress.total, 0)
+            self.assertIsNone(bench.report)
+            serial.assert_not_called()
+
+    def test_resize_preserves_draft_and_uart_wifi_choices(self):
+        app = self.app
+        app.effects.toggle()
+        catalog = app.pages["devices"]
+        flash = catalog.flash
+        flash.port_vars["tx12"].set("COM11")
+        flash.method_vars["sb_nano"].set("Wi-Fi")
+        flash.addr_vars["sb_nano"].set("10.0.0.2")
+        catalog.review()
+        for width in (880, 1320, 880):
+            app.geometry(f"{width}x640")
+            app.update()
+            self.assertTrue(flash.port_boxes["tx12"].winfo_viewable())
+            self.assertFalse(flash.addr_entries["tx12"].winfo_viewable())
+            self.assertTrue(flash.addr_entries["sb_nano"].winfo_viewable())
+            self.assertFalse(flash.port_boxes["sb_nano"].winfo_viewable())
+            self.assertEqual(flash.address("sb_nano"), "10.0.0.2")
+            self.assertEqual(flash.selected_port("tx12"), "COM11")
+        app._show("link")
+        link = app.pages["link"]
+        link.callsign_var.set("Draft")
+        link.b1min.set(2420)
+        values = link.collect()
+        app.geometry("1320x800")
+        app.update()
+        self.assertEqual(link.collect(), values)
+        self.assertEqual(values["band1_min"], 2420)
+        self.assertEqual(values["callsign"], "Draft")
+        self.assertFalse(app.cfg)

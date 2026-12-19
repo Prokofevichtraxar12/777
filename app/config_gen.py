@@ -78,7 +78,7 @@ def radio_plan(cfg):
 def validate(cfg):
     errors = validate_public(cfg)
     if not cfg.get("binding_phrase", "").strip():
-        errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")
+        errors.append("Выберите ключ привязки в хранилище.")
     return errors
 
 
@@ -93,7 +93,7 @@ def validate_public(cfg):
         errors.append("CUSTOM_FREQ2: включите управление частотами.")
     bind = cfg.get("binding_rate", 50)
     if type(bind) is not int or bind not in BIND_RATES:
-        errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц")
+        errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц.")
     for ch, labels in switch_assignments(cfg).items():
         if cfg.get("snapshot") and ch == 9 and ("AUTO_TUNE" in labels or "CUSTOM_FREQ2" in labels):
             errors.append("SNAPSHOT: CH9 двухпозиционный. Выберите другой канал для управления частотами.")
@@ -104,24 +104,24 @@ def validate_public(cfg):
             errors.append(f"CH{ch}: конфликт {', '.join(labels)}. Выберите разные переключатели.")
     callsign = cfg.get("callsign", "").strip()
     if callsign and not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", callsign):
-        errors.append("Позывной: до 16 символов, латиница, цифры, _ и -")
+        errors.append("Позывной: не более 16 символов. Допустимы латинские буквы, цифры, дефис и подчёркивание.")
     if not 0 <= int(cfg.get("disconnect_sec", 0)) <= 600:
-        errors.append("DISCONNECT: таймаут должен быть 0..600 с")
+        errors.append("DISCONNECT: задайте таймаут от 0 до 600 с.")
     if cfg.get("autotune_enabled", True):
         ch = int(cfg.get("autotune_channel", 17))
         if not 0 <= ch <= 32:
-            errors.append("AUTO_TUNE: канал должен быть 0..32 (17..32 = всегда авто)")
+            errors.append("AUTO_TUNE: выберите CH6–12, 0 для базы или 17–32 для постоянного автоподбора.")
         bands = []
         for band in (1, 2):
             fmin = int(cfg.get("band%d_min" % band, GRID_MIN if band == 1 else 0))
             fmax = int(cfg.get("band%d_max" % band, GRID_MAX if band == 1 else 0))
             if (fmin == 0 and fmax == 0):
                 if band == 1:
-                    errors.append("AUTO_TUNE: основной поддиапазон обязателен")
+                    errors.append("AUTO_TUNE: задайте основную полосу.")
                 continue
             if not GRID_MIN <= fmin < fmax <= GRID_MAX:
-                errors.append(f"AUTO_TUNE: поддиапазон {band} вне {GRID_MIN}..{GRID_MAX} МГц "
-                              "или min >= max")
+                errors.append(f"AUTO_TUNE: задайте полосу {band} в пределах {GRID_MIN}–{GRID_MAX} МГц. "
+                              "Начальная частота должна быть ниже конечной.")
                 continue
             bands.append((fmin, fmax))
         low, high = int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))
@@ -130,49 +130,50 @@ def validate_public(cfg):
         for fmin, fmax in bands:
             bins = _subbands(fmin, fmax, narrow)
             if not bins:
-                errors.append(f"AUTO_TUNE: нет центров каналов в {fmin}–{fmax} МГц")
+                errors.append(f"AUTO_TUNE: нет центров каналов в полосе {fmin}–{fmax} МГц.")
             subbands.update(bins)
         if len(subbands) < 4:
-            errors.append("AUTO_TUNE: выберите не менее 4 из 24 поддиапазонов вместе с SYNC")
+            errors.append("AUTO_TUNE: выберите не менее 4 из 24 поддиапазонов вместе с SYNC.")
         if cfg.get("dual_enabled"):
             if not ch:
                 errors.append("CUSTOM_FREQ2: выберите CH6–12 или 17 для постоянного чередования.")
             if low or high:
-                errors.append("CUSTOM_FREQ2: задайте полосы 1 и 2, отдельную базу оставьте 0,0.")
+                errors.append("CUSTOM_FREQ2: задайте полосы 1 и 2. В обоих полях базы оставьте 0.")
             if len(bands) != 2 or max(a for a, _ in bands) < min(b for _, b in bands):
                 errors.append("CUSTOM_FREQ2: нужны две непересекающиеся полосы.")
             elif any(len({SYNC_BIN} | _subbands(a, b, narrow)) < 4 for a, b in bands):
                 errors.append("CUSTOM_FREQ2: каждой полосе нужны 4 поддиапазона вместе с SYNC.")
         if low or high:
             if not GRID_MIN <= low < high <= GRID_MAX:
-                errors.append(f"CUSTOM_FREQ: укажите границы в {GRID_MIN}..{GRID_MAX} МГц или 0,0")
+                errors.append(f"CUSTOM_FREQ: укажите границы в пределах {GRID_MIN}–{GRID_MAX} МГц "
+                              "или оставьте оба поля нулевыми.")
             elif len({SYNC_BIN} | _subbands(low, high, narrow)) < 4:
-                errors.append("CUSTOM_FREQ: нужно не менее 4 поддиапазонов вместе с SYNC")
+                errors.append("CUSTOM_FREQ: нужно не менее 4 поддиапазонов вместе с SYNC.")
     if cfg.get("relay_enabled"):
         led_ch = int(cfg.get("relay_led_channel", 8))
         if not 6 <= led_ch <= 12:
-            errors.append("RELAY: выберите канал LED CH6..CH12")
+            errors.append("RELAY: выберите канал светодиода из диапазона CH6–12.")
         count, position = divmod(int(cfg.get("relay_led_pos", 31)), 10)
         if cfg.get("snapshot") and count != (2 if led_ch == 9 else 3):
             errors.append("SNAPSHOT: укажите для RELAY два положения на CH9, три на остальных AUX.")
         if not (1 <= count <= 9 and 1 <= position <= count):
-            errors.append("RELAY: неверная позиция LED (например, 31, 32 или 33 для трёх положений)")
+            errors.append("RELAY: неверный код положения. Для трёх положений укажите 31, 32 или 33.")
         if int(cfg.get("relay_led_mode", 0)) not in (0, 1):
-            errors.append("RELAY: инверсия должна быть 0 или 1")
+            errors.append("RELAY: для инверсии допустимы только 0 или 1.")
     if cfg.get("failsafe_enabled"):
         errors.append(LEGACY_FAILSAFE_WARNING)
     if cfg.get("txpower_enabled"):
         tp_ch = int(cfg.get("txpower_channel", 12))
         if not 6 <= tp_ch <= 16:
-            errors.append("TX_POWER: выберите канал управления CH6..CH16")
+            errors.append("TX_POWER: выберите канал управления из диапазона CH6–16.")
         values = [int(cfg.get("txpower_p%d" % i, 0)) for i in range(1, 7)]
         used = values.index(0) if 0 in values else len(values)
         if used < 2:
-            errors.append("TX_POWER: нужно минимум два ненулевых значения подряд")
+            errors.append("TX_POWER: задайте как минимум два ненулевых значения подряд.")
         if any(values[used:]):
-            errors.append("TX_POWER: после первого нуля остальные позиции должны быть нулевыми")
+            errors.append("TX_POWER: после первого нуля все значения должны быть нулевыми.")
         if any(abs(value) > TX_POWER_LIMIT for value in values):
-            errors.append(f"TX_POWER: значение вне диапазона -{TX_POWER_LIMIT}..{TX_POWER_LIMIT} мВт")
+            errors.append(f"TX_POWER: укажите значение от −{TX_POWER_LIMIT} до {TX_POWER_LIMIT} мВт.")
     return errors
 
 
