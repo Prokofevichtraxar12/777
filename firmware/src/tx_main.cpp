@@ -99,6 +99,7 @@ static volatile bool ModelUpdatePending;
 
 #if defined(ZARNITSA_SLOW_LINK)
 Zarnitsa::RateRequest operatorRate;
+static Zarnitsa::RatioRecovery ratioRecovery;
 static Zarnitsa::ModelRate modelRate;
 static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
 static uint32_t pairSessionMs; // exclude RX reports from an earlier link/model
@@ -117,7 +118,8 @@ bool Zarnitsa::readPairStats(PairStatsFrame &frame)
 
 bool ICACHE_RAM_ATTR RateLinkReady()
 {
-  if (connectionState != connected || !connectionHasModelMatch || InBindingMode || ModelUpdatePending || !handset)
+  if (connectionState != connected || !connectionHasModelMatch || InBindingMode || ModelUpdatePending ||
+      ratioRecovery.pending() || !handset)
     return false;
 #if defined(ZARNITSA_SESSION_LINK)
   // At 1:16 the first downlink belongs to the session handshake. Never
@@ -419,7 +421,9 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
 #if defined(ZARNITSA_SLOW_LINK)
         if (otaPktPtr->std.autotune.kind == Zarnitsa::rateReadyKind)
         {
-          if (RateLinkReady() && !isArmed)
+          if (ratioRecovery.pending())
+            ratioRecovery.confirm(otaPktPtr->std.autotune.applyNonce, OtaNonce);
+          else if (RateLinkReady() && !isArmed)
             operatorRate.confirm(otaPktPtr->std.autotune.applyNonce, OtaNonce);
           break;
         }
@@ -485,6 +489,9 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
     // Delay going into disconnected state when the TLM ratio increases
     if (connectionState == connected && ExpressLRS_currTlmDenom > newTlmDenom)
       LastTLMpacketRecv_Ms = SyncPacketLastSent;
+#if defined(ZARNITSA_SLOW_LINK)
+    ratioRecovery.changed(ExpressLRS_currTlmDenom, newTlmDenom);
+#endif
     ExpressLRS_currTlmDenom = newTlmDenom;
   }
 
@@ -746,7 +753,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   const bool wideRC = !InBindingMode && !firmwareOptions.is_airport && OtaSwitchModeCurrent == smWideOr8ch;
   const bool timed = connectionState == connected && !InBindingMode && !firmwareOptions.is_airport &&
                      !dontSendChannelData && ExpressLRS_currTlmDenom >= 4;
-  if ((timed && !Zarnitsa::serviceSlot(OtaNonce, ExpressLRS_currTlmDenom)) ||
+  const bool recover = timed && !isArmed && NextPacketIsDataUl &&
+                       ratioRecovery.due(OtaNonce, ExpressLRS_currTlmDenom);
+  if ((timed && !recover && !Zarnitsa::serviceSlot(OtaNonce, ExpressLRS_currTlmDenom)) ||
       reserveSync || Zarnitsa::reserveWideRc(OtaNonce, ExpressLRS_currTlmDenom, wideRC,
                                             connectionState == disconnected && FHSSonSyncChannel()))
     NextPacketIsDataUl = false;
@@ -760,7 +769,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   const bool mapPending = false;
 #endif
   const bool canNegotiate = allowSpam && !dontSendChannelData && !isArmed && RateLinkReady() && !syncSpamCounter;
-  const bool poll = canNegotiate && !mapPending && operatorRate.startPoll(OtaNonce);
+  const bool poll = recover || (canNegotiate && !mapPending && operatorRate.startPoll(OtaNonce));
   const uint8_t requested = canNegotiate ? operatorRate.waiting(mapPending) : Zarnitsa::rateCount;
   const bool rateSync = requested < Zarnitsa::rateCount;
 #else
@@ -777,6 +786,8 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
 #if defined(ZARNITSA_SLOW_LINK)
     otaPkt.std.sync.ratePoll = poll;
+    if (recover && ratioRecovery.pending())
+      ratioRecovery.poll(OtaNonce);
     if (rateSync)
       otaPkt.std.sync.rfRateEnum = get_elrs_airRateConfig(requested)->enum_rate;
 #endif

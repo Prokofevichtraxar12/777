@@ -147,6 +147,42 @@ public:
 };
 
 #if defined(TARGET_TX) || defined(UNIT_TEST)
+// If RX missed a move from 1:4 to 1:8, *every* new service slot falls
+// inside its old downlink. An ordinary downlink is not an acknowledgement:
+// multiples of eight still work. Reuse the disarmed SYNC echo on an odd
+// uplink common to all ratios. Never spend odd slots in steady state.
+class RatioRecovery
+{
+    static constexpr uint32_t retry = 1, sent = 0x100;
+    std::atomic<uint32_t> state{0};
+
+public:
+    bool pending() const { return state.load() != 0; }
+
+    void changed(uint8_t previous, uint8_t next)
+    {
+        if (previous != next)
+            state.store(next >= 4 && ((previous > 1 && next > previous) || pending()) ? retry : 0);
+    }
+
+    bool due(uint8_t nonce, uint8_t denom) const
+    {
+        const uint32_t value = state.load();
+        // Pick a phase where normal service cannot occupy the prior uplink.
+        return (nonce & 3) == (denom == 4 ? 1 : 3) &&
+               (value == retry || (value >= sent && uint8_t(nonce - value) >= pollWindow));
+    }
+
+    void poll(uint8_t nonce) { state.store(sent | nonce); }
+
+    void confirm(uint8_t echo, uint8_t now)
+    {
+        uint32_t expected = sent | echo;
+        if (uint8_t(now - echo) >= 2 && uint8_t(now - echo) < pollWindow)
+            state.compare_exchange_strong(expected, 0);
+    }
+};
+
 // Model Match reads the live ID even before settings are committed. Reject
 // the command before publishing either copy, including the warm-boot ID.
 inline bool selectModel(unsigned id, unsigned count, bool armed, uint8_t &live, int *rtc = nullptr)

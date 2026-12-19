@@ -604,6 +604,49 @@ static void testRateSelection()
 static void testMissedDisarm()
 {
     using namespace Zarnitsa;
+    for (uint8_t oldRatio : {2, 4, 8, 16})
+    for (uint8_t ratio : {2, 4, 8, 16})
+    for (unsigned start = 0; start < 256; ++start)
+    {
+        RatioRecovery recovery;
+        recovery.changed(oldRatio, ratio); // RX missed the first SYNC
+        assert(recovery.pending() == (ratio > oldRatio));
+        if (!recovery.pending())
+            continue;
+        RateReadiness receiver;
+        unsigned attempts = 0;
+        uint8_t echo;
+        bool maySend = false;
+        for (unsigned i = 1; i < 160 && recovery.pending(); ++i)
+        {
+            const uint8_t nonce = start + i;
+            if (nonce % ratio == 0)
+            {
+                if (receiver.reply(nonce, echo) && attempts >= 3) // drop first echo too
+                {
+                    recovery.confirm(echo + 1, nonce);
+                    assert(recovery.pending());
+                    recovery.confirm(echo, nonce);
+                }
+                continue;
+            }
+            if (maySend && recovery.due(nonce, ratio))
+            {
+                assert(nonce % oldRatio && nonce % 2);
+                recovery.poll(nonce);
+                if (++attempts > 1) receiver.poll(nonce); // drop first retry
+                maySend = false;
+            }
+            else if (maySend && serviceSlot(nonce, ratio))
+                maySend = false;
+            else
+            {
+                maySend = true;
+                receiver.receivedRC(false, true);
+            }
+        }
+        assert(attempts == 3 && !recovery.pending());
+    }
     assert(!handsetReady(0, 50000)); // no handset frame yet
     assert(handsetReady(1, 1000001) && !handsetReady(1, 1000002));
     assert(handsetReady(UINT32_MAX - 49, 50)); // micros() wrapped
