@@ -25,7 +25,7 @@ class RadioOptionsPanel extends LitElement {
         const current = active ?? defaults
         const next = saved ?? defaults
         return html`
-            <div class="mui-panel mui--text-title">Zarnitsa · AutoTune</div>
+            <div class="mui-panel mui--text-title">Зарница 1 · AUTO_TUNE</div>
             <form class="mui-panel mui-form" @submit=${this.save}>
                 <p><b>TX and RX must use the same grid and settings or the link may fail.</b>
                     Save on both modules while disarmed. Changes apply only after reboot.</p>

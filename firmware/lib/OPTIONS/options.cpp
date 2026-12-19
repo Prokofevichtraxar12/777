@@ -13,12 +13,21 @@ const char version[] = "1.2.3";
 const char version[] = {LATEST_VERSION, 0};
 #endif
 
+// Keep the mDNS hostnames used by PlatformIO network uploads.
 #if defined(TARGET_TX)
 const char *wifi_hostname = "elrs_tx";
+#if defined(ZARNITSA_SLOW_LINK)
+const char *wifi_ap_ssid = "Zarnitsa TX";
+#else
 const char *wifi_ap_ssid = "ExpressLRS TX";
+#endif
 #else
 const char *wifi_hostname = "elrs_rx";
+#if defined(ZARNITSA_SLOW_LINK)
+const char *wifi_ap_ssid = "Zarnitsa RX";
+#else
 const char *wifi_ap_ssid = "ExpressLRS RX";
+#endif
 #endif
 const char *wifi_ap_password = "expresslrs";
 const char *wifi_ap_address = "10.0.0.1";

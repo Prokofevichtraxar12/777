@@ -51,9 +51,9 @@ class RxOptionsPanel extends LitElement {
                     </div>
                     <h2>Model Match</h2>
                     Model Match is used to prevent accidentally selecting the wrong model in the handset and flying with an
-                    unexpected handset or ELRS configuration. When enabled, Model Match restricts this receiver to only
+                    unexpected handset or radio configuration. When enabled, Model Match restricts this receiver to only
                     connect fully with the specific Receiver ID below. Set the transmitter's Receiver ID in EdgeTX's model
-                    settings, and enable Model Match in the ExpressLRS lua.
+                    settings, and enable Model Match in the radio's Lua tool.
                     <br/>
                     <div class="mui-checkbox">
                         <input id="modelMatch" type='checkbox'

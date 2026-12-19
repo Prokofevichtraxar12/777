@@ -58,8 +58,8 @@ class WifiPanel extends LitElement {
                 </div>
                 <p>
                     Here you can join a network, and save it as your Home network. When you enable WiFi in range of your
-                    Home network, ExpressLRS will automatically connect to it. In Access Point (AP) mode, the network
-                    name is ExpressLRS TX or ExpressLRS RX.
+                    Home network, the module will automatically connect to it. In Access Point (AP) mode,
+                    use the network name shown by your module.
                     Leave the password blank to keep it for the same home network. To remove it, forget the network first.
                 </p>
                 <form id="sethome" class="mui-form" method="post" @submit="${this._setupNetwork}">

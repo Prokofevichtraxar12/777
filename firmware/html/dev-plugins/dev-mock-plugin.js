@@ -37,7 +37,7 @@ export function devMockPlugin() {
             product_name: 'ELRS Mock Device',
             lua_name: "ELRS+PWM 2400RX",
             uidtype: 'Flashed',
-            ssid: 'ExpressLRS TX',
+            ssid: FEATURES.IS_TX ? 'Zarnitsa TX' : 'Zarnitsa RX',
             mode: 'AP',
             wifi_dbm: -60,
             custom_hardware: true,
@@ -46,7 +46,7 @@ export function devMockPlugin() {
             reg_domain_low: 'EU868',
             reg_domain_high: 'CE_LBT',
             target: "Unified_ESP32_LR1121",
-            version: "25.0.0",
+            version: "Zarnitsa 1",
             "git-commit": "3468759",
             "module-type": FEATURES.IS_TX ? "TX" : "RX",
             "radio-type": FEATURES.HAS_SX128X ? "SX128X" : (FEATURES.HAS_LR1121 ? "LR1121" : "SX127X"),
@@ -255,7 +255,7 @@ export function devMockPlugin() {
                     if (networkQueryCount <= 3) {
                         return sendStatus(res, 204)
                     }
-                    return sendJSON(res, ['ExpressLRS TX', 'MockHomeWiFi', 'OfficeNet'])
+                    return sendJSON(res, ['Zarnitsa TX', 'MockHomeWiFi', 'OfficeNet'])
                 }
                 if (method === 'POST' && (url === '/options' || url === '/options.json')) {
                     return readBody().then(() => sendText(res, 'Options saved'))
