@@ -475,9 +475,9 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 
     alreadyTLMresp = true;
 #if defined(ZARNITSA_SLOW_LINK)
-    // TX skips this slot even during acquisition. Exclude it from LQ, but
-    // do not signal a usable link to the operator until timing is locked.
-    if (connectionState != connected)
+    // TX skips this slot even during acquisition. Do not signal a usable
+    // link before timing lock or start a long reply while changing SF.
+    if (connectionState != connected || ExpressLRS_nextAirRateIndex != ExpressLRS_currAirRate_Modparams->index)
         return true;
 #endif
 
@@ -823,10 +823,16 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
 #if defined(ZARNITSA_SLOW_LINK)
     // Tick now falls inside a packet. Read RSSI before changing frequency,
     // in the short gap following the completed uplink.
-    if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport &&
-        Zarnitsa::quietWindow(micros() - PFDloop.getIntEventTime(), ExpressLRS_currAirRate_Modparams->interval,
-                              ExpressLRS_currAirRate_RFperfParams->TOA, lastPacketWasTelemetry))
-        AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
+    if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport)
+    {
+        // Anchor the guard to actual RX_DONE when available, otherwise
+        // to the predicted boundary. An early TOCK only shortens the gap used.
+        const uint32_t boundary = PFDloop.hasResult() ? PFDloop.getExtEventTime() : PFDloop.getIntEventTime();
+        const int32_t late = int32_t(micros() - boundary);
+        if (late >= -500 && Zarnitsa::quietWindow(late > 0 ? late : 0, ExpressLRS_currAirRate_Modparams->interval,
+                                                ExpressLRS_currAirRate_RFperfParams->TOA, lastPacketWasTelemetry))
+            AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
+    }
 #endif
     // Tick clears alreadyTLMresp and leaves the LQ bit unchanged for a
     // downlink. Remember the previous Tock's decision across that Tick.
@@ -1671,6 +1677,9 @@ static void setupRadio()
     Radio.TXdoneCallback = &TXdoneISR;
 
     scanIndex = config.GetRateInitialIdx();
+#if defined(ZARNITSA_SLOW_LINK)
+    scanIndex = Zarnitsa::validRate(scanIndex);
+#endif
     for (int i=0 ; i<RATE_MAX ; i++)
     {
         if (isSupportedRFRate(scanIndex))
@@ -1707,6 +1716,9 @@ static void cycleRfMode(unsigned long now)
 #if defined(ZARNITSA_SLOW_LINK)
     // A missed old-rate announcement must not lock us to that SF forever.
     // After an armed loss stay on the last known waveform for fast recovery.
+    // A config commit earlier in this loop may have restarted the dwell
+    // after the caller captured `now`.
+    now = millis();
     if (!Zarnitsa::scanDue(now - RFmodeLastCycled, ExpressLRS_currAirRate_Modparams->interval,
                            connectionState == disconnected, InBindingMode, isArmed))
         return;
