@@ -657,7 +657,7 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
     return;
 
 #if defined(ZARNITSA_SLOW_LINK)
-  // All three rates use the same OTA format, antenna mode and PHY.
+  // All three rates use the same OTA format and antenna mode, but different SF.
   // Do not stage a model write or a deferred callback that can outlive ARM.
   const bool linked = RateLinkReady();
   setWarningFlag(LUA_FLAG_WARNING1, !linked);

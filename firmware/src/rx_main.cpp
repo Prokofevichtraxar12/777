@@ -307,17 +307,18 @@ void ICACHE_RAM_ATTR getRFlinkInfo()
 
 void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    auto *const ModParams = bindMode ? &ZarnitsaBindMod : get_elrs_airRateConfig(index);
+    auto *const RFperf = bindMode ? &ZarnitsaBindPerf : get_elrs_RFperfParams(index);
+#else
     expresslrs_mod_settings_s *const ModParams = get_elrs_airRateConfig(index);
     expresslrs_rf_pref_params_s *const RFperf = get_elrs_RFperfParams(index);
+#endif
 
     // Binding always uses invertIQ
     bool invertIQ = bindMode || (UID[5] & 0x01);
 
     uint32_t interval = ModParams->interval;
-#if defined(ZARNITSA_SLOW_LINK)
-    if (bindMode)
-        interval = Zarnitsa::bindingUs;
-#endif
 #if defined(DEBUG_FREQ_CORRECTION) && defined(RADIO_SX128X)
     interval = interval * 12 / 10; // increase the packet interval by 20% to allow adding packet header
 #endif
@@ -465,12 +466,6 @@ void ICACHE_RAM_ATTR LinkStatsToOta(OTA_LinkStats_s * const ls)
 
 bool ICACHE_RAM_ATTR HandleSendDataDl()
 {
-#if defined(ZARNITSA_SLOW_LINK)
-    // TX uses the first valid downlink to enable manual rate selection.
-    // A decoded SYNC alone does not yet mean RX has a stable timing lock.
-    if (connectionState != connected)
-        return false;
-#endif
     uint8_t modresult = OtaNonce % ExpressLRS_currTlmDenom;
 
     if ((connectionState == disconnected) || (ExpressLRS_currTlmDenom == 1) || (alreadyTLMresp == true) || (modresult != 0) || !teamraceHasModelMatch)
@@ -478,12 +473,17 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         return false; // don't bother sending tlm if disconnected or TLM is off
     }
 
+    alreadyTLMresp = true;
+#if defined(ZARNITSA_SLOW_LINK)
+    // TX skips this slot even during acquisition. Exclude it from LQ, but
+    // do not signal a usable link to the operator until timing is locked.
+    if (connectionState != connected)
+        return true;
+#endif
+
     // ESP requires word aligned buffer
     WORD_ALIGNED_ATTR OTA_Packet_s otaPkt = {0};
     WORD_ALIGNED_ATTR OTA_Packet_s otaPktGemini = {0};
-#if !defined(ZARNITSA_SLOW_LINK)
-    alreadyTLMresp = true;
-#endif
     bool sendGeminiBuffer = false;
 
     bool tlmQueued = false;
@@ -688,16 +688,6 @@ void ICACHE_RAM_ATTR updatePhaseLock()
 
 void ICACHE_RAM_ATTR HWtimerCallbackTick() // this is 180 out of phase with the other callback, occurs mid-packet reception
 {
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
-    // On these profiles Tick is in the quiet part of the *next* hop.
-    // Discard a displaced tick rather than measure our own reply or uplink.
-    if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport)
-    {
-        const uint32_t sinceTock = micros() - PFDloop.getIntEventTime();
-        if (Zarnitsa::quietWindow(sinceTock, ExpressLRS_currAirRate_Modparams->interval))
-            AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
-    }
-#endif
     if (ExpressLRS_currAirRate_Modparams->numOfSends == 1)
     {
         // Save the LQ value before the inc() reduces it by 1
@@ -830,6 +820,14 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     sendImmediateRC();
 
 #if defined(AUTO_TUNE)
+#if defined(ZARNITSA_SLOW_LINK)
+    // Tick now falls inside a packet. Read RSSI before changing frequency,
+    // in the short gap following the completed uplink.
+    if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport &&
+        Zarnitsa::quietWindow(micros() - PFDloop.getIntEventTime(), ExpressLRS_currAirRate_Modparams->interval,
+                              ExpressLRS_currAirRate_RFperfParams->TOA, lastPacketWasTelemetry))
+        AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
+#endif
     // Tick clears alreadyTLMresp and leaves the LQ bit unchanged for a
     // downlink. Remember the previous Tock's decision across that Tick.
     AutoTune_RxSlot(LQCalc.currentIsSet(), lastPacketWasTelemetry);
@@ -847,13 +845,7 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     lastPacketCrcError = false;
     #endif
     #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
-#if defined(ZARNITSA_SLOW_LINK)
-    // A reply is inside the gap, never a replacement for an uplink.
-    lastPacketWasTelemetry = false;
-    UNUSED(tlmSent);
-#else
     lastPacketWasTelemetry = tlmSent;
-#endif
     #else
     UNUSED(tlmSent);
     #endif
@@ -886,6 +878,9 @@ void LostConnection(bool resumeRx)
             hwTimer::stop();
         }
         SetRFLinkRate(ExpressLRS_nextAirRateIndex, false); // also sets to initialFreq
+#if defined(ZARNITSA_SLOW_LINK)
+        RFmodeLastCycled = millis(); // give the last known SF a full dwell first
+#endif
         // If not resumRx, Radio will be left in SX127x_OPMODE_STANDBY / SX1280_MODE_STDBY_XOSC
         if (resumeRx)
         {
@@ -915,8 +910,7 @@ void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
     RFmodeLastCycled = now; // give another 3 sec for lock to occur
 
 #if !defined(ZARNITSA_SLOW_LINK)
-    // The slow profiles all acquire on the same PHY. Persisting a different
-    // initial index here would force a disconnect on the next config commit.
+    // The slow profiles scan without forcing a flash commit on acquisition.
     config.SetRateInitialIdx(ExpressLRS_nextAirRateIndex);
 #endif
     // And stop counting toward binding mode
@@ -1104,20 +1098,9 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     }
 
 #if defined(ZARNITSA_SLOW_LINK)
-    if (proposedRateIdx != ExpressLRS_currAirRate_Modparams->index)
-    {
-        if (connectionState == connected && isArmed)
-            return false;
-        if (connectionState == disconnected && !hwTimer::running && !InBindingMode)
-        {
-            // Same PHY, SYNC already decoded. Set the period before starting
-            // the timer instead of throwing away this rendezvous.
-            ExpressLRS_currAirRate_Modparams = get_elrs_airRateConfig(proposedRateIdx);
-            ExpressLRS_currAirRate_RFperfParams = get_elrs_RFperfParams(proposedRateIdx);
-            hwTimer::updateInterval(ExpressLRS_currAirRate_Modparams->interval);
-            telemBurstValid = false;
-        }
-    }
+    // A different rate needs Radio.Config in the main loop, not just a timer change.
+    if (proposedRateIdx != ExpressLRS_currAirRate_Modparams->index && connectionState == connected && isArmed)
+        return false;
 #endif
 
     LastSyncPacket = now;
@@ -1212,11 +1195,10 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     // the TX's end of the period so telemetry is received by the TX in the correct period. For all others,
     // schedule TOCK to be PACKET_TO_TOCK_SLACK (us) after RX packet reception.
 #if defined(ZARNITSA_SLOW_LINK)
-    // A late TOCK would put Tick *after* the next RX_DONE at 7 and 14 Hz,
-    // making LQCalc treat valid frames as duplicates. Reply in the idle gap.
+    // Leave time to hop before the next preamble. Replies use a full slot.
     constexpr int32_t slack = Zarnitsa::replyDelayUs;
 #else
-    int32_t slack = std::max(ExpressLRS_currAirRate_Modparams->interval - 2 * ExpressLRS_currAirRate_RFperfParams->TOA, (int32_t)PACKET_TO_TOCK_SLACK);
+    int32_t slack = std::max(ExpressLRS_currAirRate_Modparams->interval - 2 * int32_t(ExpressLRS_currAirRate_RFperfParams->TOA), (int32_t)PACKET_TO_TOCK_SLACK);
 #endif
     PFDloop.extEvent(beginProcessing + slack);
 
@@ -1723,14 +1705,19 @@ static void updateTelemetryBurst()
 static void cycleRfMode(unsigned long now)
 {
 #if defined(ZARNITSA_SLOW_LINK)
-    // All three rates share the same rendezvous waveform.
-    return;
-#endif
+    // A missed old-rate announcement must not lock us to that SF forever.
+    // After an armed loss stay on the last known waveform for fast recovery.
+    if (!Zarnitsa::scanDue(now - RFmodeLastCycled, ExpressLRS_currAirRate_Modparams->interval,
+                           connectionState == disconnected, InBindingMode, isArmed))
+        return;
+    scanIndex = (ExpressLRS_currAirRate_Modparams->index + 1) % RATE_MAX;
+#else
     if (connectionState == connected || connectionState == wifiUpdate || InBindingMode)
         return;
 
     // Actually cycle the RF mode if not LOCK_ON_FIRST_CONNECTION
     if (LockRFmode == false && (now - RFmodeLastCycled) > (cycleInterval * RFmodeCycleMultiplier))
+#endif
     {
         RFmodeLastCycled = now;
         LastSyncPacket = now;           // reset this variable
@@ -1822,8 +1809,9 @@ static void ExitBindingMode()
     // if we're in binding mode
     InBindingMode = false;
 #if defined(ZARNITSA_SLOW_LINK)
-    // There is no rate scanner to restart the radio after a bind.
+    // Leave the dedicated binding waveform immediately.
     SetRFLinkRate(Zarnitsa::defaultRate, false);
+    RFmodeLastCycled = millis();
     Radio.RXnb();
 #endif
     DBGLN("Exiting binding mode");

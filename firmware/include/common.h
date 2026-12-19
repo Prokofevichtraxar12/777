@@ -144,7 +144,7 @@ typedef struct expresslrs_rf_pref_params_s
 {
     uint8_t index;
     int16_t RXsensitivity;                // expected min RF sensitivity
-    uint16_t TOA;                         // time on air in microseconds
+    uint32_t TOA;                         // time on air in microseconds (SF11/12 exceed 65535)
     uint16_t DisconnectTimeoutMs;         // Time without a packet before receiver goes to disconnected (ms)
     uint16_t RxLockTimeoutMs;             // Max time to go from tentative -> connected state on receiver (ms)
     uint16_t SyncPktIntervalDisconnected; // how often to send the PACKET_TYPE_SYNC (ms) when there is no response from RX
@@ -292,8 +292,10 @@ extern LR1121Driver Radio;
 #elif defined(RADIO_SX128X)
 #if defined(ZARNITSA_SLOW_LINK)
 #define RATE_MAX 3
-// Same LoRa PHY; binding itself keeps the stock 20 ms period.
+// The index is a placeholder; SetRFLinkRate selects the dedicated SF8 bind profile.
 #define RATE_BINDING RATE_ZARNITSA_24HZ
+extern expresslrs_mod_settings_s ZarnitsaBindMod;
+extern expresslrs_rf_pref_params_s ZarnitsaBindPerf;
 #else
 #define RATE_MAX 10     // 2xFLRC + 2xDVDA + 4xLoRa + 2xFullRes
 #define RATE_BINDING RATE_LORA_2G4_50HZ

@@ -79,24 +79,15 @@ expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
 SX1280Driver Radio;
 
 #if defined(ZARNITSA_SLOW_LINK)
+#include "zarnitsa_profiles.h"
 static_assert(RATE_MAX == Zarnitsa::rateCount, "Invalid profile count");
-static constexpr expresslrs_mod_settings_s slowProfile(uint8_t index, expresslrs_RFrates_e rate, uint8_t hz)
-{
-    return {index, RadioBandMod::Combined::LORA_2G4, rate, SX1280_LORA_BW_0800, SX1280_LORA_SF8,
-            SX1280_LORA_CR_LI_4_8, 12, TLM_RATIO_1_4, Zarnitsa::hopInterval,
-            (int32_t)Zarnitsa::periodUs(hz), OTA4_PACKET_SIZE, 1};
-}
+expresslrs_mod_settings_s ZarnitsaBindMod = Zarnitsa::bind.mod;
+expresslrs_rf_pref_params_s ZarnitsaBindPerf = Zarnitsa::bind.perf;
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
-    slowProfile(0, RATE_ZARNITSA_24HZ, 24),
-    slowProfile(1, RATE_ZARNITSA_14HZ, 14),
-    slowProfile(2, RATE_ZARNITSA_7HZ, 7)
+    Zarnitsa::rate24.mod, Zarnitsa::rate14.mod, Zarnitsa::rate7.mod
 };
-
-// Same PHY and sensitivity as 50 Hz. Slower slots do not imply extra RF gain.
 expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
-    {0, -115, Zarnitsa::airtimeUs, 4000, 2500, 0, 5000, SNR_SCALE(-1), SNR_SCALE(6.5)},
-    {1, -115, Zarnitsa::airtimeUs, 4000, 2500, 0, 5000, SNR_SCALE(-1), SNR_SCALE(6.5)},
-    {2, -115, Zarnitsa::airtimeUs, 4000, 2500, 0, 5000, SNR_SCALE(-1), SNR_SCALE(6.5)}
+    Zarnitsa::rate24.perf, Zarnitsa::rate14.perf, Zarnitsa::rate7.perf
 };
 #else
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {

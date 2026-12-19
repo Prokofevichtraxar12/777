@@ -5,16 +5,14 @@
 #include <atomic>
 #endif
 
-// Radio slots, not the rate of fresh RC frames. All three profiles use the
-// same SX1280 LoRa PHY. A receiver can decode SYNC before it knows the period.
+// Radio slots, not the rate of fresh RC frames. Each rate has its own LoRa SF.
 namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 3;
 constexpr uint8_t defaultRate = 0; // 24 Hz
-constexpr uint32_t bindingUs = 20000;
-constexpr uint32_t replyDelayUs = 2000;
-constexpr uint16_t airtimeUs = 10798;
+constexpr uint32_t replyDelayUs = 1000; // RX_DONE to TOCK, before the next preamble
 constexpr uint8_t hopInterval = 2;
+constexpr unsigned group = 10; // maximum non-SYNC hops between rendezvous
 
 constexpr uint8_t validRate(uint8_t index)
 {
@@ -79,19 +77,25 @@ public:
 };
 #endif
 
-constexpr bool quietWindow(uint32_t sinceTock, uint32_t period)
+// At least one complete rendezvous gap, plus margin for a partial frame
+// on entry and for the second slot of a SYNC hop.
+constexpr uint32_t scanDwellMs(uint32_t period)
 {
-    return sinceTock > airtimeUs + 1000U && sinceTock < period - replyDelayUs - airtimeUs - 1000U;
+    return ((group + 3) * hopInterval * period + 999) / 1000;
 }
 
-constexpr uint8_t uplinkNonce(uint8_t current, bool replyWindow, bool binding)
+constexpr bool scanDue(uint32_t elapsedMs, uint32_t period, bool disconnected,
+                       bool binding, bool lockedArmed)
 {
-    return replyWindow || binding ? current : uint8_t(current + 1);
+    return disconnected && !binding && !lockedArmed && elapsedMs >= scanDwellMs(period);
 }
 
-// The reply finishes before the nominal telemetry tick. TX opens the
-// telemetry nonce on TX_DONE, RX can prepare the next hop just after RX_DONE.
-static_assert(2 * airtimeUs + replyDelayUs < periodUs(24), "Not enough time for telemetry");
+// Sample the current channel just after RX_DONE, not halfway through the
+// following packet. Reject displaced TOCKs and the receiver's own TX slots.
+constexpr bool quietWindow(uint32_t sinceTock, uint32_t period, uint32_t airtime, bool telemetry)
+{
+    return !telemetry && airtime + replyDelayUs + sinceTock + 500U < period;
+}
 
 // The OTA hop index is one byte. Two shuffled passes plus rendezvous
 // hops must fit. The wide plan has four evenly spaced centres per 25 MHz.
@@ -115,7 +119,6 @@ constexpr uint32_t lastHz = firstHz + (channels - 1) * stepHz;
 
 // Insert rendezvous hops between groups of ten shuffled channels.
 // Work backwards so no scratch buffer is required or channel skipped.
-constexpr unsigned group = 10;
 constexpr unsigned expanded = channels + (channels - 2) / group;
 constexpr unsigned sequenceLength = 2 * expanded;
 
