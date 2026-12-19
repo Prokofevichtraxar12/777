@@ -48,9 +48,9 @@ def die(msg):
     sys.exit(1)
 
 
-def run(cmd, cwd=None):
+def run(cmd, cwd=None, *, stdin_data=None):
     print('+ %s' % ' '.join(cmd))
-    result = subprocess.run(cmd, cwd=cwd)
+    result = subprocess.run(cmd, cwd=cwd, input=stdin_data)
     if result.returncode != 0:
         die('команда завершилась с кодом %d' % result.returncode)
 
@@ -83,6 +83,7 @@ def build(preset):
     env = PRESETS[preset]['pio_env']
     print('=== Сборка %s (%s) ===' % (preset, PRESETS[preset]['description']))
     run([find_pio(), 'run', '-e', env], cwd=FIRMWARE_DIR)
+    os.environ.pop('ZARNITSA_BINDING_ID', None)
 
     firmware_bin = os.path.join(build_dir(preset), 'firmware.bin')
     if not os.path.isfile(firmware_bin):
@@ -92,8 +93,8 @@ def build(preset):
     run([sys.executable,
          os.path.join('python', 'UnifiedConfiguration.py'),
          '--target', PRESETS[preset]['target'],
-         '--options', options,
-         firmware_bin], cwd=FIRMWARE_DIR)
+         '--options-stdin',
+         firmware_bin], cwd=FIRMWARE_DIR, stdin_data=options.encode('utf-8'))
 
     os.makedirs(OUT_DIR, exist_ok=True)
     out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)

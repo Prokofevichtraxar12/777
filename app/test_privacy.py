@@ -1,0 +1,178 @@
+"""Offline regression tests. All identifiers and vault data are synthetic."""
+
+import contextlib
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+import backend
+import config_gen
+from vault import Vault, VaultError, VaultLocked
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLS = ROOT / "firmware" / "python"
+PHRASE = "synthetic-test-phrase"
+PASSWORD = "testing password only"
+
+
+class OfflineTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.path = self.root / "vault.dat"
+        self.vault = Vault(self.path)
+
+    def test_lock_tampering_and_wrong_password(self):
+        with self.assertRaises(VaultError):
+            self.vault.create("short")
+        self.vault.create(PASSWORD)
+        self.vault.add_key("first", PHRASE)
+        blob = self.path.read_bytes()
+        self.assertNotIn(PHRASE.encode(), blob)
+        if os.name == "posix":
+            self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+        with self.assertRaises(VaultError):
+            self.vault.create(PASSWORD)
+        self.vault.lock()
+        with self.assertRaises(VaultLocked):
+            self.vault.keys()
+        self.vault.open(PASSWORD)
+        self.assertEqual(self.vault.keys()[0]["phrase"], PHRASE)
+        with self.assertRaises(VaultError):
+            self.vault.open("wrong")
+        self.assertFalse(self.vault.is_open)
+        self.path.write_bytes(blob[:-1] + bytes([blob[-1] ^ 1]))
+        with self.assertRaises(VaultError):
+            self.vault.open(PASSWORD)
+        self.assertFalse(self.vault.is_open)
+
+    def test_legacy_migration_and_failed_save(self):
+        salt, nonce = os.urandom(16), os.urandom(12)
+        key = hashlib.pbkdf2_hmac("sha256", b"old", salt, 300000)
+        records = [{"phrase": PHRASE, "label": "old", "created": 1}]
+        plain = json.dumps({"magic": "MILVAULT1", "keys": records}).encode()
+        blob = b"MILV" + salt + nonce + AESGCM(key).encrypt(nonce, plain, None)
+        self.path.write_bytes(blob)
+        self.vault.open("old")
+        self.assertTrue(self.vault.legacy)
+        with patch("os.replace", side_effect=OSError), self.assertRaises(OSError):
+            self.vault.delete_key(0)
+        self.assertEqual(self.path.read_bytes(), blob)
+        self.assertEqual(self.vault.keys(), records)
+        self.assertEqual(list(self.root.iterdir()), [self.path])
+        self.vault.change_passphrase(PASSWORD)
+        self.assertFalse(self.vault.legacy)
+        self.vault.open(PASSWORD)
+        self.assertEqual(self.vault.keys(), records)
+        with self.assertRaises(VaultError):
+            self.vault.open("old")
+
+    def _run_flags(self, binding_id=""):
+        env = {"PIOENV": "test", "ENV": {"ZARNITSA_BINDING_ID": binding_id}}
+        class BuildEnv(dict):
+            def Append(self, **values):
+                self.update(values)
+
+            def GetOption(self, option):
+                return False
+
+        env = BuildEnv(env)
+        output = io.StringIO()
+        with (contextlib.chdir(self.root / "firmware"), contextlib.redirect_stdout(output),
+              patch.dict(os.environ, ZARNITSA_BINDING_ID=binding_id),
+              patch.object(sys, "path", [str(TOOLS), *sys.path])):
+            runpy.run_path(str(TOOLS / "build_flags.py"),
+                           init_globals={"Import": lambda _: None, "env": env})
+        return env, output.getvalue()
+
+    def test_build_does_not_persist_phrase_or_print_options(self):
+        work = self.root / "firmware"
+        work.mkdir()
+        (work / "user_defines.txt").write_text('-DHOME_WIFI_PASSWORD="dummy-wifi"\n')
+        path = config_gen.write(self.root, {"binding_phrase": PHRASE})
+        binding_id = config_gen.binding_id(PHRASE)
+        for value in (PHRASE, binding_id):
+            self.assertNotIn(value, Path(path).read_text(encoding="utf-8"))
+        for invalid in ("", "bad-value"):
+            with self.assertRaises(ValueError):
+                self._run_flags(invalid)
+        with patch("os.urandom", return_value=b"123456"):
+            env, output = self._run_flags(binding_id)
+            Path(path).write_text(f'-DMY_BINDING_PHRASE="{PHRASE}"\n')
+            legacy, old_output = self._run_flags()
+        self.assertEqual(env["OPTIONS_JSON"]["uid"], legacy["OPTIONS_JSON"]["uid"])
+        self.assertNotIn("ZARNITSA_BINDING_ID", env["ENV"])
+        for value in (PHRASE, binding_id, "dummy-wifi", "UID bytes:", "build flags:"):
+            self.assertNotIn(value, output + old_output)
+        self.assertFalse(any("MY_UID" in flag for flag in env["BUILD_FLAGS"]))
+
+    def test_runner_filters_private_diagnostics(self):
+        log = []
+        runner = backend.Runner(str(self.root), log.append, Mock())
+        process = Mock(returncode=0, stdout=[
+            "normal\n", "UID bytes: sample\n", "build flags: sample\n",
+            '-DHOME_WIFI_PASSWORD=sample\n', '{"uid": "sample"}\n'])
+        with patch.object(subprocess, "Popen", return_value=process) as popen:
+            runner._worker(["build"], "test", "dummy")
+        self.assertEqual(log, ["normal"])
+        self.assertNotIn("dummy", popen.call_args.args[0])
+
+    def test_flasher_sends_options_outside_command_line(self):
+        flasher = runpy.run_path(str(ROOT / "flasher" / "milflasher.py"))
+        build = flasher["build"]
+        (self.root / "firmware.bin").touch()
+        options = '{"test":"private-sample"}'
+        with (patch.dict(build.__globals__, find_pio=lambda: "pio",
+                         build_dir=lambda _: str(self.root), OUT_DIR=str(self.root),
+                         read_options_json=lambda _: options),
+              patch("subprocess.run", return_value=Mock(returncode=0)) as run,
+              patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()) as log):
+            build("tx12")
+        self.assertNotIn(options, log.getvalue())
+        self.assertNotIn(options, run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["input"], options.encode())
+
+    @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
+    def test_desktop_lock_clears_pending_work_and_private_text(self):
+        import milstudio
+        (self.root / "firmware").mkdir()
+        with (patch.object(milstudio, "app_dir", return_value=str(self.root)),
+              patch.object(backend, "find_repo_root", return_value=str(self.root))):
+            app = milstudio.MilStudio()
+            self.addCleanup(app.destroy)
+            app._show("vault")
+            page = app.pages["vault"]
+            page._pass.insert(0, PASSWORD)
+            with patch("pages.simpledialog.askstring", return_value=PASSWORD):
+                page._unlock()
+            self.assertTrue(app.vault.is_open)
+            page._label.insert(0, "example")
+            page._phrase.insert(0, PHRASE)
+            page._add()
+            link = app.pages["link"]
+            link.save()
+            self.assertNotIn("binding_phrase", app.cfg)
+            self.assertNotIn(PHRASE, (self.root / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(app._ensure_config(), config_gen.binding_id(PHRASE))
+            app._queue.append(Mock())
+            app._last_activity -= milstudio.IDLE_SECONDS + 1
+            app._check_idle()
+            self.assertFalse(app.vault.is_open)
+            self.assertFalse(app._queue)
+            self.assertEqual(link.key_preview.cget("text"), "")
+            self.assertFalse(app._ensure_config())
+
+
+if __name__ == "__main__":
+    unittest.main()
