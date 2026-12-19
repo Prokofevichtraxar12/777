@@ -1,0 +1,56 @@
+// Use the real rate table and LBT path with a deterministic clock and RSSI.
+#include <cassert>
+#include "targets.h"
+#include "POWERMGNT.h"
+
+#define RATE_MAX Zarnitsa::rateCount
+#include "../firmware/src/common.cpp"
+
+static uint32_t nowUs;
+static int8_t sample;
+SX1280Driver::SX1280Driver() = default;
+int8_t SX1280Driver::GetRssiInst(SX12XX_Radio_Number_t radio)
+{
+    assert(radio == SX12XX_Radio_1);
+    return sample;
+}
+
+using POWERMGNT = PowerLevelContainer;
+PowerLevels_e PowerLevelContainer::CurrentPower = PWR_100mW;
+static struct {
+    PowerLevels_e GetPower() const { return POWERMGNT::currPower(); }
+} config;
+
+#define micros() nowUs
+#define delayMicroseconds(us) (nowUs += (us))
+#include "../firmware/lib/LBT/LBT.cpp"
+
+int main()
+{
+    for (uint8_t i = 0; i < RATE_MAX; ++i)
+    {
+        auto *mode = get_elrs_airRateConfig(i);
+        uint8_t decoded;
+        assert(enumRatetoIndex(mode->enum_rate, decoded) && decoded == i);
+        assert(get_elrs_HandsetRate_max(i, 5000) == i);
+        assert(get_elrs_HandsetRate_max(i, 150000) == Zarnitsa::rate3.mod.index);
+        assert(get_elrs_HandsetRate_max(i, 333334) == RATE_MAX);
+
+        ExpressLRS_currAirRate_Modparams = mode;
+        LbtEnableIfRequired();
+        assert(LbtIsEnabled);
+        const uint32_t delays[] = {1330, 2600, 5120, 700, 10240};
+        const int8_t cutoff = mode->enum_rate == RATE_ZARNITSA_3HZ ? -74 : -71;
+        nowUs = UINT32_MAX - 100;
+        LbtCcaTimerStart();
+        const uint32_t start = nowUs;
+        nowUs += 200;
+        sample = cutoff;
+        assert(LbtChannelIsClear(SX12XX_Radio_1) == SX12XX_Radio_NONE);
+        assert(nowUs - start == delays[i]);
+        sample = cutoff - 1;
+        assert(LbtChannelIsClear(SX12XX_Radio_1) == SX12XX_Radio_1);
+        assert(nowUs - start == delays[i]);
+    }
+    puts("Five RF modes: handset limits, CE listen time and bandwidth-dependent thresholds passed");
+}

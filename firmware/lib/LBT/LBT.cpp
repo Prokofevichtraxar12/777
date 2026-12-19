@@ -89,12 +89,10 @@ void LbtEnableIfRequired()
 
 static int8_t ICACHE_RAM_ATTR PowerEnumToLBTLimit(PowerLevels_e txPower, RadioBandMod::Combined radio_type)
 {
-  // Calculated from EN 300 328, adjusted for 800kHz BW for sx1280
+  // Reference LoRa limits for BW800; LbtChannelIsClear accounts for BW406.
   // TL = -70 dBm/MHz + 10*log10(0.8MHz) + 10 × log10 (100 mW / Pout) (Pout in mW e.i.r.p.)
   // This threshold should be offset with a #define config for each HW that corrects for antenna gain,
   // different RF frontends.
-  // TODO: Maybe individual adjustment offset for differences in
-  // rssi reading between bandwidth setting is also necessary when other BW than 0.8MHz are used.
 #if defined(RADIO_LR1121)
   if (radio_type == RadioBandMod::Combined::LORA_2G4 || radio_type == RadioBandMod::Combined::LORA_DUAL)
   {
@@ -192,7 +190,13 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
   int8_t rssiInst1 = -128;
   int8_t rssiInst2 = -128;
   SX12XX_Radio_Number_t clearChannelsMask = SX12XX_Radio_NONE;
-  const int8_t rssiCutOff = PowerEnumToLBTLimit(POWERMGNT::currPower(), ExpressLRS_currAirRate_Modparams->radio_type);
+  int8_t rssiCutOff = PowerEnumToLBTLimit(POWERMGNT::currPower(), ExpressLRS_currAirRate_Modparams->radio_type);
+#if defined(ZARNITSA_SLOW_LINK)
+  // At half the LoRa bandwidth the same power density corresponds to
+  // 10*log10(406.25/812.5) = -3.01 dB less integrated channel power.
+  if (ExpressLRS_currAirRate_Modparams->bw == SX1280_LORA_BW_0400)
+    rssiCutOff -= 3;
+#endif
 
 #if defined(RADIO_LR1121)
   Radio.StartRssiInst(radioNumber);
