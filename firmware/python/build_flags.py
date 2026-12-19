@@ -9,6 +9,7 @@ import re
 import elrs_helpers
 
 build_flags = env.get('BUILD_FLAGS', [])
+radio_ranges = {}
 json_flags = {}
 define = ""
 target_name = env.get('PIOENV', '').upper()
@@ -100,15 +101,15 @@ def process_json_flag(define):
 def check_radio_ranges(name, ranges):
     if "-DZARNITSA_RATES" not in build_flags:
         return
-    # The TX12/Nano grid has 80 centres starting at 2400.4 MHz; SYNC stays
-    # at index 40. Reject an unusable pool instead of silently hopping outside it.
-    bins = {40 * 24 // 80}
+    # Match the actual SX1280 grid and its permanent midpoint SYNC bin.
+    channels = 80 if "-DRegulatory_Domain_EU_CE_2400" in build_flags else 100
+    bins = {channels // 2 * 24 // channels}
     for i, (low, high) in enumerate(ranges):
         if i == 1 and low == high == 0:
             continue
-        if not 2400 <= low < high <= 2480:
-            raise ValueError(f"{name}: expected 2400 <= min < max <= 2480 MHz")
-        bins.update(ch * 24 // 80 for ch in range(low - 2400, high - 2400))
+        if not 2400 <= low < high <= 2500:
+            raise ValueError(f"{name}: expected 2400 <= min < max <= 2500 MHz")
+        bins.update(ch * 24 // channels for ch in range(low - 2400, min(channels, high - 2400)))
     if len(bins) < 4:
         raise ValueError(f"{name}: need at least four sub-bands including SYNC")
 
@@ -133,22 +134,24 @@ def process_build_flag(define):
             # the macro name. The last profile wins over user_defines.txt.
             build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DAUTO_TUNE"]
             if define == "!-DAUTO_TUNE":
+                radio_ranges.pop("AUTO_TUNE", None)
                 return
             parts = re.fullmatch(r'-DAUTO_TUNE="(\d+(?:,\d+){4})"', define)
             if not parts:
                 raise ValueError('Expected -DAUTO_TUNE="ch,min1,max1,min2,max2"')
             channel, low1, high1, low2, high2 = map(int, parts[1].split(","))
-            check_radio_ranges("AUTO_TUNE", [(low1, high1), (low2, high2)])
+            radio_ranges["AUTO_TUNE"] = [(low1, high1), (low2, high2)]
             # Every value above 16 means always on, never wrap back to CH1..16.
             define = "-DAUTO_TUNE=" + string_to_ascii(f"{min(channel, 17)},{low1},{high1},{low2},{high2}")
         if define == "!-DCUSTOM_FREQ" or define.startswith("-DCUSTOM_FREQ="):
             build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DCUSTOM_FREQ"]
             if define == "!-DCUSTOM_FREQ":
+                radio_ranges.pop("CUSTOM_FREQ", None)
                 return
             parts = re.fullmatch(r'-DCUSTOM_FREQ="([0-9]+),([0-9]+),0"', define)
             if not parts or not 0 < int(parts[1]) < int(parts[2]) <= 4294:
                 raise ValueError('Expected -DCUSTOM_FREQ="min,max,0" in MHz')
-            check_radio_ranges("CUSTOM_FREQ", [(int(parts[1]), int(parts[2]))])
+            radio_ranges["CUSTOM_FREQ"] = [(int(parts[1]), int(parts[2]))]
             define = f"-DCUSTOM_FREQ={int(parts[1])},{int(parts[2])},0"
         if "RELAY=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
@@ -235,6 +238,10 @@ build_flags.append("-DLATEST_COMMIT=" + get_git_sha())
 build_flags.append("-DLATEST_VERSION=" + get_version())
 build_flags.append("-DTARGET_NAME=" + re.sub("_VIA_.*", "", target_name))
 condense_flags()
+
+# Check the effective plan only after super_defines and domain overrides.
+for name, ranges in radio_ranges.items():
+    check_radio_ranges(name, ranges)
 
 if '-DRADIO_SX127X=1' in build_flags or '-DRADIO_LR1121=1' in build_flags:
     # disallow setting 2400s for 900

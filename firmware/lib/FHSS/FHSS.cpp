@@ -46,10 +46,17 @@ const fhss_config_t domains[] = {
     {
     #if defined(Regulatory_Domain_EU_CE_2400)
         "CE_LBT",
+    #elif defined(ZARNITSA_SLOW_LINK)
+        "ZN2500",
     #elif defined(Regulatory_Domain_ISM_2400)
         "ISM2G4",
     #endif
+    #if defined(ZARNITSA_SLOW_LINK)
+    FREQ_HZ_TO_REG_VAL(Zarnitsa::firstHz), FREQ_HZ_TO_REG_VAL(Zarnitsa::lastHz),
+    Zarnitsa::channels, Zarnitsa::centerHz}
+    #else
     FREQ_HZ_TO_REG_VAL(2400400000), FREQ_HZ_TO_REG_VAL(2479400000), 80, 2440000000}
+    #endif
 };
 #endif
 
@@ -109,7 +116,7 @@ void FHSSrandomiseFHSSsequence(const uint32_t seed)
     FHSSrandomiseFHSSsequenceBuild(seed, FHSSconfig->freq_count, sync_channel, FHSSsequence);
 
 #if defined(ZARNITSA_SLOW_LINK)
-    // A stock 80-hop rendezvous would take almost 23 seconds at 7 Hz.
+    // Keep the rendezvous gap short even with a 100-channel grid at 7 Hz.
     static_assert(Zarnitsa::sequenceLength <= FHSS_SEQUENCE_LEN, "FHSS sequence too long");
     if (FHSSconfig->freq_count == Zarnitsa::channels)
     {

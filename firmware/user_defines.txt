@@ -39,8 +39,9 @@
 #             0 = base grid without adaptation, >16 = always auto
 #   f1min/f1max - primary sub-band (MHz), f2min/f2max - secondary sub-band
 #             (0,0 disables the secondary sub-band)
-# Pool limits apply to channel centres. Sync (2440.4 MHz) always stays in.
-# TX12 / Nano: choose 2400..2480 MHz and at least 4 of 24 bins including SYNC.
+# TX12 / Nano: 2400..2500 MHz, at least 4 of 24 bins including SYNC (2450.4 MHz).
+# Above 2480 MHz is outside the TX12 specification. Check local spectrum rules.
+# Explicit CE/LBT builds keep 2400..2480 MHz with SYNC at 2440.4 MHz.
 # These ranges form one pool, not CUSTOM_FREQ2 SWITCH/AUTOSWITCH/GEMINI.
 # Changes require 1:2..1:16 telemetry and a TX confirmation. Without telemetry
 # the current map stays in use. Flash BOTH ends with the same version and
@@ -48,7 +49,7 @@
 # To disable completely, comment the define or use !-DAUTO_TUNE in super_defines.txt.
 # Default: always adaptive across the full 2.4 GHz domain. For a three-way
 # switch on CH7 (= AUX3), replace 17 with 7 on both ends.
--DAUTO_TUNE="17,2400,2480,0,0"
+-DAUTO_TUNE="17,2400,2500,0,0"
 # Optional base range (min,max,0 in MHz); omit for stock FHSS. See RADIO.md.
 #-DCUSTOM_FREQ="2410,2460,0"
 

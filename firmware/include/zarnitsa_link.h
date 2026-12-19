@@ -93,10 +93,18 @@ constexpr uint8_t uplinkNonce(uint8_t current, bool replyWindow, bool binding)
 // telemetry nonce on TX_DONE, RX can prepare the next hop just after RX_DONE.
 static_assert(2 * airtimeUs + replyDelayUs < periodUs(24), "Not enough time for telemetry");
 
-// Insert rendezvous hops *between* groups of ten shuffled channels.
-// Two original 80-channel cycles fit in 174 entries; work backwards so
-// no scratch buffer is required and no original channel is skipped.
+// One centre per MHz. Never extend the explicitly selected CE/LBT grid.
+#if defined(Regulatory_Domain_EU_CE_2400)
 constexpr unsigned channels = 80;
+#else
+constexpr unsigned channels = 100;
+#endif
+constexpr uint32_t firstHz = 2400400000UL;
+constexpr uint32_t lastHz = firstHz + (channels - 1) * 1000000UL;
+constexpr uint32_t centerHz = 2400000000UL + channels / 2 * 1000000UL;
+
+// Insert rendezvous hops between groups of ten shuffled channels.
+// Work backwards so no scratch buffer is required or channel skipped.
 constexpr unsigned group = 10;
 constexpr unsigned expanded = channels + (channels - 2) / group;
 constexpr unsigned sequenceLength = 2 * expanded;

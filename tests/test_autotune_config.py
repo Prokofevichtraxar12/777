@@ -27,7 +27,8 @@ def build_flags(profile, extra=""):
     env = BuildEnv(PIOENV="Unified_ESP32_2400_TX_via_UART", BUILD_FLAGS=["-DZARNITSA_RATES"])
     with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
         os.symlink(ROOT / "firmware/user_defines.txt", "user_defines.txt")
-        Path("super_defines.txt").write_text(config_gen.render(profile) + extra, encoding="utf-8")
+        overrides = config_gen.render(profile) if profile is not None else ""
+        Path("super_defines.txt").write_text(overrides + extra, encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()), patch("elrs_helpers.get_git_version",
                 return_value={"sha": "000000", "version": "test"}):
             runpy.run_path(str(ROOT / "firmware/python/build_flags.py"),
@@ -40,10 +41,25 @@ class ConfigTest(unittest.TestCase):
                    band1_min=2400, band1_max=2442, band2_min=2457, band2_max=2480)
 
     def test_full_pool_always_auto_by_default(self):
-        flags = build_flags(dict(binding_phrase="test", lock_rate_armed=False))
-        expected = ",".join(map(str, b"17,2400,2480,0,0"))
-        self.assertEqual([f for f in flags if "AUTO_TUNE" in f], ["-DAUTO_TUNE=" + expected])
-        self.assertIn("-DLOCK_RATE_WHEN_ARMED", flags)
+        expected = ",".join(map(str, b"17,2400,2500,0,0"))
+        for profile in (None, dict(binding_phrase="test", lock_rate_armed=False)):
+            flags = build_flags(profile)
+            self.assertEqual([f for f in flags if "AUTO_TUNE" in f], ["-DAUTO_TUNE=" + expected])
+            self.assertIn("-DLOCK_RATE_WHEN_ARMED", flags)
+
+    def test_extended_grid(self):
+        upper = dict(self.profile, band1_min=2480, band1_max=2500, band2_min=0, band2_max=0,
+                     custom_min=2480, custom_max=2500)
+        self.assertFalse(config_gen.validate(upper))
+        self.assertIn("-DCUSTOM_FREQ=2480,2500,0", build_flags(upper))
+        with self.assertRaises(ValueError):
+            build_flags(upper, "-DRegulatory_Domain_EU_CE_2400")
+        self.assertTrue(config_gen.validate(dict(upper, custom_max=2501)))
+        for low, high in ((2400, 2408), (2500, 2500), (2480, 2501)):
+            invalid = dict(upper, band1_min=low, band1_max=high)
+            self.assertTrue(config_gen.validate(invalid))
+            with self.assertRaises(ValueError):
+                build_flags(invalid)
 
     def test_replaces_default(self):
         self.assertFalse(config_gen.validate(self.profile))
@@ -65,7 +81,7 @@ class ConfigTest(unittest.TestCase):
             self.assertTrue(config_gen.validate(dict(profile, custom_min=low, custom_max=high)))
 
     def test_invalid_pools(self):
-        for changes in (dict(band1_min=2399), dict(band2_max=2481),
+        for changes in (dict(band1_min=2399), dict(band2_max=2501),
                         dict(band2_min=0), dict(band1_max=2401, band2_min=0, band2_max=0),
                         dict(autotune_channel=33)):
             with self.subTest(changes=changes):

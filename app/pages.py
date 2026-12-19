@@ -8,6 +8,7 @@ from tkinter import simpledialog
 import customtkinter as ctk
 
 import theme
+from config_gen import GRID_MIN, GRID_MAX
 from devices import DEVICES, DEVICE_ORDER
 from backend import list_ports
 
@@ -227,33 +228,36 @@ class LinkPage(ctk.CTkScrollableFrame):
         ctk.CTkSwitch(head, text="", variable=self.at_var,
                       progress_color=theme.ACCENT).pack(side="right")
         muted(at, "17 — постоянный автоподбор по потерям и фоновому шуму. Для CH1–16: "
-                  "низ — CUSTOM_FREQ (0,0 — штатная сетка), середина — RX меняет набор "
+                  "низ — CUSTOM_FREQ (0,0 — вся сетка), середина — RX меняет набор "
                   "частот по качеству приёма, верх — обе заданные полосы целиком. "
-                  "Частота синхронизации 2440,4 МГц сохраняется всегда. Для смены карты "
+                  "Частота синхронизации 2450,4 МГц сохраняется всегда. Для смены карты "
                   "нужны подтверждение TX и телеметрия 1:2–1:16. Обновите обе платы вместе.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        muted(at, "Сетка 2400–2500 МГц действует и без AUTO_TUNE. Выше 2480 МГц — "
+                  "вне спецификации TX12. Проверьте местные ограничения на передачу.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(6, 0))
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 17))
         labeled_spin(grid, "Канал CH1..CH16 (0 = базовая сетка, 17+ = авто)",
                      self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
-        self.b1min = tk.IntVar(value=cfg.get("band1_min", 2400))
-        self.b1max = tk.IntVar(value=cfg.get("band1_max", 2480))
+        self.b1min = tk.IntVar(value=cfg.get("band1_min", GRID_MIN))
+        self.b1max = tk.IntVar(value=cfg.get("band1_max", GRID_MAX))
         self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
         self.b2max = tk.IntVar(value=cfg.get("band2_max", 0))
-        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, 2400, 2480
+        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, GRID_MIN, GRID_MAX
                      ).grid(row=1, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, 2400, 2480
+        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, GRID_MIN, GRID_MAX
                      ).grid(row=2, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, 2480
+        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, GRID_MAX
                      ).grid(row=3, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2480
+        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, GRID_MAX
                      ).grid(row=4, column=0, sticky="w", pady=3)
         self.custom_min = tk.IntVar(value=cfg.get("custom_min", 0))
         self.custom_max = tk.IntVar(value=cfg.get("custom_max", 0))
-        labeled_spin(grid, "CUSTOM_FREQ, min (МГц)", self.custom_min, 0, 2480
+        labeled_spin(grid, "CUSTOM_FREQ, min (МГц)", self.custom_min, 0, GRID_MAX
                      ).grid(row=5, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, 2480
+        labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, GRID_MAX
                      ).grid(row=6, column=0, sticky="w", pady=3)
 
         guard = card(self)
@@ -595,15 +599,15 @@ class ProfilesPage(ctk.CTkScrollableFrame):
         ("Без автоподбора", "AUTO_TUNE выключен, штатный таймаут разрыва.",
          {"autotune_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Весь диапазон", "Постоянный AUTO_TUNE, 2400–2480 МГц. Телеметрия Std (1:4).",
+        ("Весь диапазон", "Постоянный AUTO_TUNE, 2400–2500 МГц. Телеметрия Std (1:4).",
          {"autotune_enabled": True, "autotune_channel": 17,
-          "band1_min": 2400, "band1_max": 2480, "band2_min": 0, "band2_max": 0,
+          "band1_min": GRID_MIN, "band1_max": GRID_MAX, "band2_min": 0, "band2_max": 0,
           "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
         ("Два участка", "CH7 в среднем положении — автоподбор в пределах двух "
-                         "участков 2400–2442 и 2457–2480 МГц. Телеметрия Std (1:4).",
+                         "участков 2400–2442 и 2457–2500 МГц плюс SYNC 2450,4 МГц.",
          {"autotune_enabled": True, "autotune_channel": 7,
-          "band1_min": 2400, "band1_max": 2442, "band2_min": 2457, "band2_max": 2480,
+          "band1_min": GRID_MIN, "band1_max": 2442, "band2_min": 2457, "band2_max": GRID_MAX,
           "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
     ]

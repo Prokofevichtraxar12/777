@@ -6,7 +6,7 @@
 #include "OTA.h"
 
 // AUTO_TUNE - automatic control-frequency retuning for a matched TX/RX pair.
-// Enabled by adding e.g. -DAUTO_TUNE="7,2400,2480,0,0" to user_defines.txt:
+// Enabled by adding e.g. -DAUTO_TUNE="7,2400,2500,0,0" to user_defines.txt:
 //   1: absolute channel CH1..CH16 (AUXn = CH(n+4)) controlling the mode,
 //      0 = always off, >16 = always in AUTO mode
 //   2/3: min/max frequency (MHz) of the first usable pool band

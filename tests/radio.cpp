@@ -14,11 +14,16 @@ connectionState_e connectionState = connected;
 bool InBindingMode = false, connectionHasModelMatch = true, teamraceHasModelMatch = true;
 uint8_t ExpressLRS_currTlmDenom;
 uint32_t ChannelData[CRSF_NUM_CHANNELS];
-const fhss_config_t domain = {"ISM2G4", FREQ_HZ_TO_REG_VAL(2400400000),
-                              FREQ_HZ_TO_REG_VAL(2479400000), 80, 2440000000};
+#if defined(ZARNITSA_SLOW_LINK)
+constexpr fhss_config_t domain = {"Zarnitsa", FREQ_HZ_TO_REG_VAL(Zarnitsa::firstHz),
+    FREQ_HZ_TO_REG_VAL(Zarnitsa::lastHz), Zarnitsa::channels, Zarnitsa::centerHz};
+#else
+constexpr fhss_config_t domain = {"ISM2G4", FREQ_HZ_TO_REG_VAL(2400400000),
+                                  FREQ_HZ_TO_REG_VAL(2479400000), 80, 2440000000};
+#endif
 const fhss_config_t *FHSSconfig = &domain;
-uint32_t freq_spread = (domain.freq_stop - domain.freq_start) * FREQ_SPREAD_SCALE / 79;
-uint_fast8_t sync_channel = 40;
+uint32_t freq_spread = (domain.freq_stop - domain.freq_start) * FREQ_SPREAD_SCALE / (domain.freq_count - 1);
+uint_fast8_t sync_channel = domain.freq_count / 2;
 volatile uint8_t FHSSptr;
 uint8_t FHSSsequence[FHSS_SEQUENCE_LEN], FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 bool FHSSremapActive, FHSSusePrimaryFreqBand = true, FHSSuseDualBand = false;
@@ -43,9 +48,9 @@ uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 static void seedGrid()
 {
     FHSSptr = 0;
-    primaryBandCount = 240;
+    primaryBandCount = FHSS_SEQUENCE_LEN / domain.freq_count * domain.freq_count;
     for (unsigned i = 0; i < primaryBandCount; ++i)
-        FHSSsequence[i] = (i * 13 + 40) % 80;
+        FHSSsequence[i] = (i * 13 + sync_channel) % domain.freq_count;
 #if defined(ZARNITSA_SLOW_LINK)
     Zarnitsa::insertSyncHops(FHSSsequence);
     primaryBandCount = Zarnitsa::sequenceLength;
@@ -83,13 +88,13 @@ static void checkMaps()
     assert(FHSSremapActive == tx::FHSSremapActive);
     assert(FHSSprobeActive == tx::FHSSprobeActive);
     assert(!memcmp(FHSSprobeSlot, tx::FHSSprobeSlot, primaryBandCount));
-    for (unsigned ch = 0; ch < 80; ++ch)
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
     {
         const unsigned actual = FHSSmapChannel(ch);
         assert(actual == (tx::FHSSremapActive ? tx::FHSSchannelRemap[ch] : ch));
-        assert(actual < 80);
+        assert(actual < domain.freq_count);
         if (FHSSremapActive && rx::activeMask != AUTOTUNE_BASE)
-            assert(actual < 42 || actual >= 57);
+            assert(actual == sync_channel || actual < 42 || actual >= 57);
     }
     assert(FHSSmapChannel(sync_channel) == sync_channel);
 }
@@ -127,9 +132,9 @@ static void testQuality()
     sample(0, false, true);
     assert(rx::sbSamples[0] == 0);
     sample(0, false);
-    sample(4, false);
+    sample(5, false);
     assert(rx::computeAutoMask(nowMs) == rx::poolMask); // no healthy reference
-    sample(8, true);
+    sample(9, true);
     sample(sync_channel, false);
     assert(rx::computeAutoMask(nowMs) == (rx::poolMask & ~1U));
     rx::installMap(rx::poolMask & ~3U);
@@ -149,7 +154,7 @@ static void testQuality()
     {
         reset(denom);
         sample(0, false);
-        sample(4, true);
+        sample(5, true);
         rx::AutoTune_RxUpdate(nowMs);
         assert(!rx::candidate);
     }
@@ -188,7 +193,7 @@ static void testRateSelection()
 
         // Queue a rate while both ends are waiting to apply a frequency map.
         sample(0, false);
-        sample(4, true);
+        sample(5, true);
         rx::AutoTune_RxUpdate(nowMs);
         OTA_AutoTune_s map = {};
         assert(!rx::AutoTune_RxGetTelemetry(&map));
@@ -271,7 +276,7 @@ static void testSlowLink()
             assert(gap <= group);
         }
         for (unsigned ch = 0; ch < channels; ++ch)
-            assert(seen[ch] == (ch == sync_channel ? 8U : 1U));
+            assert(seen[ch] == (ch == sync_channel ? expanded - channels + 1 : 1U));
     }
 }
 
@@ -282,14 +287,14 @@ static void testNoise()
     rx::AutoTune_RxNoise(0);
     rx::AutoTune_RxNoise(-127);
     assert(!rx::noiseSamples[0]);
-    for (int channel : {0, 4, 8, 40})
+    for (int channel : {0, 5, 9, int(sync_channel)})
     {
         sample(channel, true);
         for (int i = 0; i < AUTOTUNE_MIN_SAMPLES; ++i)
             rx::AutoTune_RxNoise(-72);
     }
     assert(rx::computeAutoMask(nowMs) == rx::poolMask); // uniform background
-    sample(12, true);
+    sample(13, true);
     for (int i = 0; i < AUTOTUNE_MIN_SAMPLES; ++i)
         rx::AutoTune_RxNoise(-104);
     assert(rx::computeAutoMask(nowMs) == (rx::poolMask & ~1U));
@@ -304,22 +309,32 @@ static void testNoise()
 static void testFullDomain()
 {
     reset(4);
+#if defined(Regulatory_Domain_EU_CE_2400)
+    static_assert(Zarnitsa::channels == 80 && Zarnitsa::sequenceLength == 174, "CE grid changed");
+#else
+    static_assert(Zarnitsa::channels == 100 && Zarnitsa::sequenceLength == 218, "Incomplete extended grid");
+#endif
+    assert(sync_channel == domain.freq_count / 2);
+    const unsigned lastBinStart = domain.freq_count * 23 / 24 + 1;
     for (auto cfg : {&rx::autoTuneConfig, &tx::autoTuneConfig})
-        *cfg = {17, {2400, 0}, {2480, 0}};
+        *cfg = {17, {2400, 0}, {2500, 0}};
     rx::buildSubBandTable();
     tx::buildSubBandTable();
     assert(rx::poolMask == AUTOTUNE_MASK_FULL && rx::poolMask == tx::poolMask);
     rx::installMap(rx::poolMask);
     tx::installMap(tx::poolMask);
     ChannelData[6] = CRSF_CHANNEL_VALUE_1000; // not controlled by CH7
-    for (unsigned channel = 0; channel < 80; ++channel)
+    for (unsigned channel = 0; channel < domain.freq_count; ++channel)
     {
+        const uint32_t expected = 2400400000UL + channel * 1000000UL;
+        assert(rx::channelHz(channel) == tx::channelHz(channel));
+        assert(rx::channelHz(channel) <= expected && expected - rx::channelHz(channel) < 500);
         assert(FHSSmapChannel(channel) == channel);
         FHSSsequence[0] = channel;
         for (unsigned slot = 0; slot < Zarnitsa::hopInterval; ++slot)
         {
             rx::AutoTune_RxSlot(true, false);
-            rx::AutoTune_RxNoise(channel >= 77 ? -64 : -102);
+            rx::AutoTune_RxNoise(channel >= lastBinStart ? -64 : -102);
         }
     }
     rx::AutoTune_RxUpdate(nowMs);
@@ -337,8 +352,8 @@ static void testFullDomain()
     tx::AutoTune_MaybeApply(8);
     rx::AutoTune_MaybeApply(8);
     assert(rx::activeMask == reduced && tx::activeMask == reduced);
-    for (unsigned channel = 0; channel < 80; ++channel)
-        assert(FHSSmapChannel(channel) < 77 && FHSSmapChannel(channel) == tx::FHSSchannelRemap[channel]);
+    for (unsigned channel = 0; channel < domain.freq_count; ++channel)
+        assert(FHSSmapChannel(channel) < lastBinStart && FHSSmapChannel(channel) == tx::FHSSchannelRemap[channel]);
     assert(rx::computeAutoMask(AUTOTUNE_RECOVER_MS) == reduced);
     seedGrid();
     assert(probeCycle(23, true) == 1);
@@ -428,7 +443,7 @@ static void testBaseRange()
     rx::installMap(AUTOTUNE_BASE);
     tx::installMap(AUTOTUNE_BASE);
     checkMaps();
-    for (unsigned ch = 0; ch < 80; ++ch)
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
     {
         const auto f = FHSSmapChannel(ch);
         assert(f == sync_channel || (f >= 10 && f < 30));
@@ -473,7 +488,7 @@ static void exchange(unsigned dropProposals, unsigned dropAcks, uint8_t denom)
 {
     reset(denom);
     sample(0, false);
-    sample(4, true);
+    sample(5, true);
     rx::AutoTune_RxUpdate(nowMs);
     assert(rx::candidate == (rx::poolMask & ~1U));
     unsigned proposals = 0, acks = 0;
