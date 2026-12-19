@@ -44,7 +44,7 @@ class BenchPage(ctk.CTkScrollableFrame):
 
         panel = card(self)
         panel.pack(fill="x", pady=(0, 12))
-        h1(panel, "Паспорт пары  /  Betaflight USB").pack(anchor="w", padx=16, pady=(12, 2))
+        h1(panel, "Паспорт пары  /  MSP по USB").pack(anchor="w", padx=16, pady=(12, 2))
         muted(panel, "Без винтов. Газ внизу, ARM выключен. Выберите свободный трёхпозиционный AUX "
                      "без функций ARM, режимов и исполнительных устройств. Только чтение MSP.",
               justify="left", wraplength=580).pack(anchor="w", padx=16)

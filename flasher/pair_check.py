@@ -44,7 +44,7 @@ def profile(board, image):
     if (product != board["description"].encode() or options.get("is-airport")
             or not isinstance(link, list) or len(link) != 15
             or not all(type(n) is int for n in link[:-1])
-            or link[0] != 3 or link[1] not in GRIDS or link[9] not in BIND
+            or link[0] != 4 or link[1] not in GRIDS or link[9] not in BIND
             or not 0 <= link[13] <= 127 or bin(link[13]).count("1") > 4
             or not isinstance(link[-1], str) or not link[-1]):
         raise ValueError("Unknown board or radio profile")

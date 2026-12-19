@@ -79,8 +79,8 @@ class FirmwareTest(unittest.TestCase):
         tables = pair_check.BIND[44] + pair_check.RATE_TABLE + pair_check.grid_table(96)
         keys = {"micro1w": self.key, "bf_nano": os.urandom(32)}
 
-        def image(name, version="abcdef", data=tables, bind=44, fast=2):
-            link = [3, 96, *settings[:7], bind, *settings[8:11], fast, version]
+        def image(name, version="abcdef", data=tables, bind=44, fast=2, revision=4):
+            link = [revision, 96, *settings[:7], bind, *settings[8:11], fast, version]
             folder, path = self.prepare(name, tables=data, **{"zn-link": link})
             private.seal(path, PRESETS[name], folder, keys[name], UID)
 
@@ -109,6 +109,9 @@ class FirmwareTest(unittest.TestCase):
         verify(4, material)  # valid images with different bind rates
         image("bf_nano", data=tables[20:])
         verify(4, material)  # 44 Hz inside the working table is not a Bind record
+        image("micro1w", revision=3)
+        image("bf_nano", revision=3)
+        verify(4, material)  # Matching legacy profiles still use the old FHSS order.
 
     def test_seal_subprocess_and_images(self):
         script = self.root / "flasher" / "milflasher.py"

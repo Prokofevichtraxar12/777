@@ -1,4 +1,4 @@
-"""Страницы MILStudio: устройства, параметры связи, ключи, профили, консоль."""
+"""Страницы приложения «Зарница»: прошивка, параметры связи, ключи, профили, консоль."""
 
 import random
 import time
@@ -105,9 +105,9 @@ class FlashPage(ctk.CTkScrollableFrame):
         title(top, "Проверка перед прошивкой").pack(side="left")
         pair = card(self)
         pair.pack(fill="x", pady=(0, theme.PAD))
-        h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
+        h1(pair, "Зарница 1 — прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Снимите винты. На TX12 обновляется внутренний модуль, не EdgeTX. "
+        muted(pair, "Снимите винты. На TX12 обновляется только внутренний радиомодуль. "
                     "Профиль Micro TX — только для версии 2,4 ГГц 1 Вт. "
                     "У двух Nano разные настройки питания и мощности. "
                     "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
@@ -226,8 +226,8 @@ class LinkPage(ctk.CTkScrollableFrame):
         key_card.pack(fill="x", pady=(0, theme.PAD))
         h1(key_card, "Ключ привязки").pack(anchor="w", padx=theme.PAD,
                                            pady=(theme.PAD, 4))
-        muted(key_card, "Фраза задаёт идентификатор пары ExpressLRS. Она не шифрует "
-                        "радиоканал. Не используйте пароль от хранилища или других сервисов.",
+        muted(key_card, "Для TX и RX выберите одну запись. Фраза задаёт идентификатор пары. "
+                        "Не используйте пароль от хранилища или других сервисов.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         row = ctk.CTkFrame(key_card, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -318,7 +318,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(guard, "После подключения RX: ExpressLRS → Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11) "
+        muted(guard, "После подключения RX в меню Lua: Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11) "
                      "или 7 Гц (SF12). При ARM выбор заблокирован. Rate: wait RX — ожидание подтверждения "
                      "приёмника, не контроллера. Rate unchanged — скорость не изменилась, проверьте DISARM "
                      "и телеметрию. Check RC input — проверьте каналы пульта. До ARM дождитесь повторной "

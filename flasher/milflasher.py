@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-milflasher — сборка и прошивка прошивки с AUTO_TUNE для:
+«Зарница 1» — сборка и запись прошивки с AUTO_TUNE для:
   tx12    — RadioMaster TX12 MK2 Internal 2.4GHz TX (ESP32 + SX1280)
   micro1w — BETAFPV 2.4GHz 1W Micro TX (ESP32 + SX1280)
   sb_nano — SpeedyBee Nano 2.4GHz RX (ESP8285 + SX1280)
@@ -226,7 +226,7 @@ def flash_wifi(preset, address, force):
         upload_file = gz
 
     print('=== Прошивка %s по WiFi ===' % preset)
-    print('Устройство должно быть в режиме WiFi-обновления (сеть ExpressLRS TX/RX).')
+    print('Устройство должно быть в режиме WiFi-обновления (сеть Zarnitsa TX или Zarnitsa RX).')
     try:
         result = post_update(address, upload_file, force)
         status = result.get('status')
@@ -245,7 +245,7 @@ def flash_wifi(preset, address, force):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / BETAFPV Micro 1W и Nano RX от SpeedyBee или BETAFPV (AUTO_TUNE)')
+    parser = argparse.ArgumentParser(description='«Зарница 1» — сборка и прошивка TX12 / BETAFPV Micro 1W и Nano RX от SpeedyBee или BETAFPV (AUTO_TUNE)')
     parser.add_argument('action', choices=['build', 'flash', 'all', 'seal', 'flash-private', 'verify-pair'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка; seal, verify-pair и flash-private — внутренние команды приложения')
     parser.add_argument('--receiver', choices=['sb_nano', 'bf_nano'], help='приёмник для verify-pair')
     parser.add_argument('--generic', action='store_true', help='только для build: сборка без секретов для приложения')
