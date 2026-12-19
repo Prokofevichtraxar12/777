@@ -257,6 +257,45 @@ class VerifyPageTests(unittest.TestCase):
         page.after_cancel(page.timer)
         page._tick()
 
+    def _complete(self, page, serial, clock, *, move=False):
+        for _ in range(250):
+            if not page.active:
+                break
+            if move and page.audit:
+                serial.return_value.channels[page.run.channel - 1] = 1000 + 500 * page.run.target
+            self._tick(page, clock, 20)
+        self.assertFalse(page.active)
+        self.assertTrue(serial.return_value.closed)
+
+    def test_changed_or_removed_port_clears_previous_pass(self):
+        app, page, serial, clock = self._bench()
+        for method in ("manual", "refresh", "removed"):
+            with self.subTest(method=method):
+                page.port.set("COM5")
+                serial.return_value = FC()
+                page.start_usb()
+                self._complete(page, serial, clock, move=True)
+                self.assertEqual(page.report["result"], "ok")
+                with patch("backend.list_ports", return_value=["COM5", "COM9"]):
+                    page._ports()
+                page.port.set("COM5")
+                app.update_idletasks()
+                self.assertIsNotNone(page.report)
+                if method == "manual":
+                    page.port.set("COM9")
+                else:
+                    with patch("backend.list_ports", return_value=["COM9"] if method == "refresh" else []):
+                        page._ports()
+                app.update_idletasks()
+                self.assertEqual(page.port.get(), "" if method == "removed" else "COM9")
+                self.assertIsNone(page.report)
+                self.assertIsNone(page.run)
+                self.assertFalse(page.evidence.cget("text"))
+                self.assertFalse(page.stats.cget("text"))
+                self.assertIn("Повторите VERIFY", page.message.cget("text"))
+                for field in page.channels:
+                    self.assertNotIn("мкс", field.cget("text"))
+
     def test_stale_status_cannot_prompt_or_complete_monitor(self):
         _, page, serial, clock = self._bench()
         for monitor in (False, True):
@@ -324,19 +363,9 @@ class VerifyPageTests(unittest.TestCase):
     def test_actions_report_invalidation_and_lab(self):
         app, page, serial, clock = self._bench()
 
-        def complete(move=False):
-            for _ in range(250):
-                if not page.active:
-                    break
-                if move and page.audit:
-                    serial.return_value.channels[page.run.channel - 1] = 1000 + 500 * page.run.target
-                self._tick(page, clock, 20)
-            self.assertFalse(page.active)
-            self.assertTrue(serial.return_value.closed)
-
         serial.return_value = FC()
         page.scan_usb()
-        complete()
+        self._complete(page, serial, clock)
         self.assertEqual(page.report["result"], "statistics")
         self.assertFalse(page.report["steps"])
         for token in ("SECRET", "PRIVATE", "COM5"):
@@ -346,7 +375,7 @@ class VerifyPageTests(unittest.TestCase):
         self.assertIsNone(page.report)
         serial.return_value = FC()
         page.start_usb()
-        complete()
+        self._complete(page, serial, clock)
         self.assertEqual(page.report["result"], "conflict")
         self.assertNotIn("Шаг", page.message.cget("text"))
         app.cfg["autotune_channel"] = 17
@@ -354,13 +383,13 @@ class VerifyPageTests(unittest.TestCase):
             serial.return_value = FC()
             serial.return_value.info[command] = data
             page.start_usb()
-            complete()
+            self._complete(page, serial, clock)
             self.assertEqual(page.report["result"], "unknown")
             self.assertNotIn("Шаг", page.message.cget("text"))
         serial.return_value = FC()
         page.start_usb()
         app.cfg.update(snapshot=True)
-        complete()
+        self._complete(page, serial, clock)
         self.assertIsNone(page.report)
         page.selectors[1].set("Hybrid")
         page.selectors[3].set("CH9")
@@ -371,7 +400,7 @@ class VerifyPageTests(unittest.TestCase):
             page.start_usb()
             for phrase in ("SNAPSHOT", "двухпозиционный", "-50", "порог превышен"):
                 self.assertIn(phrase, page.summary.cget("text"))
-            complete(move=True)
+            self._complete(page, serial, clock, move=True)
             self.assertEqual(page.report["result"], "ok")
             self.assertEqual(len(page.report["steps"]), 2)
         lab = Mock()

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 import time
-from tkinter import filedialog
+from tkinter import StringVar, filedialog
 
 import customtkinter as ctk
 import serial
@@ -51,8 +51,10 @@ class BenchPage(ctk.CTkScrollableFrame):
                      "проверьте миксы и отключите исполнительные устройства. Не меняйте модель TX.",
               justify="left", wraplength=580).pack(anchor="w", padx=16)
         row = self._row(panel)
-        self.port = ctk.CTkComboBox(row, width=135, values=[], fg_color=theme.BG_INPUT,
-                                    border_color=theme.BORDER)
+        self.port_var = StringVar(master=self)
+        self.port = ctk.CTkComboBox(row, width=135, values=[], variable=self.port_var,
+                                    fg_color=theme.BG_INPUT, border_color=theme.BORDER)
+        self.port_var.trace_add("write", self._port_changed)
         self.port.pack(side="left")
         ghost_button(row, "Порты", self._ports, width=70).pack(side="left", padx=6)
         accent_button(row, "Снять данные", self.scan_usb, width=122).pack(side="left")
@@ -105,22 +107,34 @@ class BenchPage(ctk.CTkScrollableFrame):
             return
         ports = backend.list_ports()
         self.port.configure(values=ports)
-        if self.port.get() not in ports:
-            self.port.set(ports[0] if ports else "")
+        if self.port_var.get() not in ports:
+            self.port_var.set(ports[0] if ports else "")
+
+    def _port_changed(self, *_):
+        # The editable combo clears then inserts, even on reselecting the
+        # same port. Check a blank value once Tk has finished the edit.
+        if self.run and not self.port_var.get():
+            self.after_idle(self._check_selection)
+        else:
+            self._check_selection()
 
     def _selection(self):
         # In-memory guard only. Never put the settings or key label in a report.
         return (self.app.pages["devices"].selected_pair(), self.app.settings_error,
                 {k: v for k, v in self.app.cfg.items() if k != "binding_phrase"},
                 tuple(box.get() for box in self.selectors), id(self.app.pages["link"]),
-                self.port.get().strip())
+                self.port_var.get().strip())
+
+    def _check_selection(self, *, restart=False):
+        if self.run and (restart or self.selection != self._selection()):
+            self._invalidate()
 
     def _invalidate(self):
         self.stop()
-        self.run = self.report = None
+        self.run = self.report = self.audit = None
         self.evidence.configure(text="")
         self.stats.configure(text="")
-        self.message.configure(text="Модель или профиль изменились. Повторите VERIFY.",
+        self.message.configure(text="Порт, модель или профиль изменились. Повторите VERIFY.",
                                text_color=theme.WARNING)
         for i, field in enumerate(self.channels):
             field.configure(text=f"{CHANNELS[i]}  —", text_color=theme.TEXT)
@@ -130,8 +144,7 @@ class BenchPage(ctk.CTkScrollableFrame):
         if _value is None:
             self._ports()
             self.replay()
-        if self.run and (self.selection != self._selection() or _value == "start"):
-            self._invalidate()
+        self._check_selection(restart=_value == "start")
         self.title.configure(text="  →  ".join(DEVICES[name]["name"] for name in pair)
                              if all(pair) else "Цифровой двойник")
         rate, mode, ratio, aux = [box.get() for box in self.selectors]
@@ -225,7 +238,7 @@ class BenchPage(ctk.CTkScrollableFrame):
         for i, field in enumerate(self.channels):
             field.configure(text=f"{CHANNELS[i]}  —")
         if not demo:
-            port = self.port.get().strip()
+            port = self.port_var.get().strip()
             if not port or port not in backend.list_ports():
                 self.message.configure(text="Выберите USB-порт контроллера.", text_color=theme.WARNING)
                 return
