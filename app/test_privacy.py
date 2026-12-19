@@ -167,6 +167,15 @@ class OfflineTest(unittest.TestCase):
         self.assertEqual(log, ["normal"])
         self.assertNotIn("dummy", popen.call_args.args[0])
 
+    def test_frozen_app_looks_beside_the_executable(self):
+        for marker in backend.REPO_MARKERS:
+            path = self.root / marker
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        with (patch.object(sys, "frozen", True, create=True),
+              patch.object(sys, "executable", str(self.root / "Зарница.exe"))):
+            self.assertEqual(backend.find_repo_root(), str(self.root))
+
     def test_flasher_sends_options_outside_command_line(self):
         flasher = runpy.run_path(str(ROOT / "flasher" / "milflasher.py"))
         build = flasher["build"]
@@ -230,7 +239,7 @@ class OfflineTest(unittest.TestCase):
                 self.assertNotIn(phrase, (self.root / path).read_text(encoding="utf-8"))
             app.runner = Mock(busy=False)
             catalog.flash.port_vars["tx12"].set("COM7")
-            catalog.flash.port_vars["sb_nano"].set("COM8")
+            catalog.flash.method_vars["sb_nano"].set("WiFi")
             app.flash_pair(catalog.flash)
             page._generate_button.invoke()
             self.assertIn("Дождитесь", page._key_status.cget("text"))
@@ -239,6 +248,8 @@ class OfflineTest(unittest.TestCase):
             self.assertEqual([call.args for call in app.runner.seal.call_args_list], [
                 (p, self.vault.firmware_key(label, p), bytes.fromhex(config_gen.binding_id(phrase)))
                 for p in ("tx12", "sb_nano")])
+            app.runner.flash_wifi.assert_called_once_with(
+                "sb_nano", self.vault.firmware_key(label, "sb_nano"), "10.0.0.1")
             with patch("pages.messagebox.askyesno", return_value=False):
                 page._delete(1)
             self.assertEqual(len(app.vault.keys()), 2)
@@ -301,6 +312,16 @@ class OfflineTest(unittest.TestCase):
             devices = catalog.flash
             for preset in catalog.selected_pair():
                 devices.port_vars[preset].set("COM8")
+            app.flash_pair(devices)  # same serial port
+            devices.method_vars["tx12"].set("WiFi")
+            devices.method_vars["bf_nano"].set("WiFi")
+            app.flash_pair(devices)  # same AP address
+            devices.addr_vars["bf_nano"].set("not an IPv4 address")
+            app.flash_pair(devices)
+            app.runner.build.assert_not_called()
+            devices.method_vars["tx12"].set("UART")
+            devices.method_vars["bf_nano"].set("UART")
+            devices.port_vars["bf_nano"].set("COM9")
             app.flash_pair(devices)
             app.runner.build.assert_called_once_with("tx12")
             app._step_done(True, "built")

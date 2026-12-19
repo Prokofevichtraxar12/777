@@ -7,6 +7,7 @@ LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY, FAILSAFE и TX_POWER.
 Иконки для .exe:        python app/icon_gen.py
 """
 
+import ipaddress
 import json
 import os
 import sys
@@ -358,17 +359,32 @@ class MilStudio(ctk.CTk):
             steps.append(lambda: self.runner.verify_pair(
                 tx, rx, self.vault.firmware_key(label, tx) + self.vault.firmware_key(label, rx),
                 settings))
+        # Both endpoints must be usable without switching a cable or AP in
+        # the middle of the queue. Otherwise only the first board gets updated.
+        endpoints = set()
         for preset in presets if page is not None else ():
             if page.use_wifi(preset):
-                steps.append(lambda p=preset, ip=page.address(preset):
+                address = page.address(preset)
+                try:
+                    ipaddress.IPv4Address(address)
+                except ValueError:
+                    self.log("!! Проверьте IPv4-адрес для " + preset)
+                    return
+                endpoint = ("WiFi", address)
+                steps.append(lambda p=preset, ip=address:
                              self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip))
             else:
                 port = page.selected_port(preset)
                 if not port:
                     self.log("!! Не выбран COM-порт для " + preset)
                     return
+                endpoint = ("UART", os.path.normcase(port))
                 steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
                              self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase))
+            if endpoint in endpoints:
+                self.log("!! Для пары нужны разные порты или IP. При одном подключении прошивайте платы по одной.")
+                return
+            endpoints.add(endpoint)
 
         # Store only public choices, never key material or a UID in queued steps.
         self._queue.extend((revision, label, step) for step in steps)

@@ -16,7 +16,9 @@ REPO_MARKERS = ("firmware/user_defines.txt", "flasher/milflasher.py")
 
 def find_repo_root(start=None):
     """Идём вверх от start, пока не найдём корень репозитория с прошивкой."""
-    here = os.path.abspath(start or os.path.dirname(__file__))
+    # A one-file executable unpacks __file__ to a temporary directory.
+    entrypoint = sys.executable if getattr(sys, "frozen", False) else __file__
+    here = os.path.abspath(start or os.path.dirname(entrypoint))
     while True:
         if all(os.path.isfile(os.path.join(here, m)) for m in REPO_MARKERS):
             return here
