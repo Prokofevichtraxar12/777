@@ -33,7 +33,10 @@ firmware_options_t firmwareOptions;
 #include <LittleFS.h>
 #if defined(PLATFORM_ESP32)
 #include <esp_partition.h>
+#include <esp_system.h>
 #include "esp_ota_ops.h"
+#elif defined(PLATFORM_ESP8266)
+#include <osapi.h>
 #endif
 
 char product_name[ELRSOPTS_PRODUCTNAME_SIZE+1];
@@ -48,12 +51,10 @@ extern bool hardware_init(EspFlashStream &strmFlash);
 static StreamString builtinOptions;
 
 // Must match uid_keystream() in python/build_flags.py exactly.
-// This is obfuscation, not protection from physical access: the salt is
-// compiled into the same image and local options can contain the decoded UID.
-static void deobfuscateUid(uint8_t *uid)
+// This is obfuscation, not protection from physical access: the build-time
+// salt is compiled into the same image.
+static void cryptUidWithSalt(uint8_t *uid, const uint8_t *salt)
 {
-#if defined(UID_OBF_SALT)
-    const uint8_t salt[] = {UID_OBF_SALT};
     uint32_t seed = (uint32_t)salt[0] | ((uint32_t)salt[1] << 8) |
         ((uint32_t)salt[2] << 16) | ((uint32_t)salt[3] << 24);
     if (seed == 0)
@@ -67,7 +68,48 @@ static void deobfuscateUid(uint8_t *uid)
         seed ^= seed << 5;
         uid[i] ^= (uint8_t)((seed ^ salt[4 + (i % 2)]) & 0xff);
     }
+}
+
+static void deobfuscateUid(uint8_t *uid)
+{
+#if defined(UID_OBF_SALT)
+    const uint8_t salt[] = {UID_OBF_SALT};
+    cryptUidWithSalt(uid, salt);
 #endif
+}
+
+static uint32_t optionsRandom32()
+{
+#if defined(PLATFORM_ESP32)
+    return esp_random();
+#else
+    return os_random();
+#endif
+}
+
+// Replace doc["uid"] with an obfuscated copy under a fresh random salt kept
+// next to it, so the plaintext binding never lands in the filesystem.
+// The salt is not a secret: this is obfuscation, not encryption.
+static void maskUidInDoc(JsonDocument &doc)
+{
+    uint8_t salt[6];
+    for (int i = 0; i < 3; i++)
+    {
+        const uint32_t r = optionsRandom32();
+        salt[i * 2] = (uint8_t)(r & 0xff);
+        salt[i * 2 + 1] = (uint8_t)((r >> 16) & 0xff);
+    }
+    uint8_t masked[6];
+    copyArray(doc["uid"], masked, sizeof(masked));
+    cryptUidWithSalt(masked, salt);
+    JsonArray uid = doc["uid"].to<JsonArray>();
+    uid.clear();
+    copyArray(masked, sizeof(masked), uid);
+    JsonArray saltArr = doc["uid-salt"].to<JsonArray>();
+    copyArray(salt, sizeof(salt), saltArr);
+    doc["uid-obf"] = true;
+    memset(salt, 0, sizeof(salt));
+    memset(masked, 0, sizeof(masked));
 }
 
 const String& getPrivateOptions()
@@ -80,12 +122,22 @@ bool storePrivateOptions(const String &options)
     // Keep the last complete configuration if writing the replacement fails.
     if (!builtinOptions.reserve(options.length()))
         return false;
+    // Persist with the UID masked; the in-RAM cache keeps the decoded copy.
+    JsonDocument doc;
+    String encoded = options;
+    if (!deserializeJson(doc, options) && doc["uid"].is<JsonArray>())
+    {
+        maskUidInDoc(doc);
+        encoded.clear();
+        if (serializeJson(doc, encoded) == 0)
+            return false;
+    }
     File file = LittleFS.open("/options.tmp", "w");
     if (!file)
         return false;
-    const size_t bytes = file.print(options);
+    const size_t bytes = file.print(encoded);
     file.close();
-    if (bytes != options.length() || !LittleFS.rename("/options.tmp", "/options.json"))
+    if (bytes != encoded.length() || !LittleFS.rename("/options.tmp", "/options.json"))
     {
         LittleFS.remove("/options.tmp");
         return false;
@@ -94,7 +146,7 @@ bool storePrivateOptions(const String &options)
     return builtinOptions.concat(options);
 }
 
-void saveOptions(Stream &stream, bool customised)
+void saveOptions(Stream &stream, bool customised, bool maskUid)
 {
     JsonDocument doc;
 
@@ -127,33 +179,20 @@ void saveOptions(Stream &stream, bool customised)
     doc["customised"] = customised;
     doc["flash-discriminator"] = firmwareOptions.flash_discriminator;
 
-    // The web UI reads builtinOptions, so that copy stays the real UID.
+    // The in-RAM cache keeps the decoded UID; only the persisted copy is masked.
     builtinOptions.clear();
     serializeJson(doc, builtinOptions);
-    // options_LoadFromFlashOrFile refreshes the web copy by passing builtinOptions
-    // itself. A different stream is the LittleFS file: store the UID XOR'd.
-    if (&stream != static_cast<Stream *>(&builtinOptions))
+    if (maskUid && doc["uid"].is<JsonArray>())
     {
-#if defined(UID_OBF_SALT)
-        if (firmwareOptions.hasUID)
-        {
-            uint8_t storedUid[sizeof(firmwareOptions.uid)];
-            memcpy(storedUid, firmwareOptions.uid, sizeof(storedUid));
-            deobfuscateUid(storedUid);
-            JsonArray uid = doc["uid"].to<JsonArray>();
-            uid.clear();
-            copyArray(storedUid, sizeof(storedUid), uid);
-            doc["uid-obf"] = true;
-        }
-#endif
-        serializeJson(doc, stream);
+        maskUidInDoc(doc);
     }
+    serializeJson(doc, stream);
 }
 
 void saveOptions()
 {
     File options = LittleFS.open("/options.json", "w");
-    saveOptions(options, true);
+    saveOptions(options, true, true);
     options.close();
 }
 
@@ -226,7 +265,19 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
         copyArray(doc["uid"], firmwareOptions.uid, sizeof(firmwareOptions.uid));
         if (doc["uid-obf"] | false)
         {
-            deobfuscateUid(firmwareOptions.uid);
+            if (doc["uid-salt"].is<JsonArray>())
+            {
+                // Salt stored next to the UID (options.json saved at runtime)
+                uint8_t salt[6];
+                copyArray(doc["uid-salt"], salt, sizeof(salt));
+                cryptUidWithSalt(firmwareOptions.uid, salt);
+                memset(salt, 0, sizeof(salt));
+            }
+            else
+            {
+                // Salt compiled into the image (options appended at build time)
+                deobfuscateUid(firmwareOptions.uid);
+            }
         }
         firmwareOptions.hasUID = true;
     }
@@ -264,7 +315,7 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
     firmwareOptions.flash_discriminator = doc["flash-discriminator"] | 0U;
 
     builtinOptions.clear();
-    saveOptions(builtinOptions, doc["customised"] | false);
+    saveOptions(builtinOptions, doc["customised"] | false, false);
 }
 
 /**
