@@ -58,7 +58,7 @@ def labeled_spin(parent, label, var, from_, to):
                       bg=theme.BG_INPUT, fg=theme.TEXT, buttonbackground=theme.BG_CARD,
                       insertbackground=theme.TEXT, relief="flat",
                       font=(theme.FONT_FAMILY, 12))
-    spin.pack(side="right")
+    spin.pack(side="right", padx=(12, 0))
     return row
 
 
@@ -267,26 +267,26 @@ class LinkPage(ctk.CTkScrollableFrame):
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 17))
-        labeled_spin(grid, "Канал CH6..CH12 (0 = базовая сетка, 17+ = авто)",
-                     self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
+        labeled_spin(grid, "Канал CH6–12 (0 = база, 17+ = без переключателя)",
+                     self.at_ch, 0, 32).grid(row=0, column=0, sticky="ew", pady=3)
         self.b1min = tk.IntVar(value=cfg.get("band1_min", GRID_MIN))
         self.b1max = tk.IntVar(value=cfg.get("band1_max", GRID_MAX))
         self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
         self.b2max = tk.IntVar(value=cfg.get("band2_max", 0))
         labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, GRID_MIN, GRID_MAX
-                     ).grid(row=1, column=0, sticky="w", pady=3)
+                     ).grid(row=1, column=0, sticky="ew", pady=3)
         labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, GRID_MIN, GRID_MAX
-                     ).grid(row=2, column=0, sticky="w", pady=3)
+                     ).grid(row=2, column=0, sticky="ew", pady=3)
         labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, GRID_MAX
-                     ).grid(row=3, column=0, sticky="w", pady=3)
+                     ).grid(row=3, column=0, sticky="ew", pady=3)
         labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, GRID_MAX
-                     ).grid(row=4, column=0, sticky="w", pady=3)
+                     ).grid(row=4, column=0, sticky="ew", pady=3)
         self.custom_min = tk.IntVar(value=cfg.get("custom_min", 0))
         self.custom_max = tk.IntVar(value=cfg.get("custom_max", 0))
         labeled_spin(grid, "CUSTOM_FREQ, min (МГц)", self.custom_min, 0, GRID_MAX
-                     ).grid(row=5, column=0, sticky="w", pady=3)
+                     ).grid(row=5, column=0, sticky="ew", pady=3)
         labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, GRID_MAX
-                     ).grid(row=6, column=0, sticky="w", pady=3)
+                     ).grid(row=6, column=0, sticky="ew", pady=3)
         self.dual_var = tk.BooleanVar(value=cfg.get("dual_enabled", False))
         ctk.CTkSwitch(at, text="CUSTOM_FREQ2 — чередовать полосы вместо AUTO_TUNE",
                       variable=self.dual_var, progress_color=theme.ACCENT).pack(anchor="w", padx=theme.PAD)
