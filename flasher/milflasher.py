@@ -200,7 +200,22 @@ def flash_wifi(preset, address, force):
 
     upload_file = out_bin
     tmp = None
-    if PRESETS[preset]['platform'] == 'esp8266':
+    board = PRESETS[preset]
+    is_nano = board['platform'] == 'esp8266'
+    if is_nano:
+        # Both Nano receivers accept the same unified target and gzip uploads
+        # can skip the target check. Identify the board before sending the BIN.
+        if not force:
+            import requests
+            try:
+                info = requests.get('http://%s/config' % address, timeout=10, allow_redirects=False)
+                product = info.json()['settings']['product_name'] if info.status_code == 200 else None
+            except (requests.RequestException, ValueError, KeyError, TypeError):
+                product = None
+            if not product:
+                die('не удалось проверить модель Nano по WiFi; проверьте плату и используйте UART')
+            if product != board['description']:
+                die('модель RX не совпадает с выбранной; проверьте сеть и профиль Nano')
         # ESP8285 принимает только gzip-образ по WiFi
         gz = out_bin + '.gz'
         if not os.path.isfile(gz):
@@ -216,7 +231,7 @@ def flash_wifi(preset, address, force):
         result = post_update(address, upload_file, force)
         status = result.get('status')
         msg = result.get('msg', '')
-        if status == 'mismatch' and not force:
+        if status == 'mismatch' and not force and not is_nano:
             print('Несовпадение таргета, повтор с force=1...')
             result = post_update(address, upload_file, True)
             status = result.get('status')

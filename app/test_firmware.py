@@ -174,6 +174,26 @@ class FirmwareTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), blob)
         self.assertEqual(list(self.out.iterdir()), [path])
 
+    def test_cli_nano_wifi_checks_product_before_upload_and_does_not_retry(self):
+        flash = cli["flash_wifi"]
+        for preset, other in (("bf_nano", "sb_nano"), ("sb_nano", "bf_nano")):
+            (self.out / (preset + ".bin")).write_bytes(b"synthetic image")
+            post = Mock(return_value={"status": "mismatch"})
+            with (patch.dict(flash.__globals__, OUT_DIR=str(self.out), post_update=post),
+                  patch("requests.get") as get, contextlib.redirect_stderr(io.StringIO()),
+                  contextlib.redirect_stdout(io.StringIO())):
+                get.return_value.status_code = 200
+                for config in ({}, {"settings": {"product_name": PRESETS[other]["description"]}}):
+                    get.return_value.json.return_value = config
+                    with self.assertRaises(SystemExit):
+                        flash(preset, "10.0.0.1", False)
+                    post.assert_not_called()
+                get.return_value.json.return_value = {"settings": {"product_name": PRESETS[preset]["description"]}}
+                with self.assertRaises(SystemExit):
+                    flash(preset, "10.0.0.1", False)
+                post.assert_called_once()
+                self.assertFalse(post.call_args.args[2])
+
     def test_wifi_in_memory_checks_target_and_never_forces(self):
         image = b"synthetic image"
         for preset, board in PRESETS.items():
