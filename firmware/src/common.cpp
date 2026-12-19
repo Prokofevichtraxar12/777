@@ -84,10 +84,10 @@ static_assert(RATE_MAX == Zarnitsa::rateCount, "Invalid profile count");
 expresslrs_mod_settings_s ZarnitsaBindMod = Zarnitsa::bind.mod;
 expresslrs_rf_pref_params_s ZarnitsaBindPerf = Zarnitsa::bind.perf;
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
-    Zarnitsa::rate24.mod, Zarnitsa::rate14.mod, Zarnitsa::rate7.mod
+    Zarnitsa::rate24.mod, Zarnitsa::rate14.mod, Zarnitsa::rate7.mod, Zarnitsa::rate44.mod
 };
 expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
-    Zarnitsa::rate24.perf, Zarnitsa::rate14.perf, Zarnitsa::rate7.perf
+    Zarnitsa::rate24.perf, Zarnitsa::rate14.perf, Zarnitsa::rate7.perf, Zarnitsa::rate44.perf
 };
 #else
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
@@ -138,6 +138,18 @@ expresslrs_rf_pref_params_s * ICACHE_RAM_ATTR get_elrs_RFperfParams(uint8_t inde
 
 uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    // The last index is the fastest, not the slowest. Walk in menu order.
+    if (rateIndex >= RATE_MAX)
+        return RATE_MAX;
+    for (int option = Zarnitsa::reverseRate(rateIndex); option >= 0; --option)
+    {
+        const uint8_t idx = Zarnitsa::reverseRate(option);
+        if (uint32_t(ExpressLRS_AirRateConfig[idx].interval) >= minInterval && isSupportedRFRate(idx))
+            return idx;
+    }
+    return RATE_MAX;
+#else
     while (rateIndex < RATE_MAX)
     {
         expresslrs_mod_settings_s const * const ModParams = &ExpressLRS_AirRateConfig[rateIndex];
@@ -149,6 +161,7 @@ uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval)
     }
 
     return rateIndex;
+#endif
 }
 
 /***

@@ -39,7 +39,7 @@ const char *Display::main_menu_strings[][2] = {
 };
 
 #if defined(ZARNITSA_SLOW_LINK)
-const char *rate_string[] = {"24Hz", "14Hz", "7Hz"};
+const char *rate_string[] = {"24Hz", "14Hz", "7Hz", "44Hz"};
 #elif defined(RADIO_SX128X)
 const char *rate_string[] = {
     "F1000Hz",

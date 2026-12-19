@@ -30,13 +30,33 @@ constexpr Profile rate14 = profile(1, RATE_ZARNITSA_14HZ, 14, SX1280_LORA_SF11, 
                                    68781, -124, SNR_SCALE(-4), SNR_SCALE(3.5));
 constexpr Profile rate7 = profile(2, RATE_ZARNITSA_7HZ, 7, SX1280_LORA_SF12, 8,
                                   127336, -127, SNR_SCALE(-5), SNR_SCALE(2.5));
-constexpr Profile bind = profile(0, RATE_LORA_2G4_50HZ, 50, SX1280_LORA_SF8, 12,
-                                 10798, -115, SNR_SCALE(-1), SNR_SCALE(6.5));
+constexpr Profile rate44 = profile(3, RATE_ZARNITSA_44HZ, 44, SX1280_LORA_SF9, 12,
+                                   20410, -118, SNR_SCALE(-2), SNR_SCALE(5.5));
+constexpr Profile bind50 = profile(0, RATE_LORA_2G4_50HZ, 50, SX1280_LORA_SF8, 12,
+                                   10798, -115, SNR_SCALE(-1), SNR_SCALE(6.5));
+
+// A single fixed bind waveform on both sides, never a saved Packet Rate.
+#ifndef BINDING_RATE
+#define BINDING_RATE 50
+#endif
+#if BINDING_RATE == 50
+constexpr Profile bind = bind50;
+#elif BINDING_RATE == 44
+constexpr Profile bind = rate44;
+#elif BINDING_RATE == 24
+constexpr Profile bind = rate24;
+#elif BINDING_RATE == 14
+constexpr Profile bind = rate14;
+#elif BINDING_RATE == 7
+constexpr Profile bind = rate7;
+#else
+#error "Unsupported Zarnitsa BINDING_RATE"
+#endif
 
 constexpr bool fits(const Profile &p)
 {
     return p.perf.TOA + replyDelayUs + 1000U < uint32_t(p.mod.interval);
 }
-static_assert(OTA4_PACKET_SIZE == 8 && fits(rate24) && fits(rate14) && fits(rate7) && fits(bind),
+static_assert(OTA4_PACKET_SIZE == 8 && fits(rate24) && fits(rate14) && fits(rate7) && fits(rate44) && fits(bind),
               "Insufficient time for the selected packet format and turnaround");
 }

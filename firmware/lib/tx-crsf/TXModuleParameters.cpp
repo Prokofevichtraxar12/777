@@ -31,7 +31,7 @@
     "D50Hz(-112dBm);25Hz(-123dBm);50Hz(-120dBm);100Hz(-117dBm);100Hz Full(-112dBm);200Hz(-112dBm);200Hz Full(-111dBm);250Hz(-111dBm);" \
     "K1000 Full(-101dBm)"
 #elif defined(ZARNITSA_SLOW_LINK)
-#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz"
+#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz;44Hz"
 #elif defined(RADIO_SX128X)
 #define STR_LUA_PACKETRATES \
     "50Hz(-115dBm);100Hz Full(-112dBm);150Hz(-112dBm);250Hz(-108dBm);333Hz Full(-105dBm);500Hz(-105dBm);" \
@@ -788,8 +788,11 @@ static void recalculatePacketRateOptions(int minInterval)
     luastrPacketRates[0] = 0;
     for (int i=0 ; i < RATE_MAX ; i++)
     {
-        uint8_t rate = i;
-        rate = RATE_MAX - 1 - rate;
+#if defined(ZARNITSA_SLOW_LINK)
+        const uint8_t rate = Zarnitsa::reverseRate(i);
+#else
+        const uint8_t rate = RATE_MAX - 1 - i;
+#endif
         const auto rateModParams = get_elrs_airRateConfig(rate);
         bool rateAllowed = (rateModParams->interval * rateModParams->numOfSends) >= minInterval;
 

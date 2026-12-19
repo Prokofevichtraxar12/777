@@ -8,7 +8,7 @@
 // Radio slots, not the rate of fresh RC frames. Each rate has its own LoRa SF.
 namespace Zarnitsa
 {
-constexpr uint8_t rateCount = 3;
+constexpr uint8_t rateCount = 4;
 constexpr uint8_t defaultRate = 0; // 24 Hz
 constexpr uint32_t replyDelayUs = 1000; // RX_DONE to TOCK, before the next preamble
 constexpr uint8_t hopInterval = 2;
@@ -36,10 +36,11 @@ constexpr bool handsetReady(uint32_t lastRc, uint32_t now)
     return lastRc != 0 && uint32_t(now - lastRc) <= 1000000U;
 }
 
-// Lua lists 7/14/24 Hz, the radio table is ordered fastest first.
+// Keep persisted indices 0/1/2 for 24/14/7. The new 44 Hz entry is last
+// in both the radio table and Lua, so the conversion is its own inverse.
 constexpr uint8_t reverseRate(uint8_t index)
 {
-    return index < rateCount ? rateCount - 1 - index : rateCount;
+    return index < 3 ? 2 - index : (index < rateCount ? index : rateCount);
 }
 
 // A poll is a normal SYNC at the *current* SF, never a request to disarm.

@@ -61,6 +61,7 @@ static uint32_t SpreadingFactorToRSSIvalidDelayUs(uint8_t SF, uint8_t radio_type
       case SX1280_LORA_SF8: return 480;
 #if defined(ZARNITSA_SLOW_LINK)
       // Allow for TX->RX and one symbol at BW800 (nominal 812.5 kHz).
+      case SX1280_LORA_SF9: return 700;
       case SX1280_LORA_SF10: return 1330;
       case SX1280_LORA_SF11: return 2600;
       case SX1280_LORA_SF12: return 5120;

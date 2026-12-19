@@ -115,6 +115,7 @@ typedef enum : uint8_t
     RATE_ZARNITSA_24HZ = 40,
     RATE_ZARNITSA_14HZ,
     RATE_ZARNITSA_7HZ,
+    RATE_ZARNITSA_44HZ,
 
     RATE_LORA_DUAL_100HZ_8CH = 100,
     RATE_LORA_DUAL_150HZ,
@@ -291,8 +292,8 @@ extern LR1121Driver Radio;
 
 #elif defined(RADIO_SX128X)
 #if defined(ZARNITSA_SLOW_LINK)
-#define RATE_MAX 3
-// The index is a placeholder; SetRFLinkRate selects the dedicated SF8 bind profile.
+#define RATE_MAX 4
+// The index is a placeholder; SetRFLinkRate selects the dedicated bind profile.
 #define RATE_BINDING RATE_ZARNITSA_24HZ
 extern expresslrs_mod_settings_s ZarnitsaBindMod;
 extern expresslrs_rf_pref_params_s ZarnitsaBindPerf;

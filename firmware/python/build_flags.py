@@ -130,7 +130,11 @@ def check_radio_ranges():
     # WiFi settings. Bump revision on incompatible protocol/timing changes.
     first_band, second_band = radio_ranges.get("AUTO_TUNE", [(0, 0), (0, 0)])
     custom = radio_ranges.get("CUSTOM_FREQ", [(0, 0)])[0]
-    json_flags["zn-link"] = [1, channels, auto_channel, *first_band, *second_band, *custom, env.get("GIT_SHA")]
+    bind = [f for f in build_flags if re.match(r"-D\s*BINDING_RATE\b", f)]
+    if bind and (len(bind) != 1 or not re.fullmatch(r"-DBINDING_RATE=(7|14|24|44|50)", bind[0])):
+        raise ValueError("BINDING_RATE: expected one of 7,14,24,44,50 Hz")
+    bind_hz = int(bind[0].split("=")[1]) if bind else 50
+    json_flags["zn-link"] = [2, channels, auto_channel, *first_band, *second_band, *custom, bind_hz, env.get("GIT_SHA")]
 
 def process_build_flag(define):
     global auto_channel
@@ -149,6 +153,8 @@ def process_build_flag(define):
                 define = "-DHOME_WIFI_PASSWORD=" + string_to_ascii(parts.group(2))
         if re.match(r"-D\s*CUSTOM_FREQ2\b", define):
             raise ValueError("CUSTOM_FREQ2 is unsupported; AUTO_TUNE can pool two ranges, not switch radio modes")
+        if define.startswith("-DBINDING_RATE="):
+            build_flags[:] = [f for f in build_flags if not f.startswith("-DBINDING_RATE=")]
         if define == "!-DAUTO_TUNE" or define.startswith("-DAUTO_TUNE="):
             # A valueless !-D must remove the *whole* ASCII list, not just
             # the macro name. The last profile wins over user_defines.txt.
