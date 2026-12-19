@@ -1,5 +1,5 @@
 -- EdgeTX monochrome telemetry screen (128x64). Read-only, no CRSF writes.
--- Optional: explicitly list the names of SENTRY packed Temp sensors in
+-- Optional: explicitly list the names of compatible packed Temp sensors in
 -- wire order. Four names per row, up to five rows. Use false for a gap.
 -- Do NOT enable this for real temperature sensors.
 local packed = {} -- example: {"T01", "T02", false, "T04"}
@@ -15,9 +15,17 @@ local pages = 1 + rows
 local function read(name)
   if not name then return nil end
   local ok, info = pcall(getFieldInfo, name)
-  if not ok or not info or not info.id then return nil end
-  local success, value = pcall(getValue, info.id)
-  if success and type(value) == "number" and value == value then return value end
+  if not ok or type(info) ~= "table" or not info.id then return nil end
+  -- A live link does not make a cached sensor value current. Never retry
+  -- a failed/expired source through getValue, which loses both flags.
+  local success, value, current, fresh = pcall(getSourceValue or getValue, info.id)
+  if not success or type(value) ~= "number" or value ~= value then return nil end
+  if getSourceValue then
+    if current == true and fresh == true then return value end
+  elseif value ~= 0 then
+    -- Legacy getValue uses zero for missing/forbidden data as well.
+    return value
+  end
 end
 
 local function signed(byte)
@@ -35,7 +43,7 @@ end
 
 local function update(now)
   if lastRead and now >= lastRead and now - lastRead < 100 then return end
-  if lastRead and (now < lastRead or now - lastRead > 300) then
+  if lastRead and (now < lastRead or now - lastRead >= 300) then
     averages, samples, lastAlarm = {}, {}, nil
   end
   lastRead = now
@@ -51,7 +59,7 @@ local function update(now)
     if v and ((i <= 2 and v >= 0 and v <= 100)
         or (i >= 3 and i <= 4 and v < 0 and v > -128)
         or (i >= 5 and v > -128 and v <= 127)) then
-      values[i] = v
+      values[i] = math.floor(v + 0.5)
     else
       values[i] = nil
     end
@@ -122,9 +130,9 @@ end
 
 local function run(event)
   if event and event ~= 0 then
-    if event == EVT_PLUS_BREAK or event == EVT_ROT_RIGHT or event == EVT_DOWN_BREAK then
+    if event == EVT_VIRTUAL_NEXT or event == EVT_PLUS_BREAK or event == EVT_ROT_RIGHT or event == EVT_DOWN_BREAK then
       page = (page + 1) % pages
-    elseif event == EVT_MINUS_BREAK or event == EVT_ROT_LEFT or event == EVT_UP_BREAK then
+    elseif event == EVT_VIRTUAL_PREV or event == EVT_MINUS_BREAK or event == EVT_ROT_LEFT or event == EVT_UP_BREAK then
       page = (page - 1) % pages
     end
   end

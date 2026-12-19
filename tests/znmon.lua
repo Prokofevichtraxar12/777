@@ -49,7 +49,7 @@ end
 fields = {RQly=100, TQly=92, TRSS=-99, RSNR=0, TSNR=false, Temp=123}
 for i = 1, 10 do tick(1) end
 assert(at(36, 13) == "100" and at(87, 26) == "-99")
-assert(at(36, 39) == "0" and at(87, 39) == "---")
+assert(at(36, 39) == "---" and at(87, 39) == "---") -- legacy zero ambiguous
 fields.RQly = 65
 for i = 1, 5 do tick() end
 assert(#alarms == 1 and alarms[1] == 65)
@@ -77,4 +77,33 @@ tick(1)
 assert(at(1, 0) == "ZN    RX       TX")
 tick(2)
 assert(at(0, 24) == "20" and #alarms == 2)
-print("znmon: CRSF, missing sensors, link loss, alarm, Temp pages OK")
+
+-- A single source may go stale while getRSSI and its neighbours remain live.
+local stale, lost, fallback = {}, {}, 0
+api.getValue = function() fallback = fallback + 1; return 90 end
+api.getSourceValue = function(id)
+  if fields[id] == false then error("removed") end
+  return fields[id], not lost[id], not stale[id]
+end
+api.EVT_VIRTUAL_NEXT = 3
+tick = start(source:gsub("local packed = {}", 'local packed = {"A"}'))
+fields = {RQly=100, TQly=99, RFMD=43, RSNR=0, TSNR=false, A=258}
+for i=1,10 do tick() end
+assert(at(36, 39) == "0" and at(87, 39) == "---")
+fields.RQly, stale.RQly, lost.RFMD = 0, true, true
+tick()
+assert(at(36, 13) == "---" and at(87, 13) == "99" and at(1, 55) == "RFMD ---")
+stale.RQly, lost.TQly = false, true
+tick()
+assert(at(36, 13) == "0" and at(87, 13) == "---" and #alarms == 2)
+tick(3)
+assert(at(0, 24) == "20" and at(32, 24) == "10")
+stale.A = true
+tick()
+assert(at(0, 24) == "---" and at(32, 24) == "---")
+fields.RQly, fields.TQly, fields.RSNR = {}, 0/0, 128
+lost.TQly = false
+tick(3)
+assert(at(36, 13) == "---" and at(87, 13) == "---" and at(36, 39) == "---")
+assert(fallback == 0)
+print("znmon: CRSF, freshness, legacy reads, link loss, alarm, Temp pages OK")

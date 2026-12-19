@@ -41,6 +41,12 @@ push({[11]=25})
 queue[#queue+1] = {0x76, {0xEA}}
 tick()
 assert(screen[0] == "ZN / NO TX DATA")
+push({[8]=1, [9]=0}) -- telemetry off cannot have a live link
+push({[8]=3})
+push({[7]=false})
+push({[8]=255})
+tick()
+assert(screen[0] == "ZN / NO TX DATA")
 push()
 tick()
 assert(screen[0] == "ZN / TLM UP" and screen[1] == "TX 7Hz SF12  1:4")
@@ -76,6 +82,16 @@ push()
 tick()
 assert(screen[4])
 tick(-now)
+assert(screen[0] == "ZN / NO TX DATA")
+push({[7]=255, [8]=0, [6]=0, [9]=0})
+tick()
+assert(screen[1] == "TX ---  ---")
+local pop = api.crossfireTelemetryPop
+api.crossfireTelemetryPop = nil
+tick()
+api.crossfireTelemetryPop = pop
+push()
+tick()
 assert(screen[0] == "ZN / NO TX DATA")
 api.crossfireTelemetryPop = nil
 tool.init()

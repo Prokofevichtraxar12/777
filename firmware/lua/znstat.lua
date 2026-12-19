@@ -1,7 +1,10 @@
+-- TNS|Zarnitsa 1 Stats|TNE
 -- EdgeTX /SCRIPTS/TOOLS/znstat.lua. Run alone: Pop consumes the Lua CRSF
 -- queue on some radios. No telemetry writes, sensor setup or background task.
 local rates = {[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9"}
 local links = {[0]="DOWN", "NO MATCH", "UP"}
+local ratios = {[0]="---", [1]="OFF", [2]="1:2", [4]="1:4", [8]="1:8",
+                [16]="1:16", [32]="1:32", [64]="1:64", [128]="1:128"}
 -- These are reported map shapes, not the position of the mode switch.
 local maps = {[3]="BASE", [4]="BASE+POOL", [5]="POOL",
               [6]="FIRST", [7]="SECOND", [8]="ALTERNATE"}
@@ -17,8 +20,8 @@ local function valid(d)
     local b = d[i]
     if type(b) ~= "number" or b < 0 or b > 255 or b % 1 ~= 0 then return false end
   end
-  return links[d[6]] and d[9] <= 8 and d[10] <= 15 and d[11] <= 24
-      and (d[9] == 0 or (d[6] == 2 and d[8] > 1))
+  return links[d[6]] and ratios[d[8]] and d[9] <= 8 and d[10] <= 15 and d[11] <= 24
+      and (d[6] == 0 or d[8] > 1) and (d[9] == 0 or d[6] == 2)
 end
 
 local function poll(now)
@@ -50,6 +53,7 @@ local function run(event)
   if event == nil or event == EVT_VIRTUAL_EXIT or event == EVT_EXIT_BREAK then return 2 end
   lcd.clear()
   if not crossfireTelemetryPop then
+    frame, flushing = nil, true
     line(0, "ZN / NO CRSF API")
     return 0
   end
@@ -64,8 +68,7 @@ local function run(event)
 
   local d = frame
   line(0, "ZN / TLM " .. links[d[6]])
-  local ratio = d[8] == 1 and "OFF" or d[8] > 1 and "1:" .. d[8] or "---"
-  line(1, "TX " .. (rates[d[7]] or "---") .. "  " .. ratio)
+  line(1, "TX " .. (rates[d[7]] or "---") .. "  " .. ratios[d[8]])
   local mode = d[9]
   if mode < 2 then
     line(2, mode == 1 and "RX report waiting" or "RX map unavailable")
