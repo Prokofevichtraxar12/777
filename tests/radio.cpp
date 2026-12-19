@@ -876,6 +876,15 @@ static void testSlowLink()
         assert(mod.bw == SX1280_LORA_BW_0800 && mod.cr == SX1280_LORA_CR_LI_4_8);
         assert(mod.FHSShopInterval == 2 && mod.PayloadLength == 8 && mod.TLMinterval == TLM_RATIO_1_4);
         assert(interval == periodUs(rates[i]) && toa == airtimes[i]);
+        // SX1280 Rev 3.3 §7.4.4.3, implicit 8-byte LI 4/8, no radio CRC.
+        // Use quarter symbols to account for the 4.25-symbol overhead.
+        const uint32_t bits = sf[i] <= 10 ? 144 : 128;
+        const uint32_t perSymbol = sf[i] <= 10 ? sf[i] : sf[i] - 2;
+        const uint32_t symbols = mod.PreambleLen + (bits + perSymbol - 1) / perSymbol;
+        const uint64_t duration = (4 * symbols + 17) * (1ULL << sf[i]) * 1000000ULL;
+        const uint32_t minimumUs = (duration + 3249999) / 3250000; // 4 × 812500 Hz
+        assert(toa >= minimumUs && toa - minimumUs < 100);
+        assert(2 * minimumUs > interval); // halving BW wouldn't fit
         assert(quietWindow(100, interval, toa, false));
         assert(!quietWindow(0, interval, toa, true));
         assert(!quietWindow(interval / 2, interval, toa, false));
