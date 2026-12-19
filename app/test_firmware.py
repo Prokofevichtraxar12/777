@@ -110,6 +110,23 @@ class FirmwareTest(unittest.TestCase):
             self.assertTrue(opts["uid-obf"])
             self.assertEqual(bytes(u ^ m for u, m in zip(opts["uid"], MASK)), UID)
 
+    def test_pair_secret_stays_off_both_boards(self):
+        vault = Vault(self.root / "vault.dat")
+        vault.create(PASSWORD)
+        vault.add_key("pair", PHRASE)
+        secret = bytes.fromhex(vault._keys[0]["pair_secret"])
+        uid = vault.binding_uid("pair")
+        for preset, board in PRESETS.items():
+            folder, path = self.prepare(preset)
+            key = vault.firmware_key("pair", preset)
+            private.seal(path, board, folder, key, uid)
+            image = private.unseal(path, board, key)["firmware.bin"]
+            for value in (secret, secret.hex().encode(), PHRASE.encode(), key):
+                self.assertNotIn(value, image)
+            offset = unified.findFirmwareEnd(io.BytesIO(image)) + 144
+            opts = json.loads(image[offset:offset + 512].rstrip(b"\0"))
+            self.assertEqual(bytes(u ^ m for u, m in zip(opts["uid"], MASK)), uid)
+
     def test_pair_board_vault_and_corruption_rejected_before_io(self):
         vault = Vault(self.root / "vault.dat")
         vault.create(PASSWORD)

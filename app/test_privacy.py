@@ -115,8 +115,8 @@ class OfflineTest(unittest.TestCase):
         self.assertNotEqual(self.vault.binding_uid("new"), uid)
         self.assertNotEqual(self.vault.firmware_key("new", "sb_nano"), container_key)
 
-    def _run_flags(self, binding_id="", generic=False):
-        env = {"PIOENV": "test", "ENV": {"ZARNITSA_BINDING_ID": binding_id}}
+    def _run_flags(self, binding_id="", generic=False, target="test", flags=()):
+        env = {"PIOENV": target, "BUILD_FLAGS": list(flags), "ENV": {"ZARNITSA_BINDING_ID": binding_id}}
         class BuildEnv(dict):
             def Append(self, **values):
                 self.update(values)
@@ -133,6 +133,26 @@ class OfflineTest(unittest.TestCase):
             runpy.run_path(str(TOOLS / "build_flags.py"),
                            init_globals={"Import": lambda _: None, "env": env})
         return env, output.getvalue()
+
+    def test_wired_rx_rejects_credentials_and_requires_network_free_build(self):
+        work = self.root / "firmware"
+        work.mkdir()
+        target = "Unified_ESP8285_2400_RX_via_UART_Wired"
+        flags = ["-DZARNITSA_WIRED_RX"]
+        defines = work / "user_defines.txt"
+        defines.write_text("-DAUTO_WIFI_ON_INTERVAL=60\n")
+        with self.assertRaises(ValueError):
+            self._run_flags(target=target)
+        for generic in (False, True):
+            env, _ = self._run_flags(target=target, flags=flags, generic=generic)
+            self.assertIs(env["OPTIONS_JSON"]["wired-rx"], True)
+            self.assertEqual(env["OPTIONS_JSON"]["wifi-on-interval"], -1)
+            self.assertFalse(any("AUTO_WIFI_ON_INTERVAL" in f for f in env["BUILD_FLAGS"]))
+        for define in ('-DHOME_WIFI_SSID="dummy"', '-DHOME_WIFI_PASSWORD="dummy"',
+                       '-DMY_BINDING_PHRASE="manual"', '-DMY_UID=1,2,3,4,5,6'):
+            defines.write_text(define)
+            with self.assertRaises(ValueError):
+                self._run_flags(target=target, flags=flags)
 
     def test_build_does_not_persist_phrase_or_print_options(self):
         work = self.root / "firmware"
@@ -218,6 +238,9 @@ class OfflineTest(unittest.TestCase):
             page._label.insert(0, "example")
             page._phrase.insert(0, PHRASE)
             page._add()
+            with patch("pages.messagebox.askyesno", return_value=False):
+                page._delete(0)
+            self.assertEqual(len(app.vault.keys()), 1)
             link = app.pages["link"]
             link.save()
             self.assertNotIn("binding_phrase", app.cfg)

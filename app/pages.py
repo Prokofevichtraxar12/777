@@ -3,7 +3,7 @@
 import random
 import time
 import tkinter as tk
-from tkinter import simpledialog
+from tkinter import messagebox, simpledialog
 
 import customtkinter as ctk
 
@@ -550,6 +550,15 @@ class VaultPage(ctk.CTkFrame):
         self.refresh()
 
     def _delete(self, index):
+        revision = self.app.vault.revision
+        if not messagebox.askyesno(
+                "Удалить запись пары?",
+                "Без резервной копии vault.dat вы потеряете доступ к её сборкам. "
+                "Для новой привязки одной фразы недостаточно. Удалить запись?",
+                parent=self, default=messagebox.NO):
+            return
+        if revision is not self.app.vault.revision:
+            return
         self.app.vault.delete_key(index)
         self.app.on_vault_opened()
         self.refresh()
