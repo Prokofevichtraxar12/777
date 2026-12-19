@@ -710,7 +710,7 @@ void TXModuleEndpoint::SetSwitchMode(uint8_t idx)
   if (isDisconnected && !isMavlinkMode)
   {
     config.SetSwitchMode(idx);
-    OtaUpdateSerializers((OtaSwitchMode_e)idx, ExpressLRS_currAirRate_Modparams->PayloadLength);
+    OtaUpdateSerializers((OtaSwitchMode_e)config.GetSwitchMode(), ExpressLRS_currAirRate_Modparams->PayloadLength);
   }
   else if (!isMavlinkMode) // No need to display warning as no switch change can be made while in Mavlink mode.
   {

@@ -571,6 +571,9 @@ TxConfig::SetBoostChannel(uint8_t boostChannel)
 void
 TxConfig::SetSwitchMode(uint8_t switchMode)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    switchMode = ZarnitsaSwitchMode(switchMode, GetLinkMode() == TX_MAVLINK_MODE);
+#endif
     if (GetSwitchMode() != switchMode)
     {
         m_model->switchMode = switchMode;

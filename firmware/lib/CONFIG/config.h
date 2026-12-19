@@ -151,7 +151,14 @@ public:
     uint8_t GetPower() const { return m_model->power; }
     bool GetDynamicPower() const { return m_model->dynamicPower; }
     uint8_t GetBoostChannel() const { return m_model->boostChannel; }
-    uint8_t GetSwitchMode() const { return m_model->switchMode; }
+    uint8_t GetSwitchMode() const {
+#if defined(ZARNITSA_SLOW_LINK)
+        // Apply to both imported ELRS models and previously saved znmod entries.
+        return ZarnitsaSwitchMode(m_model->switchMode, GetLinkMode() == TX_MAVLINK_MODE);
+#else
+        return m_model->switchMode;
+#endif
+    }
     uint8_t GetAntennaMode() const { return m_model->txAntenna; }
     uint8_t GetLinkMode() const { return m_model->linkMode; }
     bool GetModelMatch() const { return m_model->modelMatch; }

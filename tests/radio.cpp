@@ -447,17 +447,26 @@ static void testModeSwitches()
     // The receiver waits for CH1..12 before delivering RC to the FC. Check
     // both switch encodings with actual gaps for SYNC and telemetry, starting
     // at every phase of the Wide switch rotation and crossing nonce wrap.
-    for (auto mode : {smWideOr8ch, smHybridOr16ch})
+    for (uint8_t stored : {0, 1, 2, 3})
     for (uint8_t denom : {2, 4, 8, 16})
     for (unsigned start = 240; start < 256; ++start)
     {
         reset(denom);
+        const auto mode = ZarnitsaSwitchMode(stored, false);
+        assert(mode == (stored == 1 ? smHybridOr16ch : smWideOr8ch));
+        assert(ZarnitsaSwitchMode(stored, true) == smHybridOr16ch);
+        OTA_Packet_s sync = {};
+        sync.std.type = PACKET_TYPE_SYNC;
+        sync.std.sync.switchEncMode = mode;
         OtaUpdateSerializers(mode, OTA4_PACKET_SIZE);
+        OtaGeneratePacketCrc(&sync);
+        assert(OtaValidatePacketCrc(&sync));
+        const auto rxMode = OtaSwitchMode_e(sync.std.sync.switchEncMode);
         OtaResetChannelDataComplete();
         for (auto &ch : ChannelData)
             ch = CRSF_CHANNEL_VALUE_UNSET;
         sticks[4] = CRSF_CHANNEL_VALUE_1000;
-        sticks[6] = CRSF_CHANNEL_VALUE_MID;
+        sticks[6] = CRSF_CHANNEL_VALUE_2000;
         unsigned replies = 0;
         for (unsigned slot = 0; slot < 64; ++slot)
         {
@@ -472,15 +481,19 @@ static void testModeSwitches()
             if (slot % 22 == 1)
                 continue; // service slot
             OTA_Packet_s frame = {};
+            OtaUpdateSerializers(mode, OTA4_PACKET_SIZE);
             OtaPackChannelData(&frame, sticks, false);
             OtaGeneratePacketCrc(&frame);
+            OtaUpdateSerializers(rxMode, OTA4_PACKET_SIZE);
             assert(OtaValidatePacketCrc(&frame));
             OtaUnpackChannelData(&frame, ChannelData);
             assert(!isArmed);
+            if (OtaIsChannelDataComplete(ChannelData))
+                assert(rx::currentMode() == rx::atModeForced);
         }
         assert(replies == 64U / denom);
         assert(rx::sbSamples[rx::chSubBand[sync_channel]] == 64 - replies);
-        assert(OtaIsChannelDataComplete(ChannelData) && rx::currentMode() == rx::atModeAuto);
+        assert(OtaIsChannelDataComplete(ChannelData) && rx::currentMode() == rx::atModeForced);
     }
 #endif
 

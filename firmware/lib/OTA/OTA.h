@@ -189,6 +189,15 @@ typedef struct {
 
 enum OtaSwitchMode_e { smWideOr8ch = 0, smHybridOr16ch = 1, sm12ch = 2 };
 
+#if defined(ZARNITSA_SLOW_LINK)
+// All selectable modes use 8-byte frames and only one SYNC switch-mode bit.
+// A stored Full Res 12ch value (2) would pack Hybrid but advertise Wide.
+constexpr OtaSwitchMode_e ZarnitsaSwitchMode(uint8_t stored, bool mavlink)
+{
+    return mavlink || stored == smHybridOr16ch ? smHybridOr16ch : smWideOr8ch;
+}
+#endif
+
 extern uint8_t UID[UID_LEN];
 extern elrsLinkStatistics_t linkStats;
 extern bool isArmed;
