@@ -1,6 +1,7 @@
 """Каталог аппаратуры. Наличие платы в каталоге не означает поддержку записи."""
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,6 +70,17 @@ class Device:
     def band(self):
         return BANDS[self.target[1].split("_")[1]]
 
+    @property
+    def display_model(self):
+        # Only the label is localized. Binary targets and search aliases stay intact.
+        name = re.sub(r"\b2\.4\s*GHz\b", "2,4 ГГц", self.model, flags=re.I)
+        return re.sub(r"\b(\d+)\s*MHz\b", r"\1 МГц", name, flags=re.I)
+
+    @property
+    def display_vendor(self):
+        return {"Generic targets used as a base": "Универсальные", "DIY devices": "Самосборные"}.get(
+            self.vendor, self.vendor)
+
 
 def catalog(repo_root):
     # Only explicit flasher presets can be selected for a firmware operation.
@@ -110,5 +122,6 @@ def catalog(repo_root):
 
 def search(devices, role, vendor="", query=""):
     terms = query.casefold().split()
-    return [d for d in devices if d.role == role and (not vendor or vendor == d.vendor)
-            and all(t in f"{d.vendor} {d.model} {d.band}".casefold() for t in terms)]
+    return [d for d in devices if d.role == role and (not vendor or vendor in (d.vendor, d.display_vendor))
+            and all(t in f"{d.vendor} {d.model} {d.display_vendor} {d.display_model} {d.band}".casefold()
+                    for t in terms)]

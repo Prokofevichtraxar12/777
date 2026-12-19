@@ -9,61 +9,10 @@ import customtkinter as ctk
 
 import theme
 from config_gen import BIND_RATES, GRID_MIN, GRID_MAX, TX_POWER_LIMIT
+from controls import accent_button, card, combo, entry, ghost_button, h1, h2, muted, option, rule, title, wrap
 from devices import DEVICES, DEVICE_ORDER
 from backend import list_ports
 from vault import VaultError
-
-
-def card(parent):
-    return ctk.CTkFrame(parent, fg_color=theme.BG_CARD, corner_radius=theme.CORNER,
-                        border_width=1, border_color=theme.BORDER)
-
-
-def h1(parent, text):
-    return ctk.CTkLabel(parent, text=text, font=theme.FONT_H1, text_color=theme.TEXT)
-
-
-def h2(parent, text):
-    return ctk.CTkLabel(parent, text=text, font=theme.FONT_H2, text_color=theme.TEXT)
-
-
-def muted(parent, text, **kw):
-    return ctk.CTkLabel(parent, text=text, font=theme.FONT_SMALL,
-                        text_color=theme.TEXT_MUTED, **kw)
-
-
-def accent_button(parent, text, command, **kw):
-    kw.setdefault("height", 40)
-    return ctk.CTkButton(parent, text=text, command=command,
-                         fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-                         text_color="white", font=theme.FONT_H2,
-                         corner_radius=8, **kw)
-
-
-def ghost_button(parent, text, command, **kw):
-    kw.setdefault("height", 38)
-    return ctk.CTkButton(parent, text=text, command=command,
-                         fg_color=theme.BG_CARD, hover_color=theme.BG_CARD_HOVER,
-                         border_color=theme.BORDER, border_width=1,
-                         text_color=theme.TEXT, font=theme.FONT_BODY,
-                         corner_radius=8, **kw)
-
-
-def entry(parent, **kw):
-    return ctk.CTkEntry(parent, fg_color=theme.BG_INPUT, border_color=theme.BORDER,
-                        border_width=1, height=38, text_color=theme.TEXT,
-                        font=theme.FONT_BODY, **kw)
-
-
-def combo(parent, **kw):
-    return ctk.CTkComboBox(parent, fg_color=theme.BG_CARD, border_color=theme.BORDER,
-                           border_width=1, height=38, text_color=theme.TEXT,
-                           font=theme.FONT_BODY, button_color=theme.BG_APP,
-                           button_hover_color=theme.ACCENT_DIM, **kw)
-
-
-def title(parent, text):
-    return ctk.CTkLabel(parent, text=text, font=theme.FONT_TITLE, text_color=theme.TEXT)
 
 
 def number(parent, var, low, high, width=8, step=1):
@@ -147,7 +96,7 @@ class FlashPage(ctk.CTkScrollableFrame):
         row.pack(fill="x", padx=theme.PAD, pady=4)
 
         self.method_vars[preset] = tk.StringVar(value="UART")
-        seg = ctk.CTkSegmentedButton(row, values=["UART", "WiFi"],
+        seg = ctk.CTkSegmentedButton(row, values=["UART", "Wi-Fi"],
                                      variable=self.method_vars[preset],
                                      fg_color=theme.BG_INPUT,
                                      selected_color=theme.ACCENT,
@@ -190,7 +139,7 @@ class FlashPage(ctk.CTkScrollableFrame):
         self._sync_method(preset)
 
     def _sync_method(self, preset):
-        wifi = self.method_vars[preset].get() == "WiFi"
+        wifi = self.use_wifi(preset)
         state = "normal" if wifi else "disabled"
         self.addr_entries[preset].configure(state=state)
 
@@ -205,7 +154,7 @@ class FlashPage(ctk.CTkScrollableFrame):
         return self.port_vars[preset].get().strip()
 
     def use_wifi(self, preset):
-        return self.method_vars[preset].get() == "WiFi"
+        return self.method_vars[preset].get() in ("WiFi", "Wi-Fi")
 
     def address(self, preset):
         return self.addr_vars[preset].get().strip() or "10.0.0.1"
