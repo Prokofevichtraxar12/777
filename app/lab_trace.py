@@ -137,13 +137,15 @@ def _alignment(tx, rx):
         i = j + offset
         t, r = tx.events[i], rx.events[j]
         drift = elapsed(tx.events[start + offset], t) - elapsed(rx.events[start], r)
+        # Inhibited RC proves reception even though it cannot anchor a pair.
+        received = 1 if r.kind == 6 else r.kind
         if ((t.nonce, t.rate, t.denom) != (r.nonce, r.rate, r.denom)
                 or abs(drift) * t.rate > 500
                 or (j > start and (not continuous(tx.events[i-1], t)
                                    or not continuous(rx.events[j-1], r)))
-                or (r.kind in (1, 2, 3, 4) and
-                    (t.kind != r.kind or (255 not in (r.channel, t.channel)
-                                          and tx.frequency(t) != rx.frequency(r))))):
+                or (received in (1, 2, 3, 4) and
+                    (t.kind != received or (255 not in (r.channel, t.channel)
+                                            and tx.frequency(t) != rx.frequency(r))))):
             return dict(result, status="inconsistent")
     return dict(result, status="estimated", tx_minus_rx=offset, overlap=end - start)
 

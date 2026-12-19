@@ -10,9 +10,12 @@ def _samples(trace, noise):
     # Use the nominal physical centre, never a hop position or group ID.
     samples = defaultdict(list)
     for e in trace.events:
-        if e.kind > 4 or e.channel == 255 or (noise and e.noise == -128):
+        if e.kind > 4 or e.channel == 255:
             continue
-        samples[trace.frequency(e)].append(e.noise if noise else int(e.kind == 0) * 100)
+        # Keep the centre in the coverage denominator even if no RSSI was read.
+        values = samples[trace.frequency(e)]
+        if not noise or e.noise != -128:
+            values.append(e.noise if noise else int(e.kind == 0) * 100)
     return samples
 
 

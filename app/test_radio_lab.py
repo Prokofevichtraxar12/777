@@ -123,6 +123,24 @@ class LabTests(unittest.TestCase):
                               frequency=1, reception=1, unpaired=1))
         self.assertIn("пропустил передачу по LBT", radio_lab.blackbox_text(traces, result))
 
+    def test_inhibited_rx_requires_matching_rc_but_is_not_an_anchor(self):
+        rx = journal(n=6)
+        rx["events"][2][4] = 6
+        rx["events"][3][4] = 0
+        rx_path = self.write(rx, "RX.json")
+        for kind, channel, valid in ((1, 1, True), (1, 255, True), (1, 2, False),
+                                     (3, 1, False), (8, 1, False)):
+            with self.subTest(kind=kind, channel=channel):
+                tx = journal("TX", n=6)
+                tx["events"][2][4:6] = kind, channel
+                code, out, _ = self.cli("blackbox", self.write(tx), rx_path, "--strict")
+                result = json.loads(out)
+                self.assertEqual(result["alignment"]["anchors"], 4)
+                self.assertEqual(result["alignment"]["status"], "estimated" if valid else "inconsistent")
+                self.assertEqual(result["reports"]["RX"]["loss_reasons"],
+                                 {"reception": 1} if valid else {"unpaired": 1})
+                self.assertEqual(code, 0 if valid else 1)
+
     def test_alignment_abstains_on_short_ambiguous_and_inconsistent_data(self):
         tx = parse(journal("TX", n=6))
         for obj, status in ((journal(n=3), "insufficient"), (journal(n=6), "inconsistent"),
@@ -219,6 +237,25 @@ class LabTests(unittest.TestCase):
         self.assertIn("coverage", result["noise_dbm"]["warnings"])
         self.assertIn("imbalance", result["noise_dbm"]["warnings"])
         self.assertTrue(result["loss_pct"]["usable"])
+
+    def test_scan_counts_centres_missing_rssi_in_every_run(self):
+        logs = [journal(n=40, clock=clock) for clock in (0, 10000)]
+        for log in logs:
+            for i, row in enumerate(log["events"]):
+                row[5] = i // 2 % 4 if i < 24 else 4 + (i - 24) // 2
+                if i >= 24:
+                    row[6] = -128
+        paths = [self.write(log, f"{i}.json") for i, log in enumerate(logs)]
+        code, out, _ = self.cli("scan", *paths, "--strict")
+        result = json.loads(out)
+        noise = result["noise_dbm"]
+        self.assertEqual(noise["observed"], 12)
+        self.assertEqual(len(noise["rows"]), 4)
+        self.assertEqual(noise["totals"], [24, 24])
+        self.assertEqual(noise["matched"], [24, 24])
+        self.assertEqual(noise["warnings"], ["coverage"])
+        self.assertTrue(result["loss_pct"]["usable"])
+        self.assertEqual(code, 1)
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
     def test_window_import_save_replay_scan(self):
