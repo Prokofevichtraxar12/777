@@ -465,6 +465,12 @@ void ICACHE_RAM_ATTR LinkStatsToOta(OTA_LinkStats_s * const ls)
 
 bool ICACHE_RAM_ATTR HandleSendDataDl()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    // TX uses the first valid downlink to enable manual rate selection.
+    // A decoded SYNC alone does not yet mean RX has a stable timing lock.
+    if (connectionState != connected)
+        return false;
+#endif
     uint8_t modresult = OtaNonce % ExpressLRS_currTlmDenom;
 
     if ((connectionState == disconnected) || (ExpressLRS_currTlmDenom == 1) || (alreadyTLMresp == true) || (modresult != 0) || !teamraceHasModelMatch)

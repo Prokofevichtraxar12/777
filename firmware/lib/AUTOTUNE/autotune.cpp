@@ -545,6 +545,11 @@ void ICACHE_RAM_ATTR AutoTune_RxConfirm(const OTA_AutoTune_s *pkt)
 
 #if defined(TARGET_TX)
 
+bool ICACHE_RAM_ATTR AutoTune_TxPending()
+{
+    return pendingValid;
+}
+
 void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt)
 {
     const uint32_t mask = packetMask(*pkt);

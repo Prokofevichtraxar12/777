@@ -156,6 +156,72 @@ static void testQuality()
 }
 
 #if defined(ZARNITSA_SLOW_LINK)
+static void testRateSelection()
+{
+    using namespace Zarnitsa;
+    const uint8_t luaRates[] = {RATE_ZARNITSA_7HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_24HZ};
+    const uint8_t rfRates[] = {RATE_ZARNITSA_24HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_7HZ};
+    assert(reverseRate(3) == rateCount && reverseRate(255) == rateCount);
+    OtaUpdateSerializers(smWideOr8ch, OTA4_PACKET_SIZE);
+    for (uint8_t current = 0; current < rateCount; ++current)
+    for (uint8_t choice = 0; choice < rateCount; ++choice)
+    {
+        const uint8_t index = reverseRate(choice);
+        assert(rfRates[index] == luaRates[choice] && reverseRate(index) == choice);
+        if (index == current)
+            continue;
+        reset(4);
+        RateRequest request;
+        assert(!request.select(index, false, false)); // no matching link
+        assert(!request.select(index, true, true));
+        assert(request.select(index, true, false));
+        request.cancel(); // ARM before TX_DONE
+        request.announced(index);
+        assert(request.take(true, false, true) == rateCount);
+        for (bool armed : {true, false})
+        {
+            assert(request.select(index, true, false));
+            request.announced(index);
+            assert(request.take(armed, armed, false) == rateCount); // ARM or lost link
+            assert(request.take(true, false, true) == rateCount); // no delayed change
+        }
+
+        // Queue a rate while both ends are waiting to apply a frequency map.
+        sample(0, false);
+        sample(4, true);
+        rx::AutoTune_RxUpdate(nowMs);
+        OTA_AutoTune_s map = {};
+        assert(!rx::AutoTune_RxGetTelemetry(&map));
+        assert(rx::AutoTune_RxGetTelemetry(&map));
+        tx::AutoTune_TxReceive(&map);
+        assert(request.select(index, true, false));
+        assert(request.waiting(tx::AutoTune_TxPending()) == rateCount);
+        assert(tx::AutoTune_TxGetConfirmation(&map));
+        tx::AutoTune_TxConfirmationSent();
+        rx::AutoTune_RxConfirm(&map);
+        OtaNonce = map.applyNonce;
+        tx::AutoTune_MaybeApply(OtaNonce);
+        rx::AutoTune_MaybeApply(OtaNonce);
+        checkMaps();
+        assert(request.waiting(tx::AutoTune_TxPending()) == index);
+        assert(request.take(true, false, true) == rateCount); // no TX_DONE yet
+        OTA_Packet_s sync = {};
+        sync.std.type = PACKET_TYPE_SYNC;
+        sync.std.sync.rfRateEnum = rfRates[index];
+        OtaGeneratePacketCrc(&sync);
+        request.announced(index);
+        assert(request.take(true, false, false) == rateCount); // reply window
+        assert(request.take(true, false, true) == index);
+        assert(request.take(true, false, true) == rateCount);
+        OtaNonce = 0;
+        assert(OtaValidatePacketCrc(&sync) && sync.std.sync.rfRateEnum == luaRates[choice]);
+        tx::AutoTune_ResetLink();
+        rx::AutoTune_ResetLink();
+        assert(rx::activeMask == (rx::poolMask & ~1U) && !rx::candidate && !rx::sbSamples[0]);
+        checkMaps();
+    }
+}
+
 static void testSlowLink()
 {
     using namespace Zarnitsa;
@@ -476,6 +542,7 @@ static void testCrc()
 int main()
 {
 #if defined(ZARNITSA_SLOW_LINK)
+    testRateSelection();
     testSlowLink();
     testNoise();
     testFullDomain();

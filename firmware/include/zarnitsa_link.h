@@ -1,6 +1,9 @@
 #pragma once
 
 #include <stdint.h>
+#if defined(TARGET_TX) || defined(UNIT_TEST)
+#include <atomic>
+#endif
 
 // Radio slots, not the rate of fresh RC frames. All three profiles use the
 // same SX1280 LoRa PHY. A receiver can decode SYNC before it knows the period.
@@ -27,6 +30,54 @@ constexpr bool maySelect(uint8_t index, bool armed)
 {
     return !armed && index < rateCount;
 }
+
+// Lua lists 7/14/24 Hz, the radio table is ordered fastest first.
+constexpr uint8_t reverseRate(uint8_t index)
+{
+    return index < rateCount ? rateCount - 1 - index : rateCount;
+}
+
+#if defined(TARGET_TX) || defined(UNIT_TEST)
+// The handset, RF interrupt and main loop run independently. Keep a manual
+// choice out of the saved model until its last old-rate SYNC was sent.
+class RateRequest
+{
+    static constexpr uint32_t sent = 0x100;
+    std::atomic<uint32_t> state{rateCount};
+
+public:
+    bool select(uint8_t index, bool linked, bool armed)
+    {
+        uint32_t empty = rateCount;
+        return linked && maySelect(index, armed) && state.compare_exchange_strong(empty, index);
+    }
+
+    uint8_t waiting(bool mapPending) const
+    {
+        const uint32_t value = state.load();
+        return !mapPending && value < rateCount ? value : rateCount;
+    }
+
+    void announced(uint8_t index)
+    {
+        uint32_t expected = index;
+        if (index < rateCount)
+            state.compare_exchange_strong(expected, sent | index);
+    }
+
+    void cancel() { state.store(rateCount); }
+
+    uint8_t take(bool linked, bool armed, bool radioIdle)
+    {
+        uint32_t value = state.load();
+        if (!linked || armed)
+            cancel();
+        else if (radioIdle && (value & sent) && state.compare_exchange_strong(value, rateCount))
+            return uint8_t(value);
+        return rateCount;
+    }
+};
+#endif
 
 constexpr bool quietWindow(uint32_t sinceTock, uint32_t period)
 {

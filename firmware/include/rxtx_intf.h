@@ -17,6 +17,10 @@ void scheduleRebootTime(unsigned long inMs);
  ***/
 #if defined(TARGET_TX)
 void SetSyncSpam();
+#if defined(ZARNITSA_SLOW_LINK)
+extern Zarnitsa::RateRequest operatorRate;
+bool RateLinkReady();
+#endif
 #endif
 
 /***

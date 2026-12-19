@@ -151,6 +151,10 @@ void TXModuleEndpoint::RcPacketToChannelsData(const crsf_header_t *message) // d
     if (isArmed != armCmd)
     {
         isArmed = armCmd;
+#if defined(ZARNITSA_SLOW_LINK)
+        if (armCmd)
+            operatorRate.cancel();
+#endif
 #if defined(PLATFORM_ESP32)
         devicesTriggerEvent(EVENT_ARM_FLAG_CHANGED);
 #endif

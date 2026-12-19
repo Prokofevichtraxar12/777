@@ -76,6 +76,8 @@ void ICACHE_RAM_ATTR AutoTune_RxConfirm(const OTA_AutoTune_s *pkt);
 #endif
 
 #if defined(TARGET_TX)
+// Let a scheduled map reach its common boundary before restarting the nonce.
+bool ICACHE_RAM_ATTR AutoTune_TxPending();
 // Handle a received PACKET_TYPE_AUTOTUNE downlink packet. ISR-safe.
 void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt);
 bool ICACHE_RAM_ATTR AutoTune_TxGetConfirmation(OTA_AutoTune_s *pkt);

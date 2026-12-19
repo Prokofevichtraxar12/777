@@ -84,6 +84,16 @@ LQCALC<100> LqTQly;
 volatile bool busyTransmitting;
 static volatile bool ModelUpdatePending;
 
+#if defined(ZARNITSA_SLOW_LINK)
+Zarnitsa::RateRequest operatorRate;
+static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
+
+bool ICACHE_RAM_ATTR RateLinkReady()
+{
+  return connectionState == connected && connectionHasModelMatch && !InBindingMode && !ModelUpdatePending;
+}
+#endif
+
 uint8_t MSPDataPackage[5];
 #define BindingSpamAmount 25
 static uint8_t BindingSendCount;
@@ -492,6 +502,8 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   NextPacketIsDataUl = true; // allow the initial SYNC at nonce 1
   TelemetryRcvPhase = ttrpTransmitting;
   LastTLMpacketRecv_Ms = 0;
+  connectionHasModelMatch = false; // require new LINKSTATS, not just any telemetry
+  operatorRate.cancel();
   syncSpamCounterAfterRateChange = InBindingMode ? 0 : syncSpamAmountAfterRateChange;
 #endif
 #if defined(DEBUG_FREQ_CORRECTION) && defined(RADIO_SX128X)
@@ -599,13 +611,30 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 #if defined(ZARNITSA_SLOW_LINK)
   const bool allowSpam = NextPacketIsDataUl || dontSendChannelData;
   skipSync |= !allowSpam;
+  // Announce once on the old link, then restart on the common SYNC channel.
+  // Do not send the usual three advance notices: RX leaves on the first one.
+#if defined(AUTO_TUNE)
+  const bool mapPending = AutoTune_TxPending();
+#else
+  const bool mapPending = false;
+#endif
+  const uint8_t requested = !isArmed && RateLinkReady() && !syncSpamCounter
+                          ? operatorRate.waiting(mapPending) : Zarnitsa::rateCount;
+  const bool rateSync = requested < Zarnitsa::rateCount;
 #else
   const bool allowSpam = true;
+  const bool rateSync = false;
 #endif
-  if (allowSpam && (syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) && (NonceFHSSresult == 1 || NonceFHSSresult == 2))
+  const bool spam = (syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) &&
+                    (NonceFHSSresult == 1 || NonceFHSSresult == 2);
+  if (allowSpam && (rateSync || spam))
   {
     otaPkt.std.type = PACKET_TYPE_SYNC;
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
+#if defined(ZARNITSA_SLOW_LINK)
+    if (rateSync)
+      otaPkt.std.sync.rfRateEnum = get_elrs_airRateConfig(requested)->enum_rate;
+#endif
     syncSlot = 0; // reset the sync slot in case the new rate (after the syncspam) has a lower FHSShopInterval
   }
   // Regular sync rotates through 4x slots, twice on each slot, and telemetry pushes it to the next slot up
@@ -714,6 +743,10 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     // LBT-suppressed confirmations must not arm a switch.
     if (otaPkt.std.type == PACKET_TYPE_AUTOTUNE)
       AutoTune_TxConfirmationSent();
+#endif
+#if defined(ZARNITSA_SLOW_LINK)
+    if (allowSpam && rateSync)
+      rateInFlight = requested; // never commit an LBT-suppressed announcement
 #endif
     Radio.TXnb((uint8_t*)&otaPkt, false, (uint8_t*)&otaPkt, transmittingRadio);
   }
@@ -876,6 +909,10 @@ void ModelUpdateReq()
   // Force synspam with the current rate parameters in case already have a connection established
   if (config.SetModelId(crsfTransmitter.modelId))
   {
+#if defined(ZARNITSA_SLOW_LINK)
+    operatorRate.cancel();
+    connectionHasModelMatch = false;
+#endif
     syncSpamCounter = syncSpamAmount;
     syncSpamCounterAfterRateChange = syncSpamAmountAfterRateChange;
     ModelUpdatePending = true;
@@ -904,6 +941,18 @@ static void ConfigChangeCommit()
 
 static void CheckConfigChangePending()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  // Recheck permission even while waiting for TX_DONE or a telemetry reply.
+  // A cancelled request must not be applied later on DISARM or reconnection.
+  const uint8_t requested = operatorRate.take(RateLinkReady(), isArmed,
+      !busyTransmitting && TelemetryRcvPhase == ttrpTransmitting && !syncSpamCounter);
+  if (requested < Zarnitsa::rateCount)
+  {
+    SetRFLinkRate(requested);
+    if (ExpressLRS_currAirRate_Modparams->index == requested)
+      config.SetRate(requested);
+  }
+#endif
   if (config.IsModified() || ModelUpdatePending)
   {
     // Keep transmitting sync packets until the spam counter runs out
@@ -1014,6 +1063,15 @@ void ICACHE_RAM_ATTR TXdoneISR()
       LbtCcaTimerStart();
     }
   }
+#if defined(ZARNITSA_SLOW_LINK)
+  if (rateInFlight < Zarnitsa::rateCount)
+  {
+    operatorRate.announced(rateInFlight);
+    rateInFlight = Zarnitsa::rateCount;
+    // Also rendezvous on the old rate if ARM cancels after the last SYNC.
+    syncSpamCounterAfterRateChange = syncSpamAmountAfterRateChange;
+  }
+#endif
   busyTransmitting = false;
 }
 
@@ -1047,7 +1105,11 @@ static void UpdateConnectDisconnectStatus()
   {
     setConnectionState(disconnected);
     RxDisconnected_Ms = now;
+#if defined(ZARNITSA_SLOW_LINK)
+    connectionHasModelMatch = false;
+#else
     connectionHasModelMatch = true;
+#endif
   }
 }
 
