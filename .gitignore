@@ -1,5 +1,6 @@
 # MILStudio: локальные настройки, зашифрованное хранилище, артефакты сборки
 app/settings.json
+app/bench-cases.json
 app/vault.dat
 app/assets/
 app/build/

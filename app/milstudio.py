@@ -21,6 +21,8 @@ import theme
 import backend
 import config_gen
 import icon_gen
+from diagnostics import BlackBox, radio_settings, twin
+from bench_page import BenchPage
 from vault import Vault
 from pages import DevicesPage, LinkPage, VaultPage, ProfilesPage, ConsolePage
 
@@ -32,6 +34,7 @@ IDLE_SECONDS = 5 * 60
 NAV = [
     ("devices", "Устройства"),
     ("link", "Связь"),
+    ("bench", "Стенд"),
     ("vault", "Ключи"),
     ("profiles", "Профили"),
     ("console", "Консоль"),
@@ -68,6 +71,7 @@ class MilStudio(ctk.CTk):
         self.repo_root = backend.find_repo_root()
         self.vault = Vault(os.path.join(app_dir(), VAULT_NAME))
         self.cfg = self._load_settings()
+        self.blackbox = BlackBox(app_dir())
         self._queue = []
         self._running = False
 
@@ -126,12 +130,17 @@ class MilStudio(ctk.CTk):
         self.pages = {
             "devices": DevicesPage(self.container, self),
             "link": LinkPage(self.container, self),
+            "bench": BenchPage(self.container, self),
             "vault": VaultPage(self.container, self),
             "profiles": ProfilesPage(self.container, self),
             "console": ConsolePage(self.container, self),
         }
 
     def _show(self, key):
+        if key != "bench":
+            self.pages["bench"].stop()
+        else:
+            self.pages["bench"].refresh()
         if key != "vault" and self.pages["vault"].winfo_manager():
             self.pages["vault"].refresh()  # Clear any revealed text and inputs.
         for name, page in self.pages.items():
@@ -209,6 +218,9 @@ class MilStudio(ctk.CTk):
         self.pages["console"].append(line)
 
     def apply_profile(self, values):
+        if self._running or self._queue:
+            self.log("!! Дождитесь завершения текущей операции")
+            return
         self.cfg.update(values)
         self._save_settings()
         self.pages["link"].destroy()
@@ -243,7 +255,7 @@ class MilStudio(ctk.CTk):
         if self.repo_root is None:
             self.log("!! Репозиторий не найден")
             return False
-        if self._running or self.runner.busy or self._queue:
+        if self._running or self.runner.busy or self._queue or self.pages["bench"].active:
             self.log("!! Дождитесь завершения текущей операции")
             return False
         label = self.cfg.get("binding_label")
@@ -271,11 +283,33 @@ class MilStudio(ctk.CTk):
     def flash_pair(self, page):
         self._start(page.selected_pair(), page)
 
+    def check_pair(self):
+        self._start(self.pages["devices"].selected_pair(), build=False)
+
     def _start(self, presets, page=None, build=True):
         if not self._ensure_config(build):
             return
         label = self.cfg["binding_label"]
         revision = self.vault.revision
+        if len(presets) == 2:
+            try:
+                settings = radio_settings(self.cfg)
+                if any(not 0 <= n <= 65535 for n in settings):
+                    raise ValueError("Проверьте сохранённые настройки частот.")
+                for mode in ("Wide", "Hybrid"):
+                    for ratio in (2, 4, 8, 16):
+                        twin(presets, self.cfg, mode=mode, ratio=ratio)
+                self.log("Модель пары: CH1–12, Wide и Hybrid, 1:2–1:16 — проверено")
+            except (ValueError, TypeError) as exc:
+                self.log("!! Стенд: " + str(exc))
+                return
+        if build or len(presets) == 2:
+            try:
+                cases = self.blackbox.replay()
+                self.log(f"Чёрный ящик: повторено сценариев диагностики — {len(cases)}")
+            except (OSError, ValueError, RecursionError):
+                self.log("!! Стенд: не удалось повторить сценарии. Проверьте bench-cases.json.")
+                return
         steps = []
         for preset in presets:
             if build:
@@ -283,8 +317,14 @@ class MilStudio(ctk.CTk):
                 steps.append(lambda p=preset: self.runner.seal(
                     p, self.vault.firmware_key(label, p),
                     bytes.fromhex(config_gen.binding_id(self.vault_phrase(label)))))
-            if page is None:
-                continue
+        # Finish BOTH builds and authenticate both images before either write.
+        # A failed second build must not leave the first module updated.
+        if len(presets) == 2:
+            tx, rx = presets
+            steps.append(lambda: self.runner.verify_pair(
+                tx, rx, self.vault.firmware_key(label, tx) + self.vault.firmware_key(label, rx),
+                settings))
+        for preset in presets if page is not None else ():
             if page.use_wifi(preset):
                 steps.append(lambda p=preset, ip=page.address(preset):
                              self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip))
@@ -331,6 +371,7 @@ class MilStudio(ctk.CTk):
             self._set_status("готов", theme.SUCCESS)
 
     def on_closing(self):
+        self.pages["bench"].stop()
         self._queue.clear()
         self.vault.lock()
         self.runner.cancel()

@@ -198,14 +198,25 @@ class OfflineTest(unittest.TestCase):
             app.runner.seal.assert_called_once_with("tx12", app.vault.firmware_key("example", "tx12"),
                                                     bytes.fromhex(config_gen.binding_id(PHRASE)))
             app._step_done(True, "sealed")
+            app.runner.build.assert_called_with("bf_nano")
+            app._step_done(True, "built")
+            app._step_done(True, "sealed")
+            app.runner.verify_pair.assert_called_once_with(
+                "tx12", "bf_nano", app.vault.firmware_key("example", "tx12") +
+                app.vault.firmware_key("example", "bf_nano"), [17, 2100, 2700, 0, 0, 0, 0])
+            app.runner.flash_uart.assert_not_called()
+            app._step_done(False, "incompatible")
+            self.assertFalse(app._queue)
+            app.runner.flash_uart.assert_not_called()
+            app.flash_pair(devices)
+            for _ in range(5):
+                app._step_done(True, "ok")
             app.runner.flash_uart.assert_called_once_with(
                 "tx12", app.vault.firmware_key("example", "tx12"), "COM8", False)
-            app._step_done(True, "flashed")
-            app.runner.build.assert_called_with("bf_nano")
             app.vault.add_key("second", "a second phrase")
-            app._step_done(True, "built")
+            app._step_done(True, "flashed")
             self.assertFalse(app._queue)
-            self.assertEqual(app.runner.seal.call_count, 1)
+            self.assertEqual(app.runner.seal.call_count, 4)
             link.key_var.set("second")
             app.flash("tx12", devices)
             self.assertEqual(app.runner.flash_uart.call_count, 1)

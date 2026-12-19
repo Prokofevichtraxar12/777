@@ -1,0 +1,212 @@
+"""Bench diagnostics. No vault access, serial commands, or firmware writes."""
+
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from devices import RECEIVERS, TRANSMITTERS
+
+
+RATES = {24: 10, 14: 11, 7: 12}
+POSITIONS = ("низ", "середина", "верх")
+STEP_MS = 15000
+HOLD_MS = 200
+
+
+def radio_settings(cfg):
+    if not cfg.get("autotune_enabled", True):
+        return [0] * 7
+    return [min(int(cfg.get("autotune_channel", 17)), 17),
+            int(cfg.get("band1_min", 2100)), int(cfg.get("band1_max", 2700)),
+            int(cfg.get("band2_min", 0)), int(cfg.get("band2_max", 0)),
+            int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))]
+
+
+def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
+    """Exercise one 8-bit nonce cycle and its wrap. No RF propagation model."""
+    tx, rx = pair
+    if tx not in TRANSMITTERS or rx not in RECEIVERS:
+        raise ValueError("Выберите поддерживаемые TX и RX.")
+    if hz not in RATES or mode not in ("Wide", "Hybrid") or ratio not in (2, 4, 8, 16):
+        raise ValueError("Неизвестный режим радиолинии.")
+    if channel not in range(6, 13):
+        raise ValueError("Для теста нужен CH6–12.")
+    switch = radio_settings(cfg)[0]
+    if switch not in (0, 17) and not 6 <= switch <= 12:
+        raise ValueError("Для AUTO_TUNE нужен свободный CH6–12, 0 или 17+.")
+
+    # Each accepted RC carries sticks, ARM and at most one switch. Hybrid
+    # advances on TX, even when the frame is subsequently lost. A service
+    # frame every 22 slots is a test stimulus, not a prediction of SYNC.
+    arrivals = [[] for _ in range(8)]
+    rotation = 0
+    for slot in range(512):
+        nonce = slot % 256
+        if nonce % ratio == 0 or slot % 22 == 1:
+            continue
+        arrivals[0].append(slot)
+        index = ((nonce & 7) + ((nonce >> 3) & 1)) % 8 if mode == "Wide" else rotation % 7
+        if index < 7:
+            arrivals[index + 1].append(slot)
+        rotation += 1
+
+    def gap(group, stride):
+        # Drop exactly one RC sample by spanning two successive updates.
+        return max(b - a for a, b in zip(group, group[stride:]) if a < 256)
+
+    if any(len(group) < 3 for group in arrivals):
+        raise ValueError("Не получен полный набор каналов.")
+    # After a blackout RX needs the full set again. Worst wait for the
+    # first complete frame over 256 possible resumption slots, inclusively.
+    recovery = max(gap(group, 1) for group in arrivals)
+    aux = arrivals[channel - 5]
+    return dict(hz=hz, sf=RATES[hz], mode=mode, ratio=ratio, channel=channel,
+                rc_ms=round(gap(arrivals[0], 1) * 1000 / hz),
+                aux_ms=round(gap(aux, 1) * 1000 / hz),
+                loss_ms=round(gap(aux, 2) * 1000 / hz),
+                reacquire_ms=round(recovery * 1000 / hz))
+
+
+def position(value):
+    if value <= 1200:
+        return 0
+    if 1400 <= value <= 1600:
+        return 1
+    if value >= 1800:
+        return 2
+    return -1
+
+
+def verdict(expected, actual, other, elapsed, stable):
+    if other:
+        return "mapping"
+    if elapsed >= STEP_MS:
+        return "timeout"
+    if actual == expected and stable >= HOLD_MS:
+        return "ok"
+    return "waiting"
+
+
+class Passport:
+    """Only observations are consumed. Never request ARM or a throttle change."""
+
+    def __init__(self, channel):
+        if channel not in range(6, 13):
+            raise ValueError("Нужен CH6–12.")
+        self.channel = channel
+        self.result = "waiting"
+        self.steps = []
+        self.targets = []
+        self.values = ()
+        self.changed = []
+        self.held_since = None
+        self.incident = None
+
+    @property
+    def target(self):
+        return self.targets[len(self.steps)] if self.targets and self.result == "waiting" else None
+
+    def observe(self, now, values):
+        if self.result != "waiting":
+            return
+        if len(values) < 12 or any(not 750 <= v <= 2250 for v in values[:12]):
+            raise ValueError("Нужны корректные данные CH1–12.")
+        # Betaflight MSP_RC reports internal roll/pitch/yaw/throttle order,
+        # regardless of the over-the-air AETR/TAER mapping.
+        if values[3] > 1150 or values[4] > 1200:
+            raise ValueError("Остановлено: проверьте газ и ARM (CH5).")
+        current = position(values[self.channel - 1])
+        if not self.values:
+            if current < 0:
+                raise ValueError("Установите переключатель в одно из трёх положений.")
+            self.targets = [(current + i) % 3 for i in (1, 2, 3)]
+            self.baseline = tuple(values[:12])
+            self.last = list(self.baseline)
+            self.changed = [None] * 12
+            self.started = now
+        self.values = tuple(values[:12])
+        for i, value in enumerate(self.values):
+            if abs(value - self.last[i]) >= 20:
+                self.changed[i] = now
+                self.last[i] = value
+        other = next((ch for ch in range(6, 13) if ch != self.channel and
+                      abs(values[ch - 1] - self.baseline[ch - 1]) >= 250), 0)
+        if current != self.target:
+            self.held_since = None
+        elif self.held_since is None:
+            self.held_since = now
+        stable = now - self.held_since if self.held_since is not None else 0
+        elapsed = now - self.started
+        status = verdict(self.target, current, other, elapsed, stable)
+        if status == "ok":
+            self.steps.append({"target": current, "observed_ms": elapsed - stable})
+            self.started, self.held_since = now, None
+            if len(self.steps) == 3:
+                self.result = "ok"
+        elif status != "waiting":
+            # Minimal counterexample for the classifier, not a raw RC log.
+            self.incident = [self.channel, self.target, current, other, int(elapsed >= STEP_MS)]
+            self.result = status
+
+
+class BlackBox:
+    """A bounded, local history of quantized faults. No user-provided code."""
+
+    def __init__(self, directory):
+        self.path = Path(directory) / "bench-cases.json"
+
+    def _cases(self):
+        if not self.path.exists():
+            return []
+        if self.path.stat().st_size > 16384:
+            raise ValueError("Слишком большой журнал стенда.")
+        cases = json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(cases, list) or len(cases) > 100:
+            raise ValueError("Повреждён журнал стенда.")
+        for case in cases:
+            if (not isinstance(case, list) or len(case) != 5 or any(type(i) is not int for i in case)
+                    or case[0] not in range(6, 13) or case[1] not in range(3)
+                    or case[2] not in range(-1, 3) or case[3] not in (0, *range(6, 13))
+                    or case[3] == case[0] or case[4] not in (0, 1) or not (case[3] or case[4])):
+                raise ValueError("Неверная запись стенда.")
+        return cases
+
+    def record(self, incident):
+        cases = self._cases()
+        if incident in cases:
+            return
+        cases.append(incident)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                json.dump(cases[-100:], out)
+            os.replace(tmp, self.path)
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def replay(self):
+        cases = self._cases()
+        for ch, expected, actual, other, timeout in cases:
+            # Drive the same state machine as the USB reader from a minimal
+            # pair of synthetic samples, then exercise the corrected transition.
+            values = [1000] * 12
+            values[ch - 1] = 1000 + 500 * ((expected - 1) % 3)
+            run = Passport(ch)
+            run.observe(0, values)
+            values[ch - 1] = (1000, 1500, 2000, 1300)[actual]
+            if other:
+                values[other - 1] = 2000
+            run.observe(STEP_MS if timeout else 100, values)
+            fault = "mapping" if other else "timeout"
+            if run.result != fault or run.incident != [ch, expected, actual, other, timeout]:
+                raise ValueError(f"Повтор CH{ch}: пропущена ошибка {fault}.")
+            corrected = Passport(ch)
+            corrected.observe(0, run.baseline)
+            values = list(run.baseline)
+            values[ch - 1] = 1000 + 500 * expected
+            corrected.observe(100, values)
+            corrected.observe(100 + HOLD_MS, values)
+            if not corrected.steps:
+                raise ValueError(f"Повтор CH{ch}: правильный переход не распознан.")
+        return cases
