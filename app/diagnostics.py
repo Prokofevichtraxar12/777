@@ -48,15 +48,23 @@ def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
     if switch not in (0, 17) and not 6 <= switch <= 12:
         raise ValueError("Для AUTO_TUNE нужен свободный CH6–12, 0 или 17+.")
 
-    # Each accepted RC carries sticks, ARM and at most one switch. Hybrid
-    # advances on TX, even when the frame is subsequently lost. A service
-    # frame every 22 slots is a test stimulus, not a prediction of SYNC.
+    # Saturate the service queue on an established link. Mirror serviceSlot
+    # and reserveWideRc, including the independent, full telemetry slot.
     arrivals = [[] for _ in range(8)]
     rotation = 0
+    may_send = True
     for slot in range(512):
         nonce = slot % 256
-        if nonce % ratio == 0 or slot % 22 == 1:
+        if nonce % ratio == 0:
             continue
+        if ratio == 2:
+            allowed = mode != "Wide" or ((nonce >> 1) & 1) == ((nonce >> 4) & 1)
+        else:
+            allowed = nonce % 4 == (2 if ratio == 4 else 0)
+        if may_send and allowed:
+            may_send = False
+            continue
+        may_send = True
         arrivals[0].append(slot)
         index = ((nonce & 7) + ((nonce >> 3) & 1)) % 8 if mode == "Wide" else rotation % 7
         if index < 7:
@@ -87,8 +95,10 @@ def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
         aux_gap = gap(arrivals[0], stride)
         loss_gap = gap(arrivals[0], stride * 2)
         recovery = gap(arrivals[0], 12)
+    rc_loss = gap(arrivals[0], 2) * round(1_000_000 / hz) / 1000
     return dict(hz=hz, sf=RATES[hz], mode=mode, ratio=ratio, channel=channel,
                 priority=priority, snapshot=snapshot,
+                rc_loss_ms=round(rc_loss, 1), margin_ms=round(150 - rc_loss, 1),
                 rc_ms=round(gap(arrivals[0], 1) * 1000 / hz),
                 aux_ms=round(aux_gap * 1000 / hz),
                 loss_ms=round(loss_gap * 1000 / hz),

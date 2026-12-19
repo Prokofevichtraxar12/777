@@ -638,7 +638,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
 
 #if defined(ZARNITSA_SLOW_LINK)
   // Keep EdgeTX/CRSF responsive while the RF link samples the latest sticks.
-  handset->setPacketInterval(20000);
+  handset->setPacketInterval(Zarnitsa::mixerPeriod(interval, std::max(5000, handset->getMinPacketInterval())));
 #else
   handset->setPacketInterval(interval * ExpressLRS_currAirRate_Modparams->numOfSends);
 #endif
@@ -658,7 +658,11 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   // this is the case when bench testing and TXing without a handset
   bool dontSendChannelData = false;
   uint32_t lastRcData = handset->GetRCdataLastRecv();
+#if defined(ZARNITSA_SLOW_LINK)
+  if (!InBindingMode && !firmwareOptions.is_airport && !Zarnitsa::handsetReady(lastRcData, micros()))
+#else
   if (!InBindingMode && lastRcData && (micros() - lastRcData > 1000000))
+#endif
   {
     // The tx is in Mavlink mode and without a valid crsf or RC input.  Do not send stale or fake zero packet RC!
     // Only send SYNC and DATA packets.
@@ -702,7 +706,10 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
       ExpressLRS_currTlmDenom > 1 && (OtaNonce + 1) % ExpressLRS_currTlmDenom == 0 &&
       FHSSsequence[(FHSSgetCurrIndex() + 1) % FHSSgetSequenceCount()] == sync_channel;
   const bool wideRC = !InBindingMode && !firmwareOptions.is_airport && OtaSwitchModeCurrent == smWideOr8ch;
-  if (reserveSync || Zarnitsa::reserveWideRc(OtaNonce, ExpressLRS_currTlmDenom, wideRC,
+  const bool timed = connectionState == connected && !InBindingMode && !firmwareOptions.is_airport &&
+                     !dontSendChannelData && ExpressLRS_currTlmDenom >= 4;
+  if ((timed && !Zarnitsa::serviceSlot(OtaNonce, ExpressLRS_currTlmDenom)) ||
+      reserveSync || Zarnitsa::reserveWideRc(OtaNonce, ExpressLRS_currTlmDenom, wideRC,
                                             connectionState == disconnected && FHSSonSyncChannel()))
     NextPacketIsDataUl = false;
   const bool allowSpam = NextPacketIsDataUl || dontSendChannelData;
@@ -719,12 +726,13 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   const uint8_t requested = canNegotiate ? operatorRate.waiting(mapPending) : Zarnitsa::rateCount;
   const bool rateSync = requested < Zarnitsa::rateCount;
 #else
+  constexpr bool timed = false;
   const bool allowSpam = true;
   const bool poll = false;
   const bool rateSync = false;
 #endif
   const bool spam = (syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) &&
-                    (NonceFHSSresult == 1 || NonceFHSSresult == 2);
+                    (timed || NonceFHSSresult == 1 || NonceFHSSresult == 2);
   if (!InBindingMode && allowSpam && (poll || rateSync || spam))
   {
     otaPkt.std.type = PACKET_TYPE_SYNC;
@@ -738,7 +746,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   }
   // Regular sync rotates through 4x slots, twice on each slot, and telemetry pushes it to the next slot up
   // But only on the sync FHSS channel and with a timed delay between them
-  else if ((!skipSync) && ((syncSlot / 2) <= NonceFHSSresult) && (now - SyncPacketLastSent > SyncInterval) && FHSSonSyncChannel())
+  else if ((!skipSync) && (timed || (syncSlot / 2) <= NonceFHSSresult) && (now - SyncPacketLastSent > SyncInterval) && FHSSonSyncChannel())
   {
     otaPkt.std.type = PACKET_TYPE_SYNC;
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
@@ -794,10 +802,13 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
       NextPacketIsDataUl = false;
       // counter can be increased even for normal DataUl messages since it's reset if a real bind message should be sent
       BindingSendCount++;
+#if !defined(ZARNITSA_SLOW_LINK)
+      // A boost would silently replace the TIME schedule with 1:2.
       // If not in TlmBurst, request a sync packet soon to trigger higher download bandwidth for reply
       if (syncTelemBoostState == stbIdle)
         syncSpamCounter = 1;
       syncTelemBoostState = stbRequested;
+#endif
     }
     else
     {

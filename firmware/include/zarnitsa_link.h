@@ -10,7 +10,7 @@ namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 4;
 #if defined(ZN_SNAPSHOT)
-constexpr uint8_t wireRevision = 5; // bit 1 of the mode selection means Snapshot, not Hybrid
+constexpr uint8_t wireRevision = 5; // switchEncMode=1 means Snapshot, not Hybrid
 #else
 constexpr uint8_t wireRevision = 4;
 #endif
@@ -46,6 +46,23 @@ constexpr uint8_t validRate(uint8_t index)
 constexpr uint32_t periodUs(uint8_t hz)
 {
     return (1000000UL + hz / 2) / hz;
+}
+
+// TIME: reserve every odd slot for control (every Wide AUX has an odd
+// turn). A dedicated telemetry slot at phase zero already breaks the RC
+// stream. Keep a guard on both sides, including across nonce wrap. At 1:2
+// there is no such slot; use the existing alternating sweep instead.
+constexpr bool serviceSlot(uint8_t nonce, uint8_t denom)
+{
+    return denom < 4 || (denom == 4 ? (nonce & 3) == 2 :
+                         (nonce & 3) == 0 && (nonce & (denom - 1)) != 0);
+}
+
+// Subdivide each RF period into nearly 5 ms mixer ticks, not an unrelated
+// 20 ms cadence. Respect the slower half-duplex CRSF UART limit.
+constexpr uint32_t mixerPeriod(uint32_t interval, uint32_t minimum)
+{
+    return interval < minimum ? minimum : interval / (interval / minimum);
 }
 
 constexpr bool maySelect(uint8_t index, bool armed)

@@ -714,11 +714,19 @@ static void testBenchChannels()
         for (auto &value : ChannelData)
             value = CRSF_CHANNEL_VALUE_UNSET;
         unsigned count = 0, last = 0, previous = 0, longest = 0, lost = 0;
+        bool maySend = true;
         for (unsigned slot = 0; slot < 512; ++slot)
         {
             OtaNonce = slot;
-            if (OtaNonce % denom == 0 || slot % 22 == 1)
+            if (OtaNonce % denom == 0)
                 continue;
+            if (maySend && Zarnitsa::serviceSlot(OtaNonce, denom) &&
+                !Zarnitsa::reserveWideRc(OtaNonce, denom, mode == smWideOr8ch, false))
+            {
+                maySend = false;
+                continue;
+            }
+            maySend = true;
             OTA_Packet_s frame = {};
             OtaPackChannelData(&frame, input, false);
             OtaGeneratePacketCrc(&frame);
@@ -741,7 +749,7 @@ static void testBenchChannels()
         }
         assert(count >= 3 && lost > longest);
         if (mode == smWideOr8ch && denom == 4 && selected == 6)
-            assert(longest == 32 && lost == 48); // 4571 / 6857 ms at 7 Hz
+            assert(longest == 16 && lost == 32);
     }
     OtaResetChannelDataComplete();
 }
@@ -749,6 +757,32 @@ static void testBenchChannels()
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    for (unsigned hz : {7, 14, 24, 44})
+    {
+        const unsigned mixer = mixerPeriod(periodUs(hz), 5000);
+        assert(mixer >= 5000 && mixer < 6000 && periodUs(hz) % mixer < 32);
+    }
+    for (uint8_t denom : {4, 8, 16})
+    {
+        // For any single RC loss a wider gap is impossible even with the
+        // service queue permanently full. Check telemetry and nonce wrap.
+        unsigned last = 0, prev = 0, service = 0, longest = 0, loss = 0;
+        for (unsigned slot = 1; slot <= 1024; ++slot)
+        {
+            if (slot % denom == 0) continue;
+            if (serviceSlot(uint8_t(slot), denom))
+            {
+                assert(slot - service <= 8);
+                service = slot;
+                continue;
+            }
+            if (last) longest = std::max(longest, slot - last);
+            if (prev) loss = std::max(loss, slot - prev);
+            prev = last;
+            last = slot;
+        }
+        assert(longest == 2 && loss == (denom == 4 ? 4U : 3U));
+    }
     // Native millis() is fixed at zero. Seed old timestamps and verify that
     // even repeated values refresh exactly the switch present in this frame.
     for (auto mode : {smWideOr8ch, smHybridOr16ch})
