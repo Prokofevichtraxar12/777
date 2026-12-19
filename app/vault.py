@@ -70,11 +70,27 @@ class Vault:
         try:
             aad = blob[:20] if magic == MAGIC else None
             plain = json.loads(AESGCM(raw_key).decrypt(nonce, ct, aad))
-        except (InvalidTag, ValueError):
+        except (InvalidTag, ValueError, RecursionError):
             raise VaultError("Неверная парольная фраза или повреждённый файл") from None
         if (not isinstance(plain, dict) or plain.get("magic") != INNER_MAGIC
                 or not isinstance(plain.get("keys"), list)):
             raise VaultError("Хранилище повреждено")
+        # Both the selector and the flasher use the label as a unique key.
+        # Validate the complete list before exposing any record to the UI.
+        labels = set()
+        for record in plain["keys"]:
+            if (not isinstance(record, dict)
+                    or not isinstance(record.get("label"), str) or not record["label"]
+                    or not isinstance(record.get("phrase"), str) or not record["phrase"]
+                    or record["label"] in labels or type(record.get("created")) is not int):
+                raise VaultError("Некорректная или повторяющаяся запись в хранилище")
+            try:
+                time.localtime(record["created"])
+                record["label"].encode("utf-8")
+                record["phrase"].encode("utf-8")
+            except (OSError, ValueError, OverflowError):
+                raise VaultError("Некорректная запись в хранилище") from None
+            labels.add(record["label"])
         self._magic = magic
         self._salt = salt
         self._raw_key = raw_key

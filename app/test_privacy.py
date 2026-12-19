@@ -57,6 +57,22 @@ class OfflineTest(unittest.TestCase):
             self.vault.open(PASSWORD)
         self.assertFalse(self.vault.is_open)
 
+    def test_invalid_records_never_unlock_or_replace_the_vault(self):
+        valid = dict(label="first", phrase=PHRASE, created=1)
+        salt = os.urandom(16)
+        key = hashlib.pbkdf2_hmac("sha256", b"old", salt, 300000)
+        for bad in (None, {"phrase": PHRASE}, dict(valid, phrase=42),
+                    dict(valid, created=10**30), dict(valid, phrase="another")):
+            with self.subTest(bad=bad):
+                nonce = os.urandom(12)
+                plain = json.dumps({"magic": "MILVAULT1", "keys": [valid, bad]}).encode()
+                blob = b"MILV" + salt + nonce + AESGCM(key).encrypt(nonce, plain, None)
+                self.path.write_bytes(blob)
+                with self.assertRaises(VaultError):
+                    self.vault.open("old")
+                self.assertFalse(self.vault.is_open)
+                self.assertEqual(self.path.read_bytes(), blob)
+
     def test_legacy_migration_and_failed_save(self):
         salt, nonce = os.urandom(16), os.urandom(12)
         key = hashlib.pbkdf2_hmac("sha256", b"old", salt, 300000)
