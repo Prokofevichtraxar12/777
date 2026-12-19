@@ -7,6 +7,7 @@
 #include "config.h"
 #include "crsf_protocol.h"
 #include "device.h"
+#include "OTA.h"
 
 #define NO_SERIALIO_INTERVAL 1000
 
@@ -193,6 +194,20 @@ static bool confirmFrameAvailable(devserial_ctx_t *ctx)
     return retVal;
 }
 
+#if defined(ZARNITSA_SLOW_LINK)
+// Called in the timer ISR, or with RX interrupts masked. Never pass flags
+// from the previous session with channels still being gathered after SYNC.
+static inline void discardIncomplete(devserial_ctx_t *ctx)
+{
+    if ((ctx->frameAvailable || ctx->frameMissed) &&
+        (connectionState != connected || !connectionHasModelMatch || !OtaIsChannelDataComplete(ChannelData)))
+    {
+        ctx->frameAvailable = false;
+        ctx->frameMissed = false;
+    }
+}
+#endif
+
 static int timeout(devserial_ctx_t *ctx)
 {
     if (*(ctx->io) == nullptr)
@@ -221,9 +236,14 @@ static int timeout(devserial_ctx_t *ctx)
     */
 
     noInterrupts();
+#if defined(ZARNITSA_SLOW_LINK)
+    discardIncomplete(ctx);
+#endif
     bool missed = ctx->frameMissed;
     ctx->frameMissed = false;
+#if !defined(ZARNITSA_SLOW_LINK)
     interrupts();
+#endif
 
     // Verify there is new ChannelData and they should be sent on
     bool sendChannels = confirmFrameAvailable(ctx);
@@ -237,6 +257,11 @@ static int timeout(devserial_ctx_t *ctx)
         const uint32_t crsfVal = ChannelData[i];
         localChannelData[i] = (crsfVal == CRSF_CHANNEL_VALUE_UNSET) ? CRSF_CHANNEL_VALUE_EXT_MIN : crsfVal;
     }
+#if defined(ZARNITSA_SLOW_LINK)
+    // Snapshot flags and channels together, but keep UART writes outside
+    // the critical section. Drivers still handle their own failsafe output.
+    interrupts();
+#endif
     return (*(ctx->io))->sendRCFrame(sendChannels, missed, localChannelData);
 }
 
@@ -244,6 +269,9 @@ void sendImmediateRC()
 {
     if (*(serial0.io) != nullptr && (*(serial0.io))->sendImmediateRC() && connectionState != serialUpdate)
     {
+#if defined(ZARNITSA_SLOW_LINK)
+        discardIncomplete(&serial0);
+#endif
         const bool missed = serial0.frameMissed;
         serial0.frameMissed = false;
 
@@ -255,6 +283,9 @@ void sendImmediateRC()
 #if defined(PLATFORM_ESP32)
     if (*(serial1.io) != nullptr && (*(serial1.io))->sendImmediateRC() && connectionState != serialUpdate)
     {
+#if defined(ZARNITSA_SLOW_LINK)
+        discardIncomplete(&serial1);
+#endif
         const bool missed = serial1.frameMissed;
         serial1.frameMissed = false;
 

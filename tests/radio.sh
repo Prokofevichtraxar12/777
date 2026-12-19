@@ -16,3 +16,9 @@ for profile in stock zn2500 zn2700 ce; do
     ../tests/radio.cpp lib/OTA/OTA.cpp lib/CRC/crc.cpp -o "$binary"
   "$binary"
 done
+
+"${CXX:-g++}" -std=c++11 -Wall -Werror -DTARGET_NATIVE -DTARGET_RX -DZARNITSA_RATES \
+  -Iinclude -Ilib/{AUTOTUNE,FHSS,OTA,CRC,FIFO,DEVICE,logging,SX12xxDriverCommon,SX1280Driver,CONFIG,OPTIONS,elrs_eeprom} \
+  -Isrc/rx-serial -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  ../tests/serial_resync.cpp lib/OTA/OTA.cpp lib/CRC/crc.cpp -o "$binary"
+"$binary"

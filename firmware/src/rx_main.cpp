@@ -172,7 +172,7 @@ static bool alreadyTLMresp = false;
 #if defined(ZARNITSA_SLOW_LINK)
 static Zarnitsa::RateReadiness rateReadiness;
 #endif
-#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
 static bool lastPacketWasTelemetry = false;
 #endif
 
@@ -825,7 +825,13 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     }
     else if (ExpressLRS_currAirRate_Modparams->numOfSends == 1)
     {
+        // A missing uplink followed by a scheduled downlink is one miss,
+        // not two: the LQ bit is retained across the reserved slot.
+#if defined(ZARNITSA_SLOW_LINK)
+        if (!lastPacketWasTelemetry && !LQCalc.currentIsSet())
+#else
         if (!LQCalc.currentIsSet())
+#endif
         {
             crsfRCFrameMissed();
         }
@@ -865,7 +871,7 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
         DBGW(lastPacketCrcError ? '.' : '_');
     lastPacketCrcError = false;
     #endif
-    #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+    #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
     lastPacketWasTelemetry = tlmSent;
     #else
     UNUSED(tlmSent);
@@ -918,7 +924,7 @@ void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 #if defined(ZARNITSA_SLOW_LINK)
     rateReadiness.cancel();
 #endif
-#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
     lastPacketWasTelemetry = false;
 #endif
 #if defined(AUTO_TUNE)
@@ -2065,9 +2071,18 @@ static void updateSwitchMode()
         return;
 
     OtaUpdateSerializers((OtaSwitchMode_e)(SwitchModePending - 1), ExpressLRS_currAirRate_Modparams->PayloadLength);
+#if defined(ZARNITSA_SLOW_LINK)
+    // The immediate serial ISR must never see reset channels while the
+    // previous mode's completeness flag is still cached.
+    noInterrupts();
+    rateReadiness.cancel();
+#endif
     ChannelDataReset();
     OtaResetChannelDataComplete();
     SwitchModePending = 0;
+#if defined(ZARNITSA_SLOW_LINK)
+    interrupts();
+#endif
 }
 
 static void CheckConfigChangePending()
