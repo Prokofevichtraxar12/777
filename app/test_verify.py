@@ -116,12 +116,23 @@ class VerifyTests(unittest.TestCase):
     def test_unsafe_arm_mapping_and_aux_remap(self):
         port = FC()
         self.assertTrue(analyze(port, {}, 6)["conflicts"])
-        for arm in (bytes((0, 2, 32, 48)), bytes((0, 0, 0, 12))):
+        for arm in (bytes((0, 2, 32, 48)), bytes((0, 0, 0, 12)), bytes((0, 0, 16, 32))):
             with patch.dict(port.info, {MODE_RANGES: arm + port.info[MODE_RANGES][4:]}):
                 self.assertIn("ARM", " ".join(analyze(port, {}, 7)["conflicts"]))
         port.info[RX_MAP] = bytes((0, 1, 3, 2, 4, 6, 5, 7))
         findings = analyze(port, dict(autotune_channel=7, dual_enabled=True), 9)
         self.assertIn("CUSTOM_FREQ2", " ".join(findings["conflicts"]))
+
+    def test_unreachable_mode_depends_on_selected_codec(self):
+        port = FC()
+        modes = bytearray(port.info[MODE_RANGES])
+        modes[5] = 4  # ANGLE on CH9 midpoint
+        port.info[MODE_RANGES] = bytes(modes)
+        self.assertFalse(analyze(port, {"snapshot": True}, 7)["conflicts"])  # Wide
+        self.assertIn("CH9", " ".join(analyze(port, {}, 7, snapshot=True)["conflicts"]))
+        modes[5] = 10  # CH15 carries LQ on this link
+        port.info[MODE_RANGES] = bytes(modes)
+        self.assertIn("CH15", " ".join(analyze(port, {}, None)["conflicts"]))
 
     def test_snapshot_motion_gap_and_replay(self):
         for ch in range(6, 13):

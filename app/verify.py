@@ -33,7 +33,7 @@ def positions(model):
     return 2 if model.get("snapshot") and model["channel"] == 9 else 3
 
 
-def analyze(reader, cfg, channel):
+def analyze(reader, cfg, channel, *, snapshot=False):
     """Separate incomplete evidence from positive conflicts and observations."""
     info = reader.info
     unknown, conflicts, ranges, adjustments, links = [], [], [], [], []
@@ -84,6 +84,16 @@ def analyze(reader, cfg, channel):
         unknown.append("связи Modes")
         extra = None
 
+    def check_range(ch, name, low, high):
+        # Betaflight tests [start, end); use the declared discrete positions,
+        # never infer the selected OTA mode from a single MSP_RC reading.
+        if ch > 12:
+            conflicts.append(f"{name}: CH{ch} не передаётся как независимый AUX.")
+        elif ch == 5 or snapshot:
+            points = (1000, 2000) if ch in (5, 9) else (1000, 1500, 2000)
+            if not any(low <= point < high for point in points):
+                conflicts.append(f"{name}: CH{ch}, {low}–{high} мкс — нет подходящего положения.")
+
     busy = {}
     for i, (box, aux, start, end) in enumerate(modes):
         name = mode_name(box)
@@ -100,6 +110,7 @@ def analyze(reader, cfg, channel):
         if box not in MODES:
             unknown.append(f"режим {name} на CH{ch}")
         low, high = 900 + 25 * start, 900 + 25 * end
+        check_range(ch, name, low, high)
         ranges.append(dict(mode=name, channel=ch, start_us=low, end_us=high))
         busy.setdefault(ch, set()).add(name)
         if box == 0 and (ch != 5 or low <= 1200):
@@ -118,6 +129,9 @@ def analyze(reader, cfg, channel):
             continue
         adjustments.append(dict(function=function, enable=aux + 5, control=control + 5,
                                 start_us=900 + 25 * start, end_us=900 + 25 * end))
+        check_range(aux + 5, f"ADJ#{function}", 900 + 25 * start, 900 + 25 * end)
+        if control + 5 > 12:
+            conflicts.append(f"ADJ#{function}: CH{control + 5} не передаётся как независимый AUX.")
         for ch in (aux + 5, control + 5):
             busy.setdefault(ch, set()).add(f"ADJ#{function}")
 

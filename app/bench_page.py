@@ -289,7 +289,8 @@ class BenchPage(ctk.CTkScrollableFrame):
                 if run.samples == 2:
                     self.reader.scan()
                 return
-            self.audit = analyze(self.reader, self.app.cfg, None if self.monitor else run.channel)
+            self.audit = analyze(self.reader, self.app.cfg, None if self.monitor else run.channel,
+                                 snapshot=self.context["model"]["snapshot"])
             blocked = self.audit["conflicts"] or self.audit["unknown"]
             self.evidence.configure(text=describe(self.audit),
                                     text_color=theme.WARNING if blocked else theme.TEXT)
