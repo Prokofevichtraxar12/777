@@ -91,10 +91,42 @@ class LabTests(unittest.TestCase):
                                             causes=dict(reserved=1, sync=1, partial=1))])
         self.assertEqual(rx["loss_reasons"], {"unpaired": 1})
         self.assertEqual(rx["breaks"], [])
-        self.assertIn("571 мс", radio_lab.blackbox_text([t], result))
+        text = radio_lab.blackbox_text([t], result)
+        self.assertIn("571 мс", text)
+        self.assertIn("возраст готовой команды: —", text)
+        self.assertNotIn("65535", text)
         obj["events"][3][0] += 1
         obj["events"][3][1] = 0
         self.assertTrue(blackbox([parse(obj)])["reports"]["RX"]["peaks"][0]["discontinuity"])
+
+    def test_three_hz_saturated_age_is_a_lower_bound_on_v1_replay(self):
+        obj = journal(rate=3, n=256)
+        obj["events"][0][7] = 0
+        for row in obj["events"][1:]:
+            row[4], row[7] = 0, min(row[0], 65534)
+        # Fixed v1 report: the wire value must still compare equal on replay.
+        rx = dict(total=256, retained=256, kinds=[255, 1] + [0] * 8, max_age_ms=65534,
+                  max_interval_ms=None, breaks=[], loss_reasons={"unpaired": 255},
+                  peaks=[dict(start=1, end=256, ms=85000, complete=False,
+                              causes={"unpaired": 255}, discontinuity=False)])
+        expected = dict(usable=True, alignment={"status": "single"}, reports={"RX": rx})
+        case = self.write(dict(incident=1, traces=[obj], expected=expected))
+        code, text, err = self.cli("replay", case, "--text")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("возраст готовой команды: ≥65534 мс", text)
+        self.assertNotIn("до 65534 мс", text)
+        self.assertIn("≥65534", text.splitlines()[-1])
+
+    def test_unknown_age_does_not_mask_exact_ages(self):
+        obj = journal("TX", n=2)
+        obj["events"][0][7] = 65535
+        for age in (0, 65533):
+            obj["events"][1][7] = age
+            trace = parse(obj)
+            text = radio_lab.blackbox_text([trace], blackbox([trace]))
+            self.assertIn(f"возраст входа пульта: до {age} мс", text)
+            self.assertEqual(text.splitlines()[-2].split()[-2], "—")
+            self.assertEqual(text.splitlines()[-1].split()[-2], str(age))
 
     def test_open_pause_is_not_a_complete_interval(self):
         obj = journal(n=6)

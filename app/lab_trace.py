@@ -43,6 +43,8 @@ KINDS = ("пропуск RX", "RC", "SYNC", "данные", "согласова�
          "неполный кадр / модель", "нет свежего входа", "пропуск LBT", "запись настройки")
 GRIDS = {(2400400000, 1000000, 80), (2400400000, 1000000, 100), (2103125000, 6250000, 96)}
 REFERENCE_MS = 150
+AGE_SATURATED = 65534
+AGE_UNKNOWN = 65535
 UINT32 = 2**32
 
 
@@ -85,7 +87,7 @@ def parse(obj):
         if not (0 <= e.ms < UINT32 and 0 <= e.nonce <= 255 and e.rate in RATES
                 and e.denom in (1, 2, 4, 8, 16) and e.kind in kinds
                 and (0 <= e.channel < grid[2] or e.channel == 255)
-                and -128 <= e.noise <= 0 and 0 <= e.age <= 65535):
+                and -128 <= e.noise <= 0 and 0 <= e.age <= AGE_UNKNOWN):
             raise ValueError(f"Запись {i}: неверное значение для роли {role}.")
         if events and elapsed(events[-1], e) >= UINT32 // 2:
             raise ValueError(f"Запись {i}: нарушен порядок времени.")
@@ -196,7 +198,8 @@ def _summary(trace, tx=None, offset=0):
                                   causes=dict(causes), discontinuity=bool(breaks and breaks[-1] > start + 1)))
             start = i
             causes.clear()
-    ages = [e.age for e in events if e.age != 65535]
+    # Keep the v1 incident encoding: AGE_SATURATED is a lower bound, not missing.
+    ages = [e.age for e in events if e.age != AGE_UNKNOWN]
     return dict(total=trace.total, retained=len(events), kinds=[counts[k] for k in range(len(KINDS))],
                 max_age_ms=max(ages, default=None), max_interval_ms=maximum,
                 peaks=peaks, breaks=breaks, loss_reasons=dict(reasons))

@@ -5,7 +5,8 @@ import json
 import sys
 
 from lab_scan import scan
-from lab_trace import KINDS, REFERENCE_MS, blackbox, elapsed, load, replay, save_incident
+from lab_trace import (AGE_SATURATED, AGE_UNKNOWN, KINDS, REFERENCE_MS, blackbox,
+                       elapsed, load, replay, save_incident)
 
 
 ALIGNMENT = {
@@ -47,15 +48,24 @@ def _ms(value):
     return "—" if value is None else f"{value} мс"
 
 
+def _age(value, *, summary=False):
+    if value is None or value == AGE_UNKNOWN:
+        return "—"
+    if value == AGE_SATURATED:
+        value = f"≥{value}"
+    elif summary:
+        value = f"до {value}"
+    return _ms(value) if summary else str(value)
+
+
 def _timeline(trace):
     yield f"\n{trace.role}    №    +мс    слот   Гц  дел.  МГц        дБм   возраст (мс)    событие"
     for i, e in enumerate(trace.events, 1):
         hz = trace.frequency(e)
         mhz = "—" if hz is None else f"{hz / 1e6:.4f}"
         noise = "—" if e.noise == -128 else str(e.noise)
-        age = "—" if e.age == 65535 else str(e.age)
         yield (f"   {i:4} {elapsed(trace.events[0], e):6}    {e.nonce:3}   {e.rate:2}   {e.denom:2}   "
-               f"{mhz:9}   {noise:>4}    {age:>5}          {KINDS[e.kind]}")
+               f"{mhz:9}   {noise:>4}   {_age(e.age):>6}          {KINDS[e.kind]}")
 
 
 def blackbox_text(traces, result):
@@ -72,7 +82,8 @@ def blackbox_text(traces, result):
         age = "входа пульта" if role == "TX" else "готовой команды"
         lines.extend([f"\n{role}  ·  сохранено {s['retained']} из {s['total']} записей",
                       " · ".join(f"{KINDS[i]}: {n}" for i, n in enumerate(s["kinds"]) if n),
-                      f"Пик между RC: {_ms(s['max_interval_ms'])} · возраст {age} до {_ms(s['max_age_ms'])}."])
+                      f"Пик между RC: {_ms(s['max_interval_ms'])} · "
+                      f"возраст {age}: {_age(s['max_age_ms'], summary=True)}."])
         if not s["retained"]:
             lines.append("Нет записей. Сохраните журнал после прогона.")
         if s["breaks"]:
