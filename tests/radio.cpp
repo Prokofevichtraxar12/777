@@ -180,6 +180,47 @@ static void testNoise()
     rx::AutoTune_ResetLink();
     assert(!rx::noiseSamples[0] && !rx::noiseSamples[3]);
 }
+
+static void testFullDomain()
+{
+    reset(4);
+    for (auto cfg : {&rx::autoTuneConfig, &tx::autoTuneConfig})
+        *cfg = {17, {2400, 0}, {2480, 0}};
+    rx::buildSubBandTable();
+    tx::buildSubBandTable();
+    assert(rx::poolMask == AUTOTUNE_MASK_FULL && rx::poolMask == tx::poolMask);
+    rx::installMap(rx::poolMask);
+    tx::installMap(tx::poolMask);
+    ChannelData[6] = CRSF_CHANNEL_VALUE_1000; // not controlled by CH7
+    for (unsigned channel = 0; channel < 80; ++channel)
+    {
+        assert(FHSSmapChannel(channel) == channel);
+        FHSSsequence[0] = channel;
+        for (unsigned slot = 0; slot < Zarnitsa::hopInterval; ++slot)
+        {
+            rx::AutoTune_RxSlot(true, false);
+            rx::AutoTune_RxNoise(channel >= 77 ? -64 : -102);
+        }
+    }
+    rx::AutoTune_RxUpdate(nowMs);
+    const uint32_t reduced = AUTOTUNE_MASK_FULL & ~(1UL << 23);
+    assert(rx::candidate == reduced);
+    OTA_AutoTune_s packet = {};
+    assert(!rx::AutoTune_RxGetTelemetry(&packet));
+    OtaNonce = 240;
+    assert(rx::AutoTune_RxGetTelemetry(&packet));
+    tx::AutoTune_TxReceive(&packet);
+    assert(tx::AutoTune_TxGetConfirmation(&packet));
+    tx::AutoTune_TxConfirmationSent();
+    rx::AutoTune_RxConfirm(&packet);
+    assert(packet.applyNonce == 16);
+    tx::AutoTune_MaybeApply(16);
+    rx::AutoTune_MaybeApply(16);
+    assert(rx::activeMask == reduced && tx::activeMask == reduced);
+    for (unsigned channel = 0; channel < 80; ++channel)
+        assert(FHSSmapChannel(channel) < 77 && FHSSmapChannel(channel) == tx::FHSSchannelRemap[channel]);
+    assert(rx::computeAutoMask(AUTOTUNE_RECOVER_MS) == AUTOTUNE_MASK_FULL);
+}
 #endif
 
 static void testModeSwitches()
@@ -313,6 +354,7 @@ int main()
 #if defined(ZARNITSA_SLOW_LINK)
     testSlowLink();
     testNoise();
+    testFullDomain();
 #endif
     testQuality();
     testModeSwitches();

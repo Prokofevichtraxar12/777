@@ -39,6 +39,12 @@ class ConfigTest(unittest.TestCase):
     profile = dict(binding_phrase="test", autotune_enabled=True, autotune_channel=17,
                    band1_min=2400, band1_max=2442, band2_min=2457, band2_max=2480)
 
+    def test_full_pool_always_auto_by_default(self):
+        flags = build_flags(dict(binding_phrase="test", lock_rate_armed=False))
+        expected = ",".join(map(str, b"17,2400,2480,0,0"))
+        self.assertEqual([f for f in flags if "AUTO_TUNE" in f], ["-DAUTO_TUNE=" + expected])
+        self.assertIn("-DLOCK_RATE_WHEN_ARMED", flags)
+
     def test_replaces_default(self):
         self.assertFalse(config_gen.validate(self.profile))
         flags = build_flags(self.profile)
