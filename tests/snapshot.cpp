@@ -51,6 +51,9 @@ static void testFrameHandoff()
         mailbox.readFromISR(frame);
         for (unsigned i = 0; i < 12; ++i)
             assert(frame.channels[i] == (bool(frame.received & 1) != (i == 4) ? pos[0] : pos[2]));
+        uint32_t stamp;
+        const uint32_t local = mailbox.readChannel(15, stamp);
+        assert(local == (stamp & 1 ? pos[0] : pos[2]));
     } while (frame.received < 100000);
     writer.join();
     mailbox.expire(99999); // stale check overlapped a fresh publication

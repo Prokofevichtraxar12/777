@@ -15,6 +15,7 @@ check() {
 }
 check '12,25,-90,2000,0,0,0'
 check '12,25,-90,2000,0,0,0' -DRegulatory_Domain_EU_CE_2400
+check '16,25,-90,2000,0,0,0' -DRegulatory_Domain_EU_CE_2400
 check '268,25,100' -DINVALID_SWITCH
 check '5,25,100' -DINVALID_SWITCH
 check '12,25,0,100' -DINVALID_SWITCH
