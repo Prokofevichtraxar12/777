@@ -897,6 +897,14 @@ void RxConfig::Load()
     if (version == RX_CONFIG_VERSION)
     {
         CheckUpdateFlashedUid(false);
+#if defined(ZARNITSA_WIRED_RX)
+        // Older versions ignored volatile UIDs on boot but still saved them.
+        if (VolatileBinding::clearStoredUid(m_config))
+        {
+            m_modified = EVENT_CONFIG_UID_CHANGED;
+            Commit();
+        }
+#endif
         return;
     }
 
@@ -1209,6 +1217,10 @@ RxConfig::Commit()
         return 0;
     }
 
+#if defined(ZARNITSA_WIRED_RX)
+    // Do not change the live UID or suppress the bind-complete event.
+    VolatileBinding::clearStoredUid(m_config);
+#endif
     // Write the struct to eeprom
     m_eeprom->Put(0, m_config);
     m_eeprom->Commit();
@@ -1468,6 +1480,10 @@ void RxConfig::SetFailsafeMode(eFailsafeMode failsafeMode)
 
 void RxConfig::SetBindStorage(rx_config_bindstorage_t value)
 {
+#if defined(ZARNITSA_WIRED_RX)
+    if (isArmed || value > BINDSTORAGE_ADMINISTERED)
+        return;
+#endif
     if (m_config.bindStorage != value)
     {
         // If switching away from returnable, revert

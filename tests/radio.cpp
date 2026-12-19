@@ -7,6 +7,7 @@
 #include "device.h"
 #include "logging.h"
 #include "SX1280_Regs.h"
+#include "../firmware/lib/CONFIG/volatile_binding.h"
 
 static uint32_t nowMs;
 Stream *BackpackOrLogStrm = &Serial;
@@ -349,8 +350,29 @@ static void testCrc()
     }
 }
 
+static void testVolatileBinding()
+{
+    struct __attribute__((packed)) Stored {
+        uint8_t uid[6];
+        uint8_t bindStorage:2;
+        uint8_t other:6;
+    };
+    for (const auto mode : {BINDSTORAGE_PERSISTENT, BINDSTORAGE_RETURNABLE,
+                            BINDSTORAGE_ADMINISTERED, BINDSTORAGE_VOLATILE})
+    {
+        Stored stored = {{1, 2, 3, 4, 5, 6}, mode, 42};
+        const bool scrub = mode == BINDSTORAGE_VOLATILE;
+        assert(VolatileBinding::clearStoredUid(stored) == scrub);
+        assert(!VolatileBinding::clearStoredUid(stored));
+        assert(stored.other == 42 && stored.bindStorage == mode);
+        for (unsigned i = 0; i < sizeof(stored.uid); ++i)
+            assert(stored.uid[i] == (scrub ? 0 : i + 1));
+    }
+}
+
 int main()
 {
+    testVolatileBinding();
 #if defined(ZARNITSA_SLOW_LINK)
     testSlowLink();
     testNoise();

@@ -229,14 +229,9 @@ extern TxConfig config;
 ///////////////////////////////////////////////////
 
 #if defined(TARGET_RX)
-constexpr uint8_t PWM_MAX_CHANNELS = 16;
+#include "volatile_binding.h"
 
-typedef enum : uint8_t {
-    BINDSTORAGE_PERSISTENT = 0,
-    BINDSTORAGE_VOLATILE = 1,
-    BINDSTORAGE_RETURNABLE = 2,
-    BINDSTORAGE_ADMINISTERED = 3,
-} rx_config_bindstorage_t;
+constexpr uint8_t PWM_MAX_CHANNELS = 16;
 
 typedef union {
     struct {
