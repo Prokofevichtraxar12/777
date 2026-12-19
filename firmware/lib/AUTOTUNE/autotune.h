@@ -53,6 +53,9 @@ extern autotune_config_t autoTuneConfig;
 // Must run after FHSSrandomiseFHSSsequence(). TX and RX.
 void AutoTune_Init();
 
+// Refresh per-hop data after a session reseed, without resetting the active map.
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged();
+
 // A nonce discontinuity invalidates a timed transaction, not the active map.
 void ICACHE_RAM_ATTR AutoTune_ResetLink();
 

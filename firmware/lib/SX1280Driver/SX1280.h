@@ -43,6 +43,10 @@ public:
     void GetLastPacketStats();
     void CheckForSecondPacket();
 
+    // Rewrite only the FLRC CRC seed and sync word registers, e.g. to follow
+    // a session reseed without a full re-Config. Safe between packets.
+    void SetFlrcCrcSeedSyncWord(uint32_t syncWord, uint16_t crcSeed, uint8_t cr);
+
 private:
     // constant used for no power change pending
     // must not be a valid power register value

@@ -1,6 +1,8 @@
 #include "rxtx_common.h"
 
 #include "autotune.h"
+#include "SessionLink.h"
+#include "AirCrypto.h"
 #include "relay.h"
 #include "txpower.h"
 #include "CRSFHandset.h"
@@ -254,6 +256,9 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
     DBGLN("TLM crc error");
     return false;
   }
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_CryptPacket(otaPktPtr);
+#endif
 
   LastTLMpacketRecv_Ms = millis();
   LqTQly.add();
@@ -265,6 +270,12 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
     {
       Radio.hasSecondRadioGotData = false;
     }
+#if defined(ZARNITSA_AIR_CRYPTO)
+    else
+    {
+      AirCrypto_CryptPacket(otaPktPtrSecond);
+    }
+#endif
   }
 
   Radio.GetLastPacketStats();
@@ -309,9 +320,18 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
         }
         break;
 
-#if defined(AUTO_TUNE)
+#if defined(AUTO_TUNE) || defined(ZARNITSA_SESSION_LINK)
       case PACKET_TYPE_AUTOTUNE:
+#if defined(ZARNITSA_SESSION_LINK)
+        if (ota8->autotune.autotune.kind == SESSIONLINK_PKT_KIND)
+        {
+          SessionLink_TxReceive(&ota8->autotune.autotune);
+          break;
+        }
+#endif
+#if defined(AUTO_TUNE)
         AutoTune_TxReceive(&ota8->autotune.autotune);
+#endif
         break;
 #endif
     }
@@ -350,13 +370,20 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
         }
         break;
 
-#if defined(AUTO_TUNE) || defined(ZARNITSA_SLOW_LINK)
+#if defined(AUTO_TUNE) || defined(ZARNITSA_SLOW_LINK) || defined(ZARNITSA_SESSION_LINK)
       case PACKET_TYPE_AUTOTUNE:
 #if defined(ZARNITSA_SLOW_LINK)
         if (otaPktPtr->std.autotune.kind == Zarnitsa::rateReadyKind)
         {
           if (RateLinkReady() && !isArmed)
             operatorRate.confirm(otaPktPtr->std.autotune.applyNonce, OtaNonce);
+          break;
+        }
+#endif
+#if defined(ZARNITSA_SESSION_LINK)
+        if (otaPktPtr->std.autotune.kind == SESSIONLINK_PKT_KIND)
+        {
+          SessionLink_TxReceive(&otaPktPtr->std.autotune);
           break;
         }
 #endif
@@ -559,8 +586,14 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   // InitialFreq has been set, so lets also reset the FHSS Idx and Nonce.
   FHSSsetCurrIndex(0);
   OtaNonce = 0;
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_NonceSync(0);
+#endif
 #if defined(AUTO_TUNE)
   AutoTune_ResetLink();
+#endif
+#if defined(ZARNITSA_SESSION_LINK)
+  SessionLink_RadioReapply();
 #endif
 
   OtaUpdateSerializers(newSwitchMode, ModParams->PayloadLength);
@@ -612,6 +645,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   uint32_t const now = millis();
   // ESP requires word aligned buffer
   WORD_ALIGNED_ATTR OTA_Packet_s otaPkt = {0};
+#if defined(AUTO_TUNE)
+  bool sendingMapConfirmation = false;
+#endif
   static uint8_t syncSlot;
 
   const bool isTlmDisarmed = config.GetTlm() == TLM_RATIO_DISARMED;
@@ -677,11 +713,21 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     {
       OtaPackAirportData(&otaPkt, &apInputBuffer);
     }
+#if defined(ZARNITSA_SESSION_LINK)
+    else if (NextPacketIsDataUl && !dontSendChannelData && !InBindingMode &&
+             SessionLink_TxGetPacket(OtaIsFullRes ? &otaPkt.full.autotune.autotune : &otaPkt.std.autotune))
+    {
+      // Same arbitration as MSP: never displace SYNC or two RC frames in a row.
+      otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+      NextPacketIsDataUl = false;
+    }
+#endif
 #if defined(AUTO_TUNE)
     else if (NextPacketIsDataUl && !dontSendChannelData && !InBindingMode &&
              AutoTune_TxGetConfirmation(OtaIsFullRes ? &otaPkt.full.autotune.autotune : &otaPkt.std.autotune))
     {
       // Same arbitration as MSP: never displace SYNC or two RC frames in a row.
+      sendingMapConfirmation = true;
       otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
       NextPacketIsDataUl = false;
     }
@@ -728,6 +774,11 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   if (otaPkt.std.type == PACKET_TYPE_SYNC)
     NextPacketIsDataUl = false;
 #endif
+#if defined(ZARNITSA_AIR_CRYPTO)
+  // Encrypt the payload before the CRC seals the on-air bytes; no-op unless
+  // the session crypto layer is active (SYNC always stays plaintext)
+  AirCrypto_CryptPacket(&otaPkt);
+#endif
   ///// Next, Calculate the CRC and put it into the buffer /////
   OtaGeneratePacketCrc(&otaPkt);
 
@@ -766,8 +817,8 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 #endif
   {
 #if defined(AUTO_TUNE)
-    // LBT-suppressed confirmations must not arm a switch.
-    if (otaPkt.std.type == PACKET_TYPE_AUTOTUNE)
+    // Session traffic uses the same packet type but never confirms a map.
+    if (sendingMapConfirmation)
       AutoTune_TxConfirmationSent();
 #endif
 #if defined(ZARNITSA_SLOW_LINK)
@@ -781,12 +832,18 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 void ICACHE_RAM_ATTR nonceAdvance()
 {
   OtaNonce++;
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_NonceSync(OtaNonce);
+#endif
   const uint8_t nextNonce = OtaNonce + 1;
   const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
   if (interval && nextNonce % interval == 0)
   {
 #if defined(AUTO_TUNE)
     AutoTune_MaybeApply(nextNonce);
+#endif
+#if defined(ZARNITSA_SESSION_LINK)
+    SessionLink_MaybeApply(nextNonce);
 #endif
     // Keep the same sequence wrap as normal hopping, without touching SPI.
     FHSSsetCurrIndex(FHSSgetCurrIndex() + 1);
@@ -829,6 +886,9 @@ void ICACHE_RAM_ATTR timerCallback()
   // Nonce advances on every timer tick
   if (!InBindingMode)
     OtaNonce++;
+#if defined(ZARNITSA_AIR_CRYPTO)
+  AirCrypto_NonceSync(OtaNonce);
+#endif
 #if defined(ZARNITSA_SLOW_LINK)
   operatorRate.expire(OtaNonce);
 #endif
@@ -1041,6 +1101,9 @@ void ICACHE_RAM_ATTR TXdoneISR()
 #if defined(AUTO_TUNE)
       AutoTune_MaybeApply(nextNonce);
 #endif
+#if defined(ZARNITSA_SESSION_LINK)
+      SessionLink_MaybeApply(nextNonce);
+#endif
       // Gemini mode
       // If using DualBand always set the correct frequency band to the radios.  The HighFreq/LowFreq Tx amp is set during config.
       if (inGeminiMode() || FHSSuseDualBand)
@@ -1071,6 +1134,7 @@ void ICACHE_RAM_ATTR TXdoneISR()
     // If TLM enabled and next packet is going to be telemetry
     if (nextIsTLM)
     {
+      // The dedicated downlink slot advances both counters in timerCallback.
       TelemetryRcvPhase = ttrpPreReceiveGap;
     }
     else if (doRx)
@@ -1604,6 +1668,19 @@ static void checkSendLinkStatsToHandset(uint32_t now)
   }
 }
 
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+// Follow a session reseed on the radio: in FLRC modes the hardware sync word
+// and CRC seed are derived from the active layer seed, so they must be
+// reprogrammed whenever the layer switches. LoRa modes have neither.
+static void ICACHE_RAM_ATTR sessionLinkRadioApply(uint32_t seed, uint16_t crcInit)
+{
+  if (RadioBandMod::isFLRC(ExpressLRS_currAirRate_Modparams->radio_type))
+  {
+    Radio.SetFlrcCrcSeedSyncWord(seed, crcInit, ExpressLRS_currAirRate_Modparams->cr);
+  }
+}
+#endif
+
 void setup()
 {
   if (setupHardwareFromOptions())
@@ -1619,6 +1696,9 @@ void setup()
     FHSSrandomiseFHSSsequence(OtaGetUidSeed());
 #if defined(AUTO_TUNE)
     AutoTune_Init();
+#endif
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+    SessionLink_SetRadioApplyCallback(&sessionLinkRadioApply);
 #endif
 #if defined(RELAY)
     Relay_Init();
@@ -1704,6 +1784,10 @@ void setup()
 void loop()
 {
   uint32_t now = millis();
+
+#if defined(ZARNITSA_SESSION_LINK)
+  SessionLink_TxUpdate();
+#endif
 
   HandleUARTout(); // Only used for non-CRSF output
 

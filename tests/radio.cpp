@@ -109,6 +109,29 @@ static void checkMaps()
     assert(FHSSmapChannel(sync_channel) == sync_channel);
 }
 
+static void testSessionReseed()
+{
+    reset();
+    const uint32_t mask = rx::poolMask & ~1U;
+    rx::installMap(mask);
+    tx::installMap(mask);
+    // A new session shuffles physical hops, not the active exclusions.
+    unsigned probe = 0;
+    while (probe < primaryBandCount && !FHSSprobeSlot[probe])
+        ++probe;
+    assert(probe < primaryBandCount);
+    std::swap(FHSSsequence[probe], FHSSsequence[0]);
+    rx::AutoTune_SequenceChanged();
+    tx::AutoTune_SequenceChanged();
+    assert(!FHSSprobeSlot[probe] && rx::activeMask == mask);
+    checkMaps();
+    seedGrid();
+    rx::AutoTune_SequenceChanged();
+    tx::AutoTune_SequenceChanged();
+    assert(FHSSprobeSlot[probe]);
+    checkMaps();
+}
+
 // Follow the hop table at the real samples-per-hop cadence. Do not credit
 // an entire recovery window to a single visit to the excluded sub-band.
 static unsigned probeCycle(uint8_t sb, bool good)
@@ -822,6 +845,7 @@ int main()
     testFullDomain();
 #endif
     testQuality();
+    testSessionReseed();
     testModeSwitches();
     testBaseRange();
     for (auto denom : {2, 4, 8, 16})

@@ -66,6 +66,8 @@ static uint8_t chSubBand[FHSS_SEQUENCE_LEN];
 static bool inPool[FHSS_SEQUENCE_LEN];
 static bool inBase[FHSS_SEQUENCE_LEN];
 
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged();
+
 static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
 {
     poolMask = 0;
@@ -114,7 +116,11 @@ static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
     }
     preferredPlan = useBase && __builtin_popcount(overlap) >= AUTOTUNE_MIN_SUBBANDS
                   ? AUTOTUNE_BASE | overlap : poolMask;
+    AutoTune_SequenceChanged();
+}
 
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged()
+{
     // Pick one original hop per eligible bin in the shared seeded sequence.
     // Alternate halves to spread probes, including on the expanded slow grid.
     memset(FHSSprobeSlot, 0, sizeof(FHSSprobeSlot));

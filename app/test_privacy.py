@@ -181,17 +181,22 @@ class OfflineTest(unittest.TestCase):
             page._label.insert(0, "example")
             page._phrase.insert(0, PHRASE)
             page._add()
+            catalog = app.pages["devices"]
+            self.assertEqual(catalog.key.cget("values"), ["example"])
+            catalog._pick_key("example")
             link = app.pages["link"]
             link.save()
+            app._show("devices")
+            self.assertEqual(catalog.key.get(), "example")
             self.assertNotIn("binding_phrase", app.cfg)
             self.assertNotIn(PHRASE, (self.root / "settings.json").read_text(encoding="utf-8"))
             self.assertTrue(app._ensure_config())
             app.runner = Mock(busy=False)
-            devices = Mock()
-            devices.selected_pair.return_value = ("tx12", "bf_nano")
-            devices.use_wifi.return_value = False
-            devices.selected_port.return_value = "COM8"
-            devices.erase.return_value = False
+            catalog.change_role("rx")
+            catalog.choose(next(d for d in catalog.devices if d.preset == "bf_nano"))
+            devices = catalog.flash
+            for preset in catalog.selected_pair():
+                devices.port_vars[preset].set("COM8")
             app.flash_pair(devices)
             app.runner.build.assert_called_once_with("tx12")
             app._step_done(True, "built")
@@ -210,7 +215,7 @@ class OfflineTest(unittest.TestCase):
             app.flash("tx12", devices)
             self.assertEqual(app.runner.flash_uart.call_count, 1)
             link.key_var.set("example")
-            app.build_and_flash("sb_nano", devices)
+            app.build_and_flash("bf_nano", devices)
             self.assertTrue(app._queue)
             app._last_activity -= milstudio.IDLE_SECONDS + 1
             app._check_idle()
@@ -220,12 +225,13 @@ class OfflineTest(unittest.TestCase):
             self.assertFalse(app.vault.is_open)
             self.assertFalse(app._queue)
             self.assertEqual(link.key_preview.cget("text"), "")
+            self.assertNotIn("example", catalog.key.cget("values"))
+            self.assertNotEqual(catalog.key.get(), "example")
             self.assertFalse(app._ensure_config())
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
     def test_pair_selector_targets_only_selected_tx_and_rx(self):
         import milstudio
-        from devices import DEVICES
         with (patch.object(milstudio, "app_dir", return_value=str(self.root)),
               patch.object(backend, "find_repo_root", return_value=str(self.root))):
             app = milstudio.MilStudio()
@@ -235,15 +241,19 @@ class OfflineTest(unittest.TestCase):
             self.assertEqual(app.pages["link"].b1min.get(), 2100)
             self.assertEqual(app.pages["link"].b1max.get(), 2700)
             self.assertEqual(page.selected_pair(), ("tx12", "sb_nano"))
+            presets = {d.preset: d for d in page.devices if d.preset}
             for tx in ("micro1w", "tx12"):
                 for rx in ("bf_nano", "sb_nano"):
-                    page.tx_name.set(DEVICES[tx]["name"])
-                    page.rx_name.set(DEVICES[rx]["name"])
-                    page._show_pair()
-                    visible = {key for key, frame in page.cards.items() if frame.winfo_manager()}
+                    page.change_role("tx")
+                    page.choose(presets[tx])
+                    page.change_role("rx")
+                    page.choose(presets[rx])
+                    page.review()
+                    visible = {key for key, frame in page.flash.cards.items() if frame.winfo_manager()}
                     self.assertEqual(visible, {tx, rx})
-                    page.flash_pair()
-                    app._start.assert_called_with((tx, rx), page)
+                    page.flash.flash_pair()
+                    app._start.assert_called_with((tx, rx), page.flash)
+                    page.show_catalog()
 
 
 if __name__ == "__main__":

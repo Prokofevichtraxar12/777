@@ -23,6 +23,7 @@ int main()
     auto stored = parse(R"({"flash-discriminator":123,"uid":[1,2,3,4,5,6],"wifi-ssid":"demo","wifi-password":"synthetic","domain":0,"customised":false})");
     auto response = stored;
     response["uid-obf"] = true;
+    response["uid-salt"] = true;
     WebOptions::redact(response);
     std::string body;
     serializeJson(response, body);

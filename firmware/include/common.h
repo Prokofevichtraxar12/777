@@ -324,8 +324,25 @@ extern uint32_t ChannelData[CRSF_NUM_CHANNELS]; // Current state of channels, CR
 
 extern connectionState_e connectionState;
 #if !defined(UNIT_TEST)
+#if defined(ZARNITSA_SESSION_LINK)
+// Declared here instead of including SessionLink.h: LDF does not propagate
+// library include paths through this header to every library that includes it.
+extern void SessionLink_OnLinkDown();
+extern void SessionLink_TxArmRequest();
+#endif
 inline void setConnectionState(connectionState_e newState) {
     connectionState = newState;
+#if defined(ZARNITSA_SESSION_LINK)
+#if defined(TARGET_RX)
+    // Anything but connected means the RX must sit on the UID rendezvous layer
+    if (newState != connected) { SessionLink_OnLinkDown(); }
+#else
+    // Arm on connect; any other state (incl. BLE joystick / WiFi / model
+    // switch detours) drops the session back to the UID rendezvous layer
+    if (newState == connected) { SessionLink_TxArmRequest(); }
+    else { SessionLink_OnLinkDown(); }
+#endif
+#endif
     devicesTriggerEvent(EVENT_CONNECTION_CHANGED);
 }
 #endif
