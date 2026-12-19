@@ -169,6 +169,9 @@ bool doStartTimer = false;
 ///////////////////////////////////////////////
 
 static bool alreadyTLMresp = false;
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+static bool lastPacketWasTelemetry = false;
+#endif
 
 //////////////////////////////////////////////////////////////
 
@@ -366,9 +369,8 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
 
 static void ICACHE_RAM_ATTR HandleFHSS()
 {
-    uint8_t modresultFHSS = OtaNonce % ExpressLRS_currAirRate_Modparams->FHSShopInterval;
-
-    if ((ExpressLRS_currAirRate_Modparams->FHSShopInterval == 0) || InBindingMode || (modresultFHSS != 0) || (connectionState == disconnected))
+    const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
+    if (!interval || InBindingMode || (OtaNonce % interval != 0) || (connectionState == disconnected))
     {
         return;
     }
@@ -484,7 +486,8 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
-    if (AutoTune_RxGetTelemetry(&autoTunePkt))
+    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+        AutoTune_RxGetTelemetry(&autoTunePkt))
     {
         // Send the AUTO_TUNE sub-band mask instead of a LinkStats packet;
         // the LINKSTATS/DATA rotation is left undisturbed for the next slot
@@ -805,8 +808,9 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     sendImmediateRC();
 
 #if defined(AUTO_TUNE)
-    // Account this slot against the sub-band it was received on
-    AutoTune_RxSlot(LQCalc.currentIsSet());
+    // Tick clears alreadyTLMresp and leaves the LQ bit unchanged for a
+    // downlink. Remember the previous Tock's decision across that Tick.
+    AutoTune_RxSlot(LQCalc.currentIsSet(), lastPacketWasTelemetry);
 #endif
 
     OtaNonce++;
@@ -816,10 +820,11 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     updatePhaseLock();
 
     #if defined(DEBUG_RX_SCOREBOARD)
-    static bool lastPacketWasTelemetry = false;
     if (!LQCalc.currentIsSet() && !lastPacketWasTelemetry)
         DBGW(lastPacketCrcError ? '.' : '_');
     lastPacketCrcError = false;
+    #endif
+    #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
     lastPacketWasTelemetry = tlmSent;
     #else
     UNUSED(tlmSent);
@@ -861,6 +866,12 @@ void LostConnection(bool resumeRx)
 
 void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 {
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+    lastPacketWasTelemetry = false;
+#endif
+#if defined(AUTO_TUNE)
+    AutoTune_ResetLink();
+#endif
     PFDloop.reset();
     setConnectionState(tentative);
     connectionHasModelMatch = false;
@@ -1182,6 +1193,11 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     case PACKET_TYPE_DATA:
         ProcessRfPacket_DataUl(otaPktPtr);
         break;
+#if defined(AUTO_TUNE)
+    case PACKET_TYPE_AUTOTUNE:
+        AutoTune_RxConfirm(OtaIsFullRes ? &otaPktPtr->full.autotune.autotune : &otaPktPtr->std.autotune);
+        break;
+#endif
     default:
         break;
     }
@@ -2192,7 +2208,8 @@ void loop()
     checkGeminiMode();
     DynamicPower_UpdateRx(false);
 #if defined(AUTO_TUNE)
-    AutoTune_RxUpdate(now);
+    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode)
+        AutoTune_RxUpdate(now);
 #endif
 #if defined(RELAY)
     Relay_Update(now);

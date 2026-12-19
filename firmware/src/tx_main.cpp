@@ -508,6 +508,9 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   // InitialFreq has been set, so lets also reset the FHSS Idx and Nonce.
   FHSSsetCurrIndex(0);
   OtaNonce = 0;
+#if defined(AUTO_TUNE)
+  AutoTune_ResetLink();
+#endif
 
   OtaUpdateSerializers(newSwitchMode, ModParams->PayloadLength);
   DataUlSender.setMaxPackageIndex(ELRS_MSP_MAX_PACKAGES);
@@ -579,6 +582,15 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     {
       OtaPackAirportData(&otaPkt, &apInputBuffer);
     }
+#if defined(AUTO_TUNE)
+    else if (NextPacketIsDataUl && !dontSendChannelData && !InBindingMode &&
+             AutoTune_TxGetConfirmation(OtaIsFullRes ? &otaPkt.full.autotune.autotune : &otaPkt.std.autotune))
+    {
+      // Same arbitration as MSP: never displace SYNC or two RC frames in a row.
+      otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+      NextPacketIsDataUl = false;
+    }
+#endif
     else if ((NextPacketIsDataUl && DataUlSender.IsActive()) || dontSendChannelData)
     {
       otaPkt.std.type = PACKET_TYPE_DATA;
@@ -654,6 +666,11 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   else
 #endif
   {
+#if defined(AUTO_TUNE)
+    // LBT-suppressed confirmations must not arm a switch.
+    if (otaPkt.std.type == PACKET_TYPE_AUTOTUNE)
+      AutoTune_TxConfirmationSent();
+#endif
     Radio.TXnb((uint8_t*)&otaPkt, false, (uint8_t*)&otaPkt, transmittingRadio);
   }
 }
@@ -661,9 +678,15 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 void ICACHE_RAM_ATTR nonceAdvance()
 {
   OtaNonce++;
-  if ((OtaNonce + 1) % ExpressLRS_currAirRate_Modparams->FHSShopInterval == 0)
+  const uint8_t nextNonce = OtaNonce + 1;
+  const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
+  if (interval && nextNonce % interval == 0)
   {
-    ++FHSSptr;
+#if defined(AUTO_TUNE)
+    AutoTune_MaybeApply(nextNonce);
+#endif
+    // Keep the same sequence wrap as normal hopping, without touching SPI.
+    FHSSsetCurrIndex(FHSSgetCurrIndex() + 1);
   }
 }
 
@@ -862,17 +885,18 @@ void ICACHE_RAM_ATTR TXdoneISR()
 
   if (connectionState != awaitingModelId)
   {
-    const uint8_t modResult = (OtaNonce + 1) % ExpressLRS_currAirRate_Modparams->FHSShopInterval;
+    const uint8_t hopInterval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
+    const uint8_t nextNonce = OtaNonce + 1;
 
     // If TLM enabled and next packet is going to be telemetry, or in LBT mode, start listening to have a large receive window (time-wise)
     const bool nextIsTLM = ExpressLRS_currTlmDenom != 1 && ((OtaNonce + 1) % ExpressLRS_currTlmDenom) == 0;
     const bool doRx = nextIsTLM || LbtIsEnabled;
 
     // If the next packet should be on the next FHSS frequency, do the hop
-    if (!InBindingMode && modResult == 0)
+    if (!InBindingMode && hopInterval && nextNonce % hopInterval == 0)
     {
 #if defined(AUTO_TUNE)
-      AutoTune_MaybeApply(OtaNonce + 1);
+      AutoTune_MaybeApply(nextNonce);
 #endif
       // Gemini mode
       // If using DualBand always set the correct frequency band to the radios.  The HighFreq/LowFreq Tx amp is set during config.
