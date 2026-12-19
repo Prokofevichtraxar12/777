@@ -30,7 +30,18 @@ def has_radio_panel(image):
     return False
 
 
-def check(board, image, private=False, grid=96):
+def profile_callsign(text):
+    """Resolve the desktop override without treating any name in the BIN as correct."""
+    name = None
+    for line in text.splitlines():
+        if line.strip() == "!-DDEVICE_NAME":
+            name = None
+        elif match := re.fullmatch(r'-DDEVICE_NAME="([A-Za-z0-9_-]{1,16})"', line.strip()):
+            name = match[1]
+    return None if name == "Unified" else name  # bare PlatformIO placeholder
+
+
+def check(board, image, private=False, grid=96, callsign=None):
     targets = json.loads((HW / "targets.json").read_text(encoding="utf-8"))
     for part in board["target"].split("."):
         targets = targets[part]
@@ -45,7 +56,7 @@ def check(board, image, private=False, grid=96):
                                             (-129, 254672))):
         assert struct.pack("<BxhI", i, sensitivity, toa) in image[:end], "Incorrect airtime"
     assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
-    assert image[end + 128:end + 144].rstrip(b"\0").decode() == targets["lua_name"]
+    assert image[end + 128:end + 144].rstrip(b"\0").decode() == (callsign or targets["lua_name"])
     options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
     assert not options.keys() & {"wifi-password", "wifi-ssid", "zarnitsa-mask"}
     assert ("uid" in options) == private and bool(options.get("uid-obf")) == private
@@ -95,9 +106,13 @@ def main():
 
 def check_builds(args, tmp, test_uid, keys):
     profiles = {}
+    config = ROOT / "firmware/super_defines.txt"
+    text = config.read_text(encoding="utf-8") if config.is_file() else ""
+    callsign = profile_callsign(text)
     for preset, board in milflasher.PRESETS.items():
         if not args.seal:
-            profiles[preset] = check(board, (args.out / (preset + ".bin")).read_bytes(), grid=args.grid)["zn-link"]
+            image = (args.out / (preset + ".bin")).read_bytes()
+            profiles[preset] = check(board, image, grid=args.grid, callsign=callsign)["zn-link"]
             continue
         import private_firmware
         folder = Path(milflasher.build_dir(preset))
@@ -107,14 +122,13 @@ def check_builds(args, tmp, test_uid, keys):
         offset = findFirmwareEnd(io.BytesIO(source)) + 144
         generic = json.loads(source[offset:offset + 512].rstrip(b"\0"))
         private_firmware.seal(path, board, folder, key, test_uid)
-        opts = check(board, private_firmware.unseal(path, board, key)["firmware.bin"], private=True, grid=args.grid)
+        opts = check(board, private_firmware.unseal(path, board, key)["firmware.bin"],
+                     private=True, grid=args.grid, callsign=callsign)
         assert opts["uid"] == [u ^ m for u, m in zip(test_uid, generic["zarnitsa-mask"])]
         assert (folder / "firmware.bin").read_bytes() == source
         profiles[preset] = opts["zn-link"]
     assert all(value == profiles["tx12"] for value in profiles.values())
     if args.seal:
-        config = ROOT / "firmware/super_defines.txt"
-        text = config.read_text(encoding="utf-8") if config.is_file() else ""
         digest = (hashlib.sha256(text.encode()).hexdigest()
                   if "-DZARNITSA_VAULT_BINDING" in text.splitlines() else None)
         for tx in ("tx12", "micro1w"):

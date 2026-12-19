@@ -113,6 +113,13 @@ class ConfigTest(unittest.TestCase):
                 self.assertNotEqual(opts["zn-config"], build_flags(cfg, "-DTX_POWER=\"8,10,25\"",
                                                                    rx=rx, options=True)["zn-config"])
 
+    def test_image_check_uses_the_effective_desktop_name(self):
+        from check_pair import profile_callsign
+        custom = config_gen.render(dict(self.profile, callsign="One_Two-12345678"))
+        self.assertEqual(profile_callsign(custom), "One_Two-12345678")
+        self.assertIsNone(profile_callsign(custom + config_gen.render(self.profile)))
+        self.assertIsNone(profile_callsign("#-DDEVICE_NAME=\"comment\""))
+
     def test_pair_binding_rate_independent_of_autotune(self):
         for hz in (7, 14, 24, 44, 50):
             profile = dict(self.profile, binding_rate=hz, autotune_enabled=False)
