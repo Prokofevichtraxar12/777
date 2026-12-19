@@ -443,6 +443,47 @@ static void testModeSwitches()
     }
     isArmed = false;
 
+#if defined(ZARNITSA_SLOW_LINK)
+    // The receiver waits for CH1..12 before delivering RC to the FC. Check
+    // both switch encodings with actual gaps for SYNC and telemetry, starting
+    // at every phase of the Wide switch rotation and crossing nonce wrap.
+    for (auto mode : {smWideOr8ch, smHybridOr16ch})
+    for (uint8_t denom : {2, 4, 8, 16})
+    for (unsigned start = 240; start < 256; ++start)
+    {
+        reset(denom);
+        OtaUpdateSerializers(mode, OTA4_PACKET_SIZE);
+        OtaResetChannelDataComplete();
+        for (auto &ch : ChannelData)
+            ch = CRSF_CHANNEL_VALUE_UNSET;
+        sticks[4] = CRSF_CHANNEL_VALUE_1000;
+        sticks[6] = CRSF_CHANNEL_VALUE_MID;
+        unsigned replies = 0;
+        for (unsigned slot = 0; slot < 64; ++slot)
+        {
+            OtaNonce = start + slot;
+            const bool telemetry = OtaNonce % denom == 0;
+            rx::AutoTune_RxSlot(!telemetry, telemetry);
+            if (telemetry)
+            {
+                ++replies;
+                continue;
+            }
+            if (slot % 22 == 1)
+                continue; // service slot
+            OTA_Packet_s frame = {};
+            OtaPackChannelData(&frame, sticks, false);
+            OtaGeneratePacketCrc(&frame);
+            assert(OtaValidatePacketCrc(&frame));
+            OtaUnpackChannelData(&frame, ChannelData);
+            assert(!isArmed);
+        }
+        assert(replies == 64U / denom);
+        assert(rx::sbSamples[rx::chSubBand[sync_channel]] == 64 - replies);
+        assert(OtaIsChannelDataComplete(ChannelData) && rx::currentMode() == rx::atModeAuto);
+    }
+#endif
+
     reset(16, false);
     ChannelData[6] = CRSF_CHANNEL_VALUE_2000;
     rx::AutoTune_RxUpdate(nowMs);
