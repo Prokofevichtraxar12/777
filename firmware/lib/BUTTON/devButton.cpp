@@ -5,6 +5,7 @@
 #include "config.h"
 #include "helpers.h"
 #include "handset.h"
+#include "relay.h"
 
 static Button button1;
 static Button button2;
@@ -59,20 +60,25 @@ static void handlePress(uint8_t button, bool longPress, uint8_t count)
     }
 }
 
+static bool buttonAvailable(int pin)
+{
+    return pin != UNDEF_PIN && !Relay_OwnsPin(pin);
+}
+
 static bool initialize()
 {
-    return GPIO_PIN_BUTTON != UNDEF_PIN || GPIO_PIN_BUTTON2 != UNDEF_PIN;
+    return buttonAvailable(GPIO_PIN_BUTTON) || buttonAvailable(GPIO_PIN_BUTTON2);
 }
 
 static int start()
 {
-    if (GPIO_PIN_BUTTON != UNDEF_PIN)
+    if (buttonAvailable(GPIO_PIN_BUTTON))
     {
         button1.init(GPIO_PIN_BUTTON);
         button1.OnShortPress = [](){ handlePress(0, false, button1.getCount()); };
         button1.OnLongPress = [](){ handlePress(0, true, button1.getLongCount()+1); };
     }
-    if (GPIO_PIN_BUTTON2 != UNDEF_PIN)
+    if (buttonAvailable(GPIO_PIN_BUTTON2))
     {
         button2.init(GPIO_PIN_BUTTON2);
         button2.OnShortPress = [](){ handlePress(1, false, button2.getCount()); };
@@ -101,11 +107,11 @@ static int event()
 static int timeout()
 {
     int timeout = DURATION_NEVER;
-    if (GPIO_PIN_BUTTON != UNDEF_PIN)
+    if (buttonAvailable(GPIO_PIN_BUTTON))
     {
         timeout = button1.update();
     }
-    if (GPIO_PIN_BUTTON2 != UNDEF_PIN)
+    if (buttonAvailable(GPIO_PIN_BUTTON2))
     {
         timeout = button2.update();
     }

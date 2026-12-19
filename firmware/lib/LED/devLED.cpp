@@ -1,6 +1,7 @@
 #include "targets.h"
 #include "common.h"
 #include "devLED.h"
+#include "relay.h"
 
 #if defined(TARGET_TX)
 #include "POWERMGNT.h"
@@ -20,8 +21,11 @@ static uint8_t _count;
 static uint8_t _counter = 0;
 static bool hasRGBLeds = false;
 static bool hasGBLeds = false;
+static int8_t redPin = UNDEF_PIN;
+static int8_t greenPin = UNDEF_PIN;
+static int8_t bluePin = UNDEF_PIN;
 
-static uint16_t updateLED()
+static int updateLED()
 {
     if (_pin == UNDEF_PIN)
     {
@@ -38,7 +42,7 @@ static uint16_t updateLED()
     return _durations[_counter++] * 10;
 }
 
-static uint16_t flashLED(int8_t pin, uint8_t pin_inverted, const uint8_t durations[], uint8_t count)
+static int flashLED(int8_t pin, uint8_t pin_inverted, const uint8_t durations[], uint8_t count)
 {
     _counter = 0;
     _pin = pin;
@@ -48,39 +52,43 @@ static uint16_t flashLED(int8_t pin, uint8_t pin_inverted, const uint8_t duratio
     return updateLED();
 }
 
+static int8_t statusPin(int pin)
+{
+    return Relay_OwnsPin(pin) ? UNDEF_PIN : pin;
+}
+
 static bool initialize()
 {
-    bool hasLED = false;
-    if (GPIO_PIN_LED_BLUE != UNDEF_PIN)
+    // Treat claimed pads as absent in every pattern, including delayed flashes.
+    redPin = statusPin(GPIO_PIN_LED_RED);
+    greenPin = statusPin(GPIO_PIN_LED_GREEN);
+    bluePin = statusPin(GPIO_PIN_LED_BLUE);
+    _pin = UNDEF_PIN;
+    if (bluePin != UNDEF_PIN)
     {
-        pinMode(GPIO_PIN_LED_BLUE, OUTPUT);
-        digitalWrite(GPIO_PIN_LED_BLUE, LOW ^ GPIO_LED_BLUE_INVERTED);
-        hasLED = true;
+        pinMode(bluePin, OUTPUT);
+        digitalWrite(bluePin, LOW ^ GPIO_LED_BLUE_INVERTED);
     }
-    if (GPIO_PIN_LED_GREEN != UNDEF_PIN)
+    if (greenPin != UNDEF_PIN)
     {
-        pinMode(GPIO_PIN_LED_GREEN, OUTPUT);
-        digitalWrite(GPIO_PIN_LED_GREEN, HIGH ^ GPIO_LED_GREEN_INVERTED);
-        hasLED = true;
+        pinMode(greenPin, OUTPUT);
+        digitalWrite(greenPin, HIGH ^ GPIO_LED_GREEN_INVERTED);
     }
-    if (GPIO_PIN_LED_RED != UNDEF_PIN)
+    if (redPin != UNDEF_PIN)
     {
-        pinMode(GPIO_PIN_LED_RED, OUTPUT);
-        digitalWrite(GPIO_PIN_LED_RED, LOW ^ GPIO_LED_RED_INVERTED);
-        hasLED = true;
+        pinMode(redPin, OUTPUT);
+        digitalWrite(redPin, LOW ^ GPIO_LED_RED_INVERTED);
     }
-    if (GPIO_PIN_LED_BLUE != UNDEF_PIN && GPIO_PIN_LED_GREEN != UNDEF_PIN && GPIO_PIN_LED_RED != UNDEF_PIN)
+    const bool both = bluePin != UNDEF_PIN && greenPin != UNDEF_PIN;
+    hasRGBLeds = both && redPin != UNDEF_PIN;
+    hasGBLeds = both && redPin == UNDEF_PIN;
+    if (hasRGBLeds)
     {
-        hasRGBLeds = true;
-        digitalWrite(GPIO_PIN_LED_GREEN, LOW);
-        digitalWrite(GPIO_PIN_LED_RED, HIGH);
-        digitalWrite(GPIO_PIN_LED_BLUE, LOW);
+        digitalWrite(greenPin, LOW);
+        digitalWrite(redPin, HIGH);
+        digitalWrite(bluePin, LOW);
     }
-    else if (GPIO_PIN_LED_BLUE != UNDEF_PIN && GPIO_PIN_LED_GREEN != UNDEF_PIN && GPIO_PIN_LED_RED == UNDEF_PIN)
-    {
-        hasGBLeds = true;
-    }
-    return hasLED || hasRGBLeds || hasGBLeds;
+    return redPin != UNDEF_PIN || greenPin != UNDEF_PIN || bluePin != UNDEF_PIN;
 }
 
 static int timeout()
@@ -96,20 +104,20 @@ static void setPowerLEDs()
         switch (POWERMGNT::currPower())
         {
         case PWR_250mW:
-            digitalWrite(GPIO_PIN_LED_BLUE, HIGH);
-            digitalWrite(GPIO_PIN_LED_GREEN, HIGH);
+            digitalWrite(bluePin, HIGH);
+            digitalWrite(greenPin, HIGH);
             break;
         case PWR_500mW:
-            digitalWrite(GPIO_PIN_LED_BLUE, LOW);
-            digitalWrite(GPIO_PIN_LED_GREEN, HIGH);
+            digitalWrite(bluePin, LOW);
+            digitalWrite(greenPin, HIGH);
             break;
         case PWR_10mW:
         case PWR_25mW:
         case PWR_50mW:
         case PWR_100mW:
         default:
-            digitalWrite(GPIO_PIN_LED_BLUE, HIGH);
-            digitalWrite(GPIO_PIN_LED_GREEN, LOW);
+            digitalWrite(bluePin, HIGH);
+            digitalWrite(greenPin, LOW);
             break;
         }
     }
@@ -121,9 +129,9 @@ static int event()
     #if defined(TARGET_TX)
         setPowerLEDs();
     #else
-        if (InBindingMode && connectionState < MODE_STATES && GPIO_PIN_LED_RED != UNDEF_PIN)
+        if (InBindingMode && connectionState < MODE_STATES && redPin != UNDEF_PIN)
         {
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_BINDING, sizeof(LEDSEQ_BINDING));
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_BINDING, sizeof(LEDSEQ_BINDING));
         }
     #endif
     switch (connectionState)
@@ -131,85 +139,85 @@ static int event()
     case connected:
         if (hasRGBLeds)
         {
-            digitalWrite(GPIO_PIN_LED_GREEN, HIGH);
-            digitalWrite(GPIO_PIN_LED_RED, LOW);
-            digitalWrite(GPIO_PIN_LED_BLUE, LOW);
+            digitalWrite(greenPin, HIGH);
+            digitalWrite(redPin, LOW);
+            digitalWrite(bluePin, LOW);
         }
-        else if (GPIO_PIN_LED_GREEN != UNDEF_PIN)
+        else if (greenPin != UNDEF_PIN)
         {
-            digitalWrite(GPIO_PIN_LED_GREEN, HIGH ^ GPIO_LED_GREEN_INVERTED);
+            digitalWrite(greenPin, HIGH ^ GPIO_LED_GREEN_INVERTED);
         }
-        if (GPIO_PIN_LED_RED != UNDEF_PIN)
+        if (redPin != UNDEF_PIN)
         {
             if (!connectionHasModelMatch || !teamraceHasModelMatch)
             {
-                return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_MODEL_MISMATCH, sizeof(LEDSEQ_MODEL_MISMATCH));
+                return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_MODEL_MISMATCH, sizeof(LEDSEQ_MODEL_MISMATCH));
             }
             else if (!hasRGBLeds)
             {
-                digitalWrite(GPIO_PIN_LED_RED, HIGH ^ GPIO_LED_RED_INVERTED); // turn on led
+                digitalWrite(redPin, HIGH ^ GPIO_LED_RED_INVERTED); // turn on led
             }
         }
         return DURATION_NEVER;
     case disconnected:
         if (hasRGBLeds)
         {
-            digitalWrite(GPIO_PIN_LED_GREEN, LOW);
-            digitalWrite(GPIO_PIN_LED_BLUE, LOW);
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_DISCONNECTED, sizeof(LEDSEQ_DISCONNECTED));
+            digitalWrite(greenPin, LOW);
+            digitalWrite(bluePin, LOW);
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_DISCONNECTED, sizeof(LEDSEQ_DISCONNECTED));
         }
-        else if (GPIO_PIN_LED_GREEN != UNDEF_PIN && GPIO_PIN_LED_RED != UNDEF_PIN)
+        else if (greenPin != UNDEF_PIN && redPin != UNDEF_PIN)
         {
-            digitalWrite(GPIO_PIN_LED_GREEN, LOW ^ GPIO_LED_GREEN_INVERTED);
-            digitalWrite(GPIO_PIN_LED_RED, LOW ^ GPIO_LED_RED_INVERTED);
+            digitalWrite(greenPin, LOW ^ GPIO_LED_GREEN_INVERTED);
+            digitalWrite(redPin, LOW ^ GPIO_LED_RED_INVERTED);
         }
-        else if (GPIO_PIN_LED_RED != UNDEF_PIN)
+        else if (redPin != UNDEF_PIN)
         {
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_DISCONNECTED, sizeof(LEDSEQ_DISCONNECTED));
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_DISCONNECTED, sizeof(LEDSEQ_DISCONNECTED));
         }
-        else if (GPIO_PIN_LED_GREEN != UNDEF_PIN)
+        else if (greenPin != UNDEF_PIN)
         {
-            return flashLED(GPIO_PIN_LED_GREEN, GPIO_LED_GREEN_INVERTED, LEDSEQ_DISCONNECTED, sizeof(LEDSEQ_DISCONNECTED));
+            return flashLED(greenPin, GPIO_LED_GREEN_INVERTED, LEDSEQ_DISCONNECTED, sizeof(LEDSEQ_DISCONNECTED));
         }
         return DURATION_NEVER;
     case wifiUpdate:
         if (hasRGBLeds)
         {
-            digitalWrite(GPIO_PIN_LED_GREEN, LOW);
-            digitalWrite(GPIO_PIN_LED_RED, LOW);
-            return flashLED(GPIO_PIN_LED_BLUE, GPIO_LED_BLUE_INVERTED, LEDSEQ_WIFI_UPDATE, sizeof(LEDSEQ_WIFI_UPDATE));
+            digitalWrite(greenPin, LOW);
+            digitalWrite(redPin, LOW);
+            return flashLED(bluePin, GPIO_LED_BLUE_INVERTED, LEDSEQ_WIFI_UPDATE, sizeof(LEDSEQ_WIFI_UPDATE));
         }
-        else if (GPIO_PIN_LED_RED != UNDEF_PIN)
+        else if (redPin != UNDEF_PIN)
         {
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_WIFI_UPDATE, sizeof(LEDSEQ_WIFI_UPDATE));
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_WIFI_UPDATE, sizeof(LEDSEQ_WIFI_UPDATE));
         }
         return DURATION_NEVER;
     case radioFailed:
         if (hasRGBLeds)
         {
-            digitalWrite(GPIO_PIN_LED_GREEN, LOW);
-            digitalWrite(GPIO_PIN_LED_BLUE, LOW);
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_RADIO_FAILED, sizeof(LEDSEQ_RADIO_FAILED));
+            digitalWrite(greenPin, LOW);
+            digitalWrite(bluePin, LOW);
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_RADIO_FAILED, sizeof(LEDSEQ_RADIO_FAILED));
         }
-        else if (GPIO_PIN_LED_GREEN != UNDEF_PIN)
+        else if (greenPin != UNDEF_PIN)
         {
-            digitalWrite(GPIO_PIN_LED_GREEN, LOW ^ GPIO_LED_GREEN_INVERTED);
+            digitalWrite(greenPin, LOW ^ GPIO_LED_GREEN_INVERTED);
         }
-        if (GPIO_PIN_LED_RED != UNDEF_PIN)
+        if (redPin != UNDEF_PIN)
         {
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_RADIO_FAILED, sizeof(LEDSEQ_RADIO_FAILED));
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_RADIO_FAILED, sizeof(LEDSEQ_RADIO_FAILED));
         }
         return DURATION_NEVER;
     case noCrossfire:
-        if (GPIO_PIN_LED_RED != UNDEF_PIN)
+        if (redPin != UNDEF_PIN)
         {
             // technically nocrossfire is {10,100} but {20,100} is close enough
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_RADIO_FAILED, sizeof(LEDSEQ_RADIO_FAILED));
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_RADIO_FAILED, sizeof(LEDSEQ_RADIO_FAILED));
         }
     case serialUpdate:
-        if (GPIO_PIN_LED_RED != UNDEF_PIN)
+        if (redPin != UNDEF_PIN)
         {
-            return flashLED(GPIO_PIN_LED_RED, GPIO_LED_RED_INVERTED, LEDSEQ_UPDATE, sizeof(LEDSEQ_UPDATE));
+            return flashLED(redPin, GPIO_LED_RED_INVERTED, LEDSEQ_UPDATE, sizeof(LEDSEQ_UPDATE));
         }
     default:
         return DURATION_NEVER;
