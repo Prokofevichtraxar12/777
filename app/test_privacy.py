@@ -181,8 +181,13 @@ class OfflineTest(unittest.TestCase):
             page._label.insert(0, "example")
             page._phrase.insert(0, PHRASE)
             page._add()
+            catalog = app.pages["devices"]
+            self.assertEqual(catalog.key.cget("values"), ["example"])
+            catalog._pick_key("example")
             link = app.pages["link"]
             link.save()
+            app._show("devices")
+            self.assertEqual(catalog.key.get(), "example")
             self.assertNotIn("binding_phrase", app.cfg)
             self.assertNotIn(PHRASE, (self.root / "settings.json").read_text(encoding="utf-8"))
             self.assertTrue(app._ensure_config())
@@ -219,6 +224,8 @@ class OfflineTest(unittest.TestCase):
             self.assertFalse(app.vault.is_open)
             self.assertFalse(app._queue)
             self.assertEqual(link.key_preview.cget("text"), "")
+            self.assertNotIn("example", catalog.key.cget("values"))
+            self.assertNotEqual(catalog.key.get(), "example")
             self.assertFalse(app._ensure_config())
 
 
