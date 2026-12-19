@@ -14,6 +14,13 @@ define = ""
 target_name = env.get('PIOENV', '').upper()
 
 isRX = True if '_RX_' in target_name else False
+generic = os.environ.get("ZARNITSA_GENERIC_BUILD") == "1"
+os.environ.pop("ZARNITSA_BINDING_ID", None)
+env.get("ENV", {}).pop("ZARNITSA_BINDING_ID", None)
+
+def check_generic_flag(flag):
+    if generic and re.search(r"-D\s*(?:MY_BINDING_PHRASE|MY_UID|UID_OBF_SALT|HOME_WIFI_\w+)\b", flag):
+        raise ValueError("Remove manual binding and WiFi credentials before building in Zarnitsa")
 
 def print_error(error):
     time.sleep(1)
@@ -45,16 +52,17 @@ def uid_keystream(salt):
         stream.append((seed ^ salt[4 + (i % 2)]) & 0xFF)
     return stream
 
-def obfuscate_uid(uid):
-    # The bind UID travels inside the options JSON appended to firmware.bin.
-    # Obfuscation is not encryption: treat the entire image as private.
+def new_uid_mask():
+    # This public mask is not an encryption key.
     global build_flags
     salt = [b for b in os.urandom(6)]
-    stream = uid_keystream(salt)
     build_flags = [f for f in build_flags if not f.startswith("-DUID_OBF_SALT=")]
     build_flags.append("-DUID_OBF_SALT=" + ",".join(str(b) for b in salt))
+    return uid_keystream(salt)
+
+def obfuscate_uid(uid):
     json_flags['uid-obf'] = True
-    return [u ^ k for u, k in zip(uid, stream)]
+    return [u ^ k for u, k in zip(uid, new_uid_mask())]
 
 def process_json_flag(define):
     parts = re.search(r"-D(.*)\s*=\s*(.*)$", define)
@@ -103,10 +111,16 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DHOME_WIFI_PASSWORD=" + string_to_ascii(parts.group(2))
-        if "AUTO_TUNE=" in define:
-            parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
-            if parts and parts.group(2):
-                define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(2))
+        if define == "!-DAUTO_TUNE" or define.startswith("-DAUTO_TUNE="):
+            # A valueless !-D must remove the *whole* ASCII list, not just
+            # the macro name. The last profile wins over user_defines.txt.
+            build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DAUTO_TUNE"]
+            if define == "!-DAUTO_TUNE":
+                return
+            parts = re.fullmatch(r'-DAUTO_TUNE="(\d+(?:,\d+){4})"', define)
+            if not parts:
+                raise ValueError('Expected -DAUTO_TUNE="ch,min1,max1,min2,max2"')
+            define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(1))
         if "RELAY=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
@@ -133,6 +147,8 @@ def parse_flags(path):
         with open(path, "r") as _f:
             for define in _f:
                 define = define.strip()
+                if not define.startswith("#"):
+                    check_generic_flag(define)
                 process_build_flag(define)
                 process_json_flag(define)
 
@@ -174,17 +190,17 @@ def cleanDefaultProductForTarget(target_name: str) -> None:
 json_flags['flash-discriminator'] = randint(1,2**32-1)
 json_flags['wifi-on-interval'] = -1
 
+for flag in build_flags:
+    check_generic_flag(flag)
 process_flags("user_defines.txt")
 process_flags("super_defines.txt") # allow secret super_defines to override user_defines
 if "-DZARNITSA_VAULT_BINDING" in build_flags:
     build_flags.remove("-DZARNITSA_VAULT_BINDING")
-    binding_id = os.environ.pop("ZARNITSA_BINDING_ID", "")
-    env.get("ENV", {}).pop("ZARNITSA_BINDING_ID", None)
-    if not env.GetOption("clean"):
-        if not re.fullmatch(r"[0-9a-f]{12}", binding_id):
-            raise ValueError("Open the Zarnitsa vault and build from the desktop app")
-        json_flags["uid"] = obfuscate_uid(bytes.fromhex(binding_id))
-    del binding_id
+    if not generic:
+        print("Generic build: vault binding is applied only by the Zarnitsa desktop app.")
+if generic:
+    # No vault input in PlatformIO. Replaced in RAM by the desktop sealing step.
+    json_flags["zarnitsa-mask"] = new_uid_mask()
 version_to_env()
 build_flags.append("-DLATEST_COMMIT=" + get_git_sha())
 build_flags.append("-DLATEST_VERSION=" + get_version())

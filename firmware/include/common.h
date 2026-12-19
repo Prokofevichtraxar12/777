@@ -111,6 +111,11 @@ typedef enum : uint8_t
     RATE_FSK_2G4_500HZ_DVDA,
     RATE_FSK_2G4_1000HZ,
 
+    // Private SYNC identifiers; do not alias an existing ExpressLRS rate.
+    RATE_ZARNITSA_24HZ = 40,
+    RATE_ZARNITSA_14HZ,
+    RATE_ZARNITSA_7HZ,
+
     RATE_LORA_DUAL_100HZ_8CH = 100,
     RATE_LORA_DUAL_150HZ,
 } expresslrs_RFrates_e;
@@ -285,8 +290,14 @@ extern SX127xDriver Radio;
 extern LR1121Driver Radio;
 
 #elif defined(RADIO_SX128X)
+#if defined(ZARNITSA_SLOW_LINK)
+#define RATE_MAX 3
+// Same LoRa PHY; binding itself keeps the stock 20 ms period.
+#define RATE_BINDING RATE_ZARNITSA_24HZ
+#else
 #define RATE_MAX 10     // 2xFLRC + 2xDVDA + 4xLoRa + 2xFullRes
 #define RATE_BINDING RATE_LORA_2G4_50HZ
+#endif
 
 extern SX1280Driver Radio;
 #endif

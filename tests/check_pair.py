@@ -1,0 +1,66 @@
+"""Check actual target layouts and optionally seal a generic build in a temporary directory."""
+import argparse
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+HW = ROOT / "firmware/hardware"
+sys.path[:0] = [str(ROOT / "flasher"), str(ROOT / "firmware/python")]
+import milflasher
+from UnifiedConfiguration import findFirmwareEnd
+
+
+def check(board, image, private=False):
+    targets = json.loads((HW / "targets.json").read_text(encoding="utf-8"))
+    for part in board["target"].split("."):
+        targets = targets[part]
+    end = findFirmwareEnd(io.BytesIO(image))
+    assert targets["firmware"] == board["pio_env"].split("_via_")[0]
+    assert b"\xbe\xef\xca\xfe" + targets["firmware"].upper().encode() + b"\0" in image[:end]
+    assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
+    assert image[end + 128:end + 144].rstrip(b"\0").decode() == targets["lua_name"]
+    options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
+    assert not options.keys() & {"wifi-password", "wifi-ssid", "zarnitsa-mask"}
+    assert ("uid" in options) == private and bool(options.get("uid-obf")) == private
+    role = "TX" if board["platform"] == "esp32" else "RX"
+    if role == "TX":
+        assert b"7Hz;14Hz;24Hz\0" in image[:end]
+    layout = json.loads((HW / role / targets["layout_file"]).read_text(encoding="utf-8"))
+    layout.update(targets.get("overlay", {}))
+    assert json.loads(image[end + 656:end + 2704].rstrip(b"\0")) == layout
+    print(f"{board['description']}: {len(image)} bytes, layout and options OK")
+    return options
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=Path(milflasher.OUT_DIR))
+    parser.add_argument("--seal", action="store_true", help="test .pio images from build --generic")
+    args = parser.parse_args()
+    if not __debug__:
+        parser.error("Run without -O to enable assertions")
+    test_uid = os.urandom(6)
+    for preset, board in milflasher.PRESETS.items():
+        if not args.seal:
+            check(board, (args.out / (preset + ".bin")).read_bytes())
+            continue
+        import private_firmware
+        folder = Path(milflasher.build_dir(preset))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / (preset + ".znfw")
+            key = os.urandom(32)
+            source = (folder / "firmware.bin").read_bytes()
+            offset = findFirmwareEnd(io.BytesIO(source)) + 144
+            generic = json.loads(source[offset:offset + 512].rstrip(b"\0"))
+            private_firmware.seal(path, board, folder, key, test_uid)
+            opts = check(board, private_firmware.unseal(path, board, key)["firmware.bin"], private=True)
+            assert opts["uid"] == [u ^ m for u, m in zip(test_uid, generic["zarnitsa-mask"])]
+            assert (folder / "firmware.bin").read_bytes() == source
+
+
+if __name__ == "__main__":
+    main()

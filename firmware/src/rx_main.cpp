@@ -169,6 +169,9 @@ bool doStartTimer = false;
 ///////////////////////////////////////////////
 
 static bool alreadyTLMresp = false;
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+static bool lastPacketWasTelemetry = false;
+#endif
 
 //////////////////////////////////////////////////////////////
 
@@ -311,6 +314,10 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
     bool invertIQ = bindMode || (UID[5] & 0x01);
 
     uint32_t interval = ModParams->interval;
+#if defined(ZARNITSA_SLOW_LINK)
+    if (bindMode)
+        interval = Zarnitsa::bindingUs;
+#endif
 #if defined(DEBUG_FREQ_CORRECTION) && defined(RADIO_SX128X)
     interval = interval * 12 / 10; // increase the packet interval by 20% to allow adding packet header
 #endif
@@ -366,9 +373,8 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
 
 static void ICACHE_RAM_ATTR HandleFHSS()
 {
-    uint8_t modresultFHSS = OtaNonce % ExpressLRS_currAirRate_Modparams->FHSShopInterval;
-
-    if ((ExpressLRS_currAirRate_Modparams->FHSShopInterval == 0) || InBindingMode || (modresultFHSS != 0) || (connectionState == disconnected))
+    const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
+    if (!interval || InBindingMode || (OtaNonce % interval != 0) || (connectionState == disconnected))
     {
         return;
     }
@@ -469,7 +475,9 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     // ESP requires word aligned buffer
     WORD_ALIGNED_ATTR OTA_Packet_s otaPkt = {0};
     WORD_ALIGNED_ATTR OTA_Packet_s otaPktGemini = {0};
+#if !defined(ZARNITSA_SLOW_LINK)
     alreadyTLMresp = true;
+#endif
     bool sendGeminiBuffer = false;
 
     bool tlmQueued = false;
@@ -484,7 +492,8 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
-    if (AutoTune_RxGetTelemetry(&autoTunePkt))
+    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+        AutoTune_RxGetTelemetry(&autoTunePkt))
     {
         // Send the AUTO_TUNE sub-band mask instead of a LinkStats packet;
         // the LINKSTATS/DATA rotation is left undisturbed for the next slot
@@ -673,6 +682,16 @@ void ICACHE_RAM_ATTR updatePhaseLock()
 
 void ICACHE_RAM_ATTR HWtimerCallbackTick() // this is 180 out of phase with the other callback, occurs mid-packet reception
 {
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+    // On these profiles Tick is in the quiet part of the *next* hop.
+    // Discard a displaced tick rather than measure our own reply or uplink.
+    if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport)
+    {
+        const uint32_t sinceTock = micros() - PFDloop.getIntEventTime();
+        if (Zarnitsa::quietWindow(sinceTock, ExpressLRS_currAirRate_Modparams->interval))
+            AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
+    }
+#endif
     if (ExpressLRS_currAirRate_Modparams->numOfSends == 1)
     {
         // Save the LQ value before the inc() reduces it by 1
@@ -805,8 +824,9 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     sendImmediateRC();
 
 #if defined(AUTO_TUNE)
-    // Account this slot against the sub-band it was received on
-    AutoTune_RxSlot(LQCalc.currentIsSet());
+    // Tick clears alreadyTLMresp and leaves the LQ bit unchanged for a
+    // downlink. Remember the previous Tock's decision across that Tick.
+    AutoTune_RxSlot(LQCalc.currentIsSet(), lastPacketWasTelemetry);
 #endif
 
     OtaNonce++;
@@ -816,11 +836,18 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     updatePhaseLock();
 
     #if defined(DEBUG_RX_SCOREBOARD)
-    static bool lastPacketWasTelemetry = false;
     if (!LQCalc.currentIsSet() && !lastPacketWasTelemetry)
         DBGW(lastPacketCrcError ? '.' : '_');
     lastPacketCrcError = false;
+    #endif
+    #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+#if defined(ZARNITSA_SLOW_LINK)
+    // A reply is inside the gap, never a replacement for an uplink.
+    lastPacketWasTelemetry = false;
+    UNUSED(tlmSent);
+#else
     lastPacketWasTelemetry = tlmSent;
+#endif
     #else
     UNUSED(tlmSent);
     #endif
@@ -847,7 +874,9 @@ void LostConnection(bool resumeRx)
     {
         if (hwTimer::running)
         {
+#if !defined(ZARNITSA_SLOW_LINK)
             while(micros() - PFDloop.getIntEventTime() > 250); // time it just after the tock()
+#endif
             hwTimer::stop();
         }
         SetRFLinkRate(ExpressLRS_nextAirRateIndex, false); // also sets to initialFreq
@@ -861,6 +890,12 @@ void LostConnection(bool resumeRx)
 
 void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 {
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+    lastPacketWasTelemetry = false;
+#endif
+#if defined(AUTO_TUNE)
+    AutoTune_ResetLink();
+#endif
     PFDloop.reset();
     setConnectionState(tentative);
     connectionHasModelMatch = false;
@@ -873,8 +908,11 @@ void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
     SnrMean.reset();
     RFmodeLastCycled = now; // give another 3 sec for lock to occur
 
-    // Use this rate as the initial rate next time if we connected on it
+#if !defined(ZARNITSA_SLOW_LINK)
+    // The slow profiles all acquire on the same PHY. Persisting a different
+    // initial index here would force a disconnect on the next config commit.
     config.SetRateInitialIdx(ExpressLRS_nextAirRateIndex);
+#endif
     // And stop counting toward binding mode
     if (config.GetPowerOnCounter() != 0)
     {
@@ -950,8 +988,6 @@ void ICACHE_RAM_ATTR OnELRSBindMSP(uint8_t* newUid4)
     {
         UID[i + 2] = newUid4[i];
     }
-
-    DBGLN("New UID = %u, %u, %u, %u, %u, %u", UID[0], UID[1], UID[2], UID[3], UID[4], UID[5]);
 
     // Set new UID in eeprom
     // EEPROM commit will happen on the main thread in ExitBindingMode()
@@ -1061,6 +1097,23 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
         return false;
     }
 
+#if defined(ZARNITSA_SLOW_LINK)
+    if (proposedRateIdx != ExpressLRS_currAirRate_Modparams->index)
+    {
+        if (connectionState == connected && isArmed)
+            return false;
+        if (connectionState == disconnected && !hwTimer::running && !InBindingMode)
+        {
+            // Same PHY, SYNC already decoded. Set the period before starting
+            // the timer instead of throwing away this rendezvous.
+            ExpressLRS_currAirRate_Modparams = get_elrs_airRateConfig(proposedRateIdx);
+            ExpressLRS_currAirRate_RFperfParams = get_elrs_RFperfParams(proposedRateIdx);
+            hwTimer::updateInterval(ExpressLRS_currAirRate_Modparams->interval);
+            telemBurstValid = false;
+        }
+    }
+#endif
+
     LastSyncPacket = now;
 #if defined(DEBUG_RX_SCOREBOARD)
     DBGW('s');
@@ -1105,7 +1158,7 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     // modelId = 0xff indicates modelMatch is disabled, the XOR does nothing in that case
     uint8_t modelXor = (~config.GetModelId()) & MODELMATCH_MASK;
     bool modelMatched = otaSync->UID5 == (UID[5] ^ modelXor);
-    DBGVLN("MM %u=%u %d", otaSync->UID5, UID[5], modelMatched);
+    DBGVLN("MM %d", modelMatched);
 
     if (connectionState == disconnected
         || OtaNonce != otaSync->nonce
@@ -1152,7 +1205,13 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     // For rates where the TOA is longer than half the packet period schedule the TOCK for rougly 1x TOA before
     // the TX's end of the period so telemetry is received by the TX in the correct period. For all others,
     // schedule TOCK to be PACKET_TO_TOCK_SLACK (us) after RX packet reception.
+#if defined(ZARNITSA_SLOW_LINK)
+    // A late TOCK would put Tick *after* the next RX_DONE at 7 and 14 Hz,
+    // making LQCalc treat valid frames as duplicates. Reply in the idle gap.
+    constexpr int32_t slack = Zarnitsa::replyDelayUs;
+#else
     int32_t slack = std::max(ExpressLRS_currAirRate_Modparams->interval - 2 * ExpressLRS_currAirRate_RFperfParams->TOA, (int32_t)PACKET_TO_TOCK_SLACK);
+#endif
     PFDloop.extEvent(beginProcessing + slack);
 
     doStartTimer = false;
@@ -1182,6 +1241,11 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     case PACKET_TYPE_DATA:
         ProcessRfPacket_DataUl(otaPktPtr);
         break;
+#if defined(AUTO_TUNE)
+    case PACKET_TYPE_AUTOTUNE:
+        AutoTune_RxConfirm(OtaIsFullRes ? &otaPktPtr->full.autotune.autotune : &otaPktPtr->std.autotune);
+        break;
+#endif
     default:
         break;
     }
@@ -1591,8 +1655,7 @@ static void setupBindingFromConfig()
         memcpy(UID, config.GetUID(), UID_LEN);
     }
 
-    DBGLN("UID=(%u, %u, %u, %u, %u, %u) ModelId=%u",
-        UID[0], UID[1], UID[2], UID[3], UID[4], UID[5], config.GetModelId());
+    DBGLN("ModelId=%u", config.GetModelId());
 
     OtaUpdateCrcInitFromUid();
 }
@@ -1640,7 +1703,8 @@ static void updateTelemetryBurst()
         return;
     telemBurstValid = true;
 
-    uint16_t hz = 1000000 / ExpressLRS_currAirRate_Modparams->interval;
+    const uint32_t period = ExpressLRS_currAirRate_Modparams->interval;
+    uint16_t hz = (1000000U + period / 2) / period;
     telemetryBurstMax = TLMBurstMaxForRateRatio(hz, ExpressLRS_currTlmDenom);
 
     // Notify the sender to adjust its expected throughput
@@ -1652,6 +1716,10 @@ static void updateTelemetryBurst()
  */
 static void cycleRfMode(unsigned long now)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    // All three rates share the same rendezvous waveform.
+    return;
+#endif
     if (connectionState == connected || connectionState == wifiUpdate || InBindingMode)
         return;
 
@@ -1744,6 +1812,11 @@ static void ExitBindingMode()
     // Do this last as LostConnection() will wait for a tock that never comes
     // if we're in binding mode
     InBindingMode = false;
+#if defined(ZARNITSA_SLOW_LINK)
+    // There is no rate scanner to restart the radio after a bind.
+    SetRFLinkRate(Zarnitsa::defaultRate, false);
+    Radio.RXnb();
+#endif
     DBGLN("Exiting binding mode");
     devicesTriggerEvent(EVENT_EXIT_BIND_MODE);
 }
@@ -2192,7 +2265,8 @@ void loop()
     checkGeminiMode();
     DynamicPower_UpdateRx(false);
 #if defined(AUTO_TUNE)
-    AutoTune_RxUpdate(now);
+    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode)
+        AutoTune_RxUpdate(now);
 #endif
 #if defined(RELAY)
     Relay_Update(now);
