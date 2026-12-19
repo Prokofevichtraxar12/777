@@ -13,6 +13,7 @@
 #endif
 bool ZarnitsaGetRadioOverride(uint16_t *values);
 #include "../firmware/lib/WIFI/WebOptions.h"
+#include "../firmware/lib/OPTIONS/binding_options.h"
 
 static ZarnitsaRadio::Values boot;
 static bool hasOverride;
@@ -41,6 +42,12 @@ static void check(const char *input, bool valid)
 
 int main()
 {
+    assert(BindingOptions::validUid(parse(R"({"uid":[0,1,2,3,4,255],"uid-obf":true})")));
+    assert(BindingOptions::validUid(parse(R"({"uid":[0,1,2,3,4,5],"uid-obf":true,"uid-salt":[5,4,3,2,1,0]})")));
+    assert(!BindingOptions::validUid(parse(R"({"uid":[0,1,2,3]})")));
+    assert(!BindingOptions::validUid(parse(R"({"uid":[0,1,2,3,4,5,6]})")));
+    assert(!BindingOptions::validUid(parse(R"({"uid":[0,1,2,3,4,256]})")));
+    assert(!BindingOptions::validUid(parse(R"({"uid":[0,1,2,3,4,5],"uid-obf":true,"uid-salt":[0]})")));
     for (unsigned ch = 0; ch < 20; ++ch)
         check(("[" + std::to_string(ch) + ",2400,2480,0,0,0,0]").c_str(),
               !ch || (ch >= 6 && ch <= 12) || ch == 17);

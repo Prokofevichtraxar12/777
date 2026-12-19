@@ -37,6 +37,7 @@ char device_name[] = DEVICE_NAME;
 firmware_options_t firmwareOptions;
 #else
 #include <ArduinoJson.h>
+#include "binding_options.h"
 #include <StreamString.h>
 #include <LittleFS.h>
 #if defined(PLATFORM_ESP32)
@@ -148,8 +149,12 @@ bool storePrivateOptions(const String &options)
     // Persist with the UID masked; the in-RAM cache keeps the decoded copy.
     JsonDocument doc;
     String encoded = options;
-    if (!deserializeJson(doc, options) && doc["uid"].is<JsonArray>())
+    if (deserializeJson(doc, options))
+        return false;
+    if (!doc["uid"].isNull())
     {
+        if (!BindingOptions::validUid(doc))
+            return false;
         maskUidInDoc(doc);
         encoded.clear();
         if (serializeJson(doc, encoded) == 0)
@@ -287,7 +292,7 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
         doc = spiffsDoc;
     }
 
-    if (doc["uid"].is<JsonArray>())
+    if (BindingOptions::validUid(doc))
     {
         copyArray(doc["uid"], firmwareOptions.uid, sizeof(firmwareOptions.uid));
         if (doc["uid-obf"] | false)
