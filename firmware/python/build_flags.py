@@ -28,7 +28,7 @@ def check_generic_flag(flag):
 def print_error(error):
     time.sleep(1)
     sys.stdout.write("\n\n\033[47;31m%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n")
-    sys.stdout.write("\033[47;31m!!!             ExpressLRS Warning Below             !!!\n")
+    sys.stdout.write("\033[47;31m!!!              Zarnitsa build warning              !!!\n")
     sys.stdout.write("\033[47;31m%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n")
     sys.stdout.write("\033[47;30m  %s \n" % error)
     sys.stdout.write("\033[47;31m%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n\n\n")
@@ -156,6 +156,16 @@ def check_radio_ranges():
 def process_build_flag(define):
     global auto_channel, switch_code, fast_mask
     if define.startswith("-D") or define.startswith("!-D"):
+        # Desktop overrides must replace a whole definition. Removing only
+        # "-DFOO" from "-DFOO=..." leaves a bare "=..." compiler argument.
+        option = re.fullmatch(r'(!?)-D(RELAY|FAILSAFE|TX_POWER|DISCONNECT_TIMEOUT_SEC|DEVICE_NAME|BINDING_RATE)(?:=.*)?', define)
+        if option:
+            name = "-D" + option[2]
+            build_flags[:] = [f for f in build_flags if f.partition("=")[0] != name]
+            if option[1]:
+                if option[2] == "DEVICE_NAME":
+                    env.pop("DEVICE_NAME", None)
+                return
         # Only process_json_flag needs the phrase. Do not pass it or the
         # derived identifier to the compiler, build cache or console.
         if "MY_BINDING_PHRASE" in define:
@@ -190,8 +200,6 @@ def process_build_flag(define):
                 raise ValueError("ZN_FAST_MASK: at most four bits for CH6..12")
             fast_mask = int(parts[1])
             define = f"-DZN_FAST_MASK={fast_mask}"
-        if define.startswith("-DBINDING_RATE="):
-            build_flags[:] = [f for f in build_flags if not f.startswith("-DBINDING_RATE=")]
         if define == "!-DAUTO_TUNE" or define.startswith("-DAUTO_TUNE="):
             # A valueless !-D must remove the *whole* ASCII list, not just
             # the macro name. The last profile wins over user_defines.txt.
@@ -269,7 +277,10 @@ def condense_flags():
 
 def version_to_env():
     ver = elrs_helpers.get_git_version()
-    env.Append(GIT_SHA = ver['sha'], GIT_VERSION= ver['version'])
+    # Branch names are not firmware versions. Keep the separate commit ID
+    # for matching images and diagnostics. Monochrome CRSF uses ASCII.
+    version = "Zarnitsa 1" if "-DZARNITSA_RATES" in build_flags else ver['version']
+    env.Append(GIT_SHA=ver['sha'], GIT_VERSION=version)
 
 def string_to_ascii(str):
     return ",".join(["%s" % ord(char) for char in str])
@@ -290,7 +301,10 @@ json_flags['wifi-on-interval'] = -1
 for flag in build_flags:
     check_generic_flag(flag)
 process_flags("user_defines.txt")
-process_flags("super_defines.txt") # allow secret super_defines to override user_defines
+if target_name != "NATIVE":
+    # Native suites define their own radio; a saved desktop SWITCH profile
+    # requires an SX1280 board target and must not leak into host tests.
+    process_flags("super_defines.txt")
 if "-DZARNITSA_VAULT_BINDING" in build_flags:
     build_flags.remove("-DZARNITSA_VAULT_BINDING")
     if not generic:

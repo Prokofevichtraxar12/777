@@ -23,9 +23,11 @@ class BuildEnv(dict):
         return False
 
 
-def build_flags(profile, extra="", *, metadata=False):
+def build_flags(profile, extra="", *, metadata=False, native=False):
     """Run the real PlatformIO flag parser against the shipped defaults."""
     env = BuildEnv(PIOENV="Unified_ESP32_2400_TX_via_UART", BUILD_FLAGS=["-DZARNITSA_RATES"])
+    if native:
+        env.update(PIOENV="native", BUILD_FLAGS=[])
     with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
         os.symlink(ROOT / "firmware/user_defines.txt", "user_defines.txt")
         overrides = config_gen.render(profile) if profile is not None else ""
@@ -40,6 +42,16 @@ def build_flags(profile, extra="", *, metadata=False):
 class ConfigTest(unittest.TestCase):
     profile = dict(binding_phrase="test", autotune_enabled=True, autotune_channel=17,
                    band1_min=2400, band1_max=2442, band2_min=2457, band2_max=2480)
+
+    def test_desktop_overrides_and_native_isolation(self):
+        flags = build_flags(None, '-DDISCONNECT_TIMEOUT_SEC=30\n-DDISCONNECT_TIMEOUT_SEC=6\n'
+                                  '-DRELAY="0,0,0,8,31,0"\n!-DRELAY\n'
+                                  '-DTX_POWER="12,100,250"\n!-DTX_POWER')
+        self.assertEqual([f for f in flags if f.startswith("-DDISCONNECT_")], ["-DDISCONNECT_TIMEOUT_SEC=6"])
+        self.assertFalse(any(f.startswith(("=", "-DRELAY", "-DTX_POWER")) for f in flags))
+        self.assertIn("-DLATEST_VERSION=" + ",".join(map(str, b"Zarnitsa 1")), flags)
+        self.assertEqual(build_flags(dict(self.profile, dual_enabled=True), native=True),
+                         build_flags(None, native=True))
 
     def test_pair_metadata_matches_effective_profile(self):
         for profile, extra, grid in (
