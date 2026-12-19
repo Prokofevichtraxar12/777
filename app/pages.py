@@ -245,7 +245,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             side="right", padx=8)
         cs_row = ctk.CTkFrame(key_card, fg_color="transparent")
         cs_row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
-        muted(cs_row, "Позывной владельца (водяной знак, до 16 латинских символов):"
+        muted(cs_row, "Позывной в Lua (до 16 символов: латиница, цифры, _ и -):"
               ).pack(side="left")
         self.callsign_var = tk.StringVar(value=cfg.get("callsign", ""))
         entry(cs_row, textvariable=self.callsign_var, width=180).pack(side="right")
@@ -359,10 +359,10 @@ class LinkPage(ctk.CTkScrollableFrame):
         rgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.relay_ch = tk.IntVar(value=cfg.get("relay_led_channel", 8))
         self.relay_pos = tk.IntVar(value=cfg.get("relay_led_pos", 31))
-        labeled_spin(rgrid, "Канал CH6..CH12", self.relay_ch, 1, 16
+        labeled_spin(rgrid, "Канал CH6..CH12", self.relay_ch, 6, 12
                      ).grid(row=0, column=0, sticky="w", pady=3)
         labeled_spin(rgrid, "Позиция (N*10+позиция, 31 = 3-поз., поз.1)",
-                     self.relay_pos, 11, 99).grid(row=1, column=0, sticky="w", pady=3)
+                     self.relay_pos, 21, 99).grid(row=1, column=0, sticky="w", pady=3)
         self.relay_inv = tk.BooleanVar(value=cfg.get("relay_led_mode", 0) == 1)
         ctk.CTkCheckBox(rgrid, text="Инверсия", variable=self.relay_inv,
                         fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
@@ -387,7 +387,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         fgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.fs_ch = tk.IntVar(value=cfg.get("failsafe_channel", 12))
         self.fs_delay = tk.IntVar(value=cfg.get("failsafe_delay_ms", 5000))
-        labeled_spin(fgrid, "Отдельный канал управления CH6..CH12", self.fs_ch, 1, 16
+        labeled_spin(fgrid, "Отдельный канал управления CH6..CH12", self.fs_ch, 6, 12
                      ).grid(row=0, column=0, sticky="w", pady=3)
         labeled_spin(fgrid, "Задержка hold, мс", self.fs_delay, 0, 60000
                      ).grid(row=1, column=0, sticky="w", pady=3)
@@ -418,7 +418,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         tgrid = ctk.CTkFrame(tp, fg_color="transparent")
         tgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.tp_ch = tk.IntVar(value=cfg.get("txpower_channel", 12))
-        labeled_spin(tgrid, "Канал управления CH6..CH16", self.tp_ch, 1, 16
+        labeled_spin(tgrid, "Канал управления CH6..CH16", self.tp_ch, 6, 16
                      ).grid(row=0, column=0, sticky="w", pady=3)
         self.tp_vals = []
         prow = ctk.CTkFrame(tgrid, fg_color="transparent")

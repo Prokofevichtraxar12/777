@@ -5,6 +5,7 @@
 
 import hashlib
 import os
+import re
 import tempfile
 
 SUPER_DEFINES_NAME = "super_defines.txt"
@@ -87,9 +88,10 @@ def validate(cfg):
     if not phrase:
         errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")
     callsign = cfg.get("callsign", "").strip()
-    if callsign and (len(callsign) > 16 or not callsign.isascii() or
-                     not callsign.isprintable() or '"' in callsign):
-        errors.append("Позывной: до 16 латинских символов")
+    if callsign and not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", callsign):
+        errors.append("Позывной: до 16 символов, латиница, цифры, _ и -")
+    if not 0 <= int(cfg.get("disconnect_sec", 0)) <= 600:
+        errors.append("DISCONNECT: таймаут должен быть 0..600 с")
     if cfg.get("autotune_enabled", True):
         ch = int(cfg.get("autotune_channel", 17))
         if not 0 <= ch <= 32:
@@ -132,13 +134,20 @@ def validate(cfg):
             elif len({SYNC_BIN} | _subbands(low, high, narrow)) < 4:
                 errors.append("CUSTOM_FREQ: нужно не менее 4 поддиапазонов вместе с SYNC")
     if cfg.get("relay_enabled"):
-        led_ch = int(cfg.get("relay_led_channel", 0))
-        if not 0 <= led_ch <= 16:
-            errors.append("RELAY: канал LED должен быть 0..16")
+        led_ch = int(cfg.get("relay_led_channel", 8))
+        if not 6 <= led_ch <= 12:
+            errors.append("RELAY: выберите канал LED CH6..CH12")
+        count, position = divmod(int(cfg.get("relay_led_pos", 31)), 10)
+        if not (2 <= count <= 9 and 1 <= position <= count):
+            errors.append("RELAY: неверная позиция LED (например, 31, 32 или 33 для трёх положений)")
+        if int(cfg.get("relay_led_mode", 0)) not in (0, 1):
+            errors.append("RELAY: инверсия должна быть 0 или 1")
     if cfg.get("failsafe_enabled"):
-        fs_ch = int(cfg.get("failsafe_channel", 0))
-        if not 1 <= fs_ch <= 16:
-            errors.append("FAILSAFE: канал управления должен быть 1..16")
+        fs_ch = int(cfg.get("failsafe_channel", 12))
+        if not 6 <= fs_ch <= 12:
+            errors.append("FAILSAFE: выберите канал управления CH6..CH12")
+        if not 0 <= int(cfg.get("failsafe_delay_ms", 5000)) <= 60000:
+            errors.append("FAILSAFE: задержка hold должна быть 0..60000 мс")
         for i in range(1, 5):
             ch = int(cfg.get("fs_ch%d" % i, 0))
             val = int(cfg.get("fs_val%d" % i, 0))
@@ -149,16 +158,17 @@ def validate(cfg):
             if not (-900 <= val <= 900 or 988 <= val <= 2012):
                 errors.append("FAILSAFE: пара %d — значение вне -900..900/988..2012" % i)
     if cfg.get("txpower_enabled"):
-        tp_ch = int(cfg.get("txpower_channel", 0))
-        if not 1 <= tp_ch <= 16:
-            errors.append("TX_POWER: канал управления должен быть 1..16")
+        tp_ch = int(cfg.get("txpower_channel", 12))
+        if not 6 <= tp_ch <= 16:
+            errors.append("TX_POWER: выберите канал управления CH6..CH16")
         values = [int(cfg.get("txpower_p%d" % i, 0)) for i in range(1, 7)]
-        used = 0
-        for i, v in enumerate(values):
-            if v != 0 and used == i:
-                used += 1
+        used = values.index(0) if 0 in values else len(values)
         if used < 2:
             errors.append("TX_POWER: нужно минимум два ненулевых значения подряд")
+        if any(values[used:]):
+            errors.append("TX_POWER: после первого нуля остальные позиции должны быть нулевыми")
+        if any(abs(value) > 10000 for value in values):
+            errors.append("TX_POWER: значение вне диапазона -10000..10000 мВт")
     return errors
 
 
@@ -181,8 +191,10 @@ def render(cfg):
 
     callsign = cfg.get("callsign", "").strip()
     if callsign:
-        # Водяной знак владельца: имя устройства в прошивке (WiFi-сеть, LUA)
+        # Имя устройства в Lua; SSID точки доступа от него не зависит.
         lines.append('-DDEVICE_NAME="%s"\n' % callsign)
+    else:
+        lines.append("!-DDEVICE_NAME\n")
 
     plan, (low, high), (low2, high2, code) = radio_plan(cfg)
     if cfg.get("autotune_enabled", True):
@@ -200,6 +212,8 @@ def render(cfg):
     disconnect = int(cfg.get("disconnect_sec", 0))
     if disconnect > 0:
         lines.append("-DDISCONNECT_TIMEOUT_SEC=%d\n" % disconnect)
+    else:
+        lines.append("!-DDISCONNECT_TIMEOUT_SEC\n")
 
     if cfg.get("relay_enabled"):
         value = "0,0,0,%d,%d,%d" % (
@@ -208,6 +222,8 @@ def render(cfg):
             int(cfg.get("relay_led_mode", 0)),
         )
         lines.append('-DRELAY="%s"\n' % value)
+    else:
+        lines.append("!-DRELAY\n")
 
     if cfg.get("failsafe_enabled"):
         parts = [str(int(cfg.get("failsafe_channel", 12))),
@@ -216,11 +232,15 @@ def render(cfg):
             parts.append(str(int(cfg.get("fs_ch%d" % i, 0))))
             parts.append(str(int(cfg.get("fs_val%d" % i, 0))))
         lines.append('-DFAILSAFE="%s"\n' % ",".join(parts))
+    else:
+        lines.append("!-DFAILSAFE\n")
 
     if cfg.get("txpower_enabled"):
         parts = [str(int(cfg.get("txpower_channel", 12)))]
         parts += [str(int(cfg.get("txpower_p%d" % i, 0))) for i in range(1, 7)]
         lines.append('-DTX_POWER="%s"\n' % ",".join(parts))
+    else:
+        lines.append("!-DTX_POWER\n")
 
     return "".join(lines)
 

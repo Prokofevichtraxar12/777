@@ -285,7 +285,9 @@ class MilStudio(ctk.CTk):
             return False
         try:
             current = self.pages["link"].collect()
-            if config_gen.validate(current) or radio_settings(current) != radio_settings(self.cfg):
+            # Also catch unsaved FAILSAFE, RELAY, power, timeout and callsign edits:
+            # those are build options, not part of the wire profile in zn-link.
+            if config_gen.validate(current) or config_gen.render(current) != config_gen.render(self.cfg):
                 raise ValueError
         except (TypeError, ValueError, tk.TclError):
             self.log("!! Проверьте и сохраните настройки в «Связь» перед сборкой или проверкой пары")
