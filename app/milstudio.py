@@ -286,16 +286,12 @@ class MilStudio(ctk.CTk):
                     bytes.fromhex(config_gen.binding_id(self.vault_phrase(label)))))
             if page is None:
                 continue
-            if page.use_wifi(preset):
-                steps.append(lambda p=preset, ip=page.address(preset):
-                             self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip))
-            else:
-                port = page.selected_port(preset)
-                if not port:
-                    self.log("!! Не выбран COM-порт для " + preset)
-                    return
-                steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
-                             self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase))
+            port = page.selected_port(preset)
+            if not port:
+                self.log("!! Не выбран COM-порт для " + preset)
+                return
+            steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
+                         self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase))
 
         # Store only public choices, never key material or a UID in queued steps.
         self._queue.extend((revision, label, step) for step in steps)

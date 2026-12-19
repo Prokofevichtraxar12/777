@@ -199,7 +199,10 @@ def doConfiguration(file, defines, config, target_name, device_name, rx_as_tx):
     elif not sys.stdin.isatty():
         print('Not running in an interactive shell, leaving the firmware "bare".\n')
         print('The current compile options (user defines) have been included.')
-        print('You will be able to configure the hardware via the web UI on the device.')
+        if target_name and target_name.upper().endswith('_VIA_UART_WIRED'):
+            print('Wired RX: append the hardware profile before flashing. No device web UI.')
+        else:
+            print('You will be able to configure the hardware via the web UI on the device.')
     else:
         config = interactiveProductSelect(targets, target_name)
 

@@ -1,7 +1,6 @@
 """Synthetic ESP images; no PlatformIO, serial port, or network needed."""
 
 import contextlib
-import gzip
 import io
 import json
 import os
@@ -14,7 +13,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from cryptography.exceptions import InvalidTag
 
@@ -43,7 +42,10 @@ def generic_image(board, **options):
     else:
         header = b"\xe9\x02".ljust(4096, b"\0") + b"\xe9\x01".ljust(8, b"\0")
     image = io.BytesIO(header + struct.pack("<II", 0, len(marker)) + marker)
-    defines = {"zarnitsa-mask": MASK, "domain": 0, **options}
+    defines = {"zarnitsa-mask": MASK, "domain": 0}
+    if board.get("wired_rx"):
+        defines.update({"wired-rx": True, "wifi-on-interval": -1})
+    defines.update(options)
     with contextlib.chdir(ROOT / "firmware"):
         unified.doConfiguration(image, json.dumps(defines), board["target"], None, None, None)
     return image.getvalue()
@@ -139,12 +141,11 @@ class FirmwareTest(unittest.TestCase):
             path.write_bytes(data)
             args = SimpleNamespace(action="flash-private", preset="tx12", wifi=False)
             with (patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(material))),
-                  patch.object(private, "_uart") as uart, patch.object(private, "_wifi") as wifi,
+                  patch.object(private, "_uart") as uart,
                   self.assertRaises(SystemExit) as error):
                 private.process(args, board, folder, self.out, cli["uart_args"])
             self.assertEqual(error.exception.code, 3)
             uart.assert_not_called()
-            wifi.assert_not_called()
 
     def test_reject_bad_generic_or_failed_commit(self):
         folder, path = self.prepare("tx12")
@@ -161,30 +162,26 @@ class FirmwareTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), blob)
         self.assertEqual(list(self.out.iterdir()), [path])
 
-    def test_wifi_in_memory_checks_target_and_never_forces(self):
-        image = b"synthetic image"
-        for preset, board in PRESETS.items():
-            session = Mock()
-            info = {"product_name": board["description"],
-                    "target": board["pio_env"].split("_via_")[0].upper()}
-            session.get.return_value.status_code = session.post.return_value.status_code = 200
-            session.get.return_value.json.return_value = {"settings": info}
-            session.post.return_value.json.return_value = {"status": "ok"}
-            with patch("requests.Session") as factory:
-                factory.return_value.__enter__.return_value = session
-                private._wifi("10.0.0.1", board, image)
-                post = session.post.call_args.kwargs
-                data = post["files"]["data"][1]
-                self.assertEqual(gzip.decompress(data) if preset == "sb_nano" else data, image)
-                self.assertFalse(session.trust_env)
-                self.assertFalse(post["allow_redirects"])
-                session.post.return_value.json.return_value = {"status": "mismatch"}
-                with self.assertRaises(ValueError):
-                    private._wifi("10.0.0.1", board, image)
-                info["product_name"] = "wrong board"
-                with self.assertRaises(ValueError):
-                    private._wifi("10.0.0.1", board, image)
-                self.assertEqual(session.post.call_count, 2)
+    def test_reject_wifi_before_build_or_decryption(self):
+        for action, preset in (("all", "sb_nano"), ("flash", "sb_nano"),
+                               ("flash-private", "tx12"), ("flash-private", "sb_nano")):
+            with (patch.object(sys, "argv", ["milflasher", action, preset, "--wifi"]),
+                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error):
+                cli["main"]()
+            self.assertEqual(error.exception.code, 2)
+
+    def test_reject_wireless_nano_including_old_authenticated_container(self):
+        board = PRESETS["sb_nano"]
+        folder, path = self.prepare("sb_nano")
+        previous = dict(board, wired_rx=False)
+        (folder / "firmware.bin").write_bytes(generic_image(previous))
+        private.seal(path, previous, folder, self.key, UID)
+        with self.assertRaises(InvalidTag):
+            private.unseal(path, board, self.key)
+        with self.assertRaises(ValueError):
+            private.seal(path, board, folder, self.key, UID)
+        with (contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit)):
+            cli["check_wired_image"]("sb_nano", '{"wifi-on-interval":-1}')
 
     def test_uart_real_esptool_parser_stops_before_connection(self):
         try:

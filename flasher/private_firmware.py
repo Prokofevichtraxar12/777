@@ -1,8 +1,6 @@
 """Одноразовый процесс приложения. Ни один открытый образ не пишется на диск."""
 
-import gzip
 import io
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -38,6 +36,9 @@ def _personalize(image, board, uid):
             or image[end:end + 128].rstrip(b"\0") != board["description"].encode()):
         raise ValueError("Неверная плата или неполный образ")
     options = json.loads(image[offset:offset + 512].rstrip(b"\0"))
+    if board.get("wired_rx") and (options.get("wired-rx") is not True
+                                  or options.get("wifi-on-interval") != -1):
+        raise ValueError("Соберите Nano заново в проводном профиле")
     mask = options.pop("zarnitsa-mask")
     if (len(uid) != 6 or not isinstance(mask, list) or len(mask) != 6
             or any(type(b) is not int or not 0 <= b <= 255 for b in mask)
@@ -57,7 +58,9 @@ def _names(board):
 
 
 def _aad(board):
-    return MAGIC + board["target"].encode()
+    # Old authenticated RX images may still contain the network updater.
+    policy = b"\0wired-rx-v1" if board.get("wired_rx") else b""
+    return MAGIC + board["target"].encode() + policy
 
 
 def seal(path, board, build_dir, key, uid):
@@ -130,31 +133,10 @@ def _uart(args, files, uart_args):
         del esptool.open
 
 
-def _wifi(address, board, image):
-    import requests
-
-    ip = ipaddress.IPv4Address(address)
-    if board["platform"] == "esp8266":
-        image = gzip.compress(image, compresslevel=9)
-    fields = {"data": ("firmware.bin", image, "application/octet-stream")}
-    with requests.Session() as session:
-        session.trust_env = False
-        # ESP8285 accepts gzip without checking its embedded target. Catch a
-        # wrong access point before POST; HTTP cannot authenticate the device.
-        info = session.get(f"http://{ip}/config", timeout=10, allow_redirects=False)
-        if info.status_code != 200:
-            raise ValueError("Не удалось проверить плату")
-        settings = info.json()["settings"]
-        if (settings.get("product_name") != board["description"]
-                or settings.get("target") != board["pio_env"].split("_via_")[0].upper()):
-            raise ValueError("Другая плата")
-        response = session.post(f"http://{ip}/update", files=fields, timeout=120,
-                                headers={"X-FileSize": str(len(image))}, allow_redirects=False)
-        if response.status_code != 200 or response.json().get("status") != "ok":
-            raise ValueError("Устройство не подтвердило обновление")
-
-
 def process(args, board, build_dir, out_dir, uart_args):
+    # Either board's plaintext image reveals the same binding identifier.
+    if args.wifi:
+        raise SystemExit(2)
     path = Path(out_dir) / (args.preset + ".znfw")
     sealing = args.action == "seal"
     material = sys.stdin.buffer.read(39)
@@ -167,7 +149,4 @@ def process(args, board, build_dir, out_dir, uart_args):
         files = unseal(path, board, material)
     except (InvalidTag, OSError, ValueError):
         raise SystemExit(3) from None
-    if args.wifi:
-        _wifi(args.address, board, files["firmware.bin"])
-    else:
-        _uart(args, files, uart_args)
+    _uart(args, files, uart_args)

@@ -70,9 +70,6 @@ class DevicesPage(ctk.CTkScrollableFrame):
         self.app = app
         self.port_vars = {}
         self.port_boxes = {}
-        self.method_vars = {}
-        self.addr_vars = {}
-        self.addr_entries = {}
         self.erase_vars = {}
 
         pair = card(self)
@@ -80,8 +77,8 @@ class DevicesPage(ctk.CTkScrollableFrame):
         h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
         muted(pair, "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
-                    "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
-                    "передаётся открытым HTTP. На плате шифрование не включается.",
+                    "хранилище и та же пара. Запись только по UART. На Nano отключены "
+                    "Wi-Fi и веб-обновление. При физическом доступе UID можно прочитать.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         accent_button(pair, "Собрать и прошить пару",
                       self.flash_pair, height=40).pack(padx=theme.PAD,
@@ -107,16 +104,7 @@ class DevicesPage(ctk.CTkScrollableFrame):
         row = ctk.CTkFrame(frame, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=4)
 
-        self.method_vars[preset] = tk.StringVar(value="UART")
-        seg = ctk.CTkSegmentedButton(row, values=["UART", "WiFi"],
-                                     variable=self.method_vars[preset],
-                                     fg_color=theme.BG_INPUT,
-                                     selected_color=theme.ACCENT,
-                                     selected_hover_color=theme.ACCENT_HOVER,
-                                     unselected_color=theme.BG_INPUT,
-                                     text_color=theme.TEXT,
-                                     command=lambda _v, p=preset: self._sync_method(p))
-        seg.pack(side="left")
+        muted(row, "Порт UART:").pack(side="left")
 
         self.port_vars[preset] = tk.StringVar(value="")
         port_box = ctk.CTkComboBox(row, values=list_ports(),
@@ -130,12 +118,6 @@ class DevicesPage(ctk.CTkScrollableFrame):
         self.port_boxes[preset] = port_box
         ghost_button(row, "Обновить", lambda p=preset: self._refresh_ports(p),
                      width=90).pack(side="left")
-
-        self.addr_vars[preset] = tk.StringVar(value="10.0.0.1")
-        addr_entry = entry(row, textvariable=self.addr_vars[preset], width=130)
-        muted(row, "IP:").pack(side="left", padx=(16, 4))
-        addr_entry.pack(side="left")
-        self.addr_entries[preset] = addr_entry
 
         self.erase_vars[preset] = tk.BooleanVar(value=False)
         ctk.CTkCheckBox(row, text="Полное стирание", variable=self.erase_vars[preset],
@@ -152,13 +134,7 @@ class DevicesPage(ctk.CTkScrollableFrame):
         ghost_button(btns, "Собрать и прошить",
                      lambda p=preset: self.app.build_and_flash(p, self),
                      width=170).pack(side="left")
-        muted(btns, dev["wifi_hint"]).pack(side="right")
-        self._sync_method(preset)
-
-    def _sync_method(self, preset):
-        wifi = self.method_vars[preset].get() == "WiFi"
-        state = "normal" if wifi else "disabled"
-        self.addr_entries[preset].configure(state=state)
+        muted(btns, dev["hint"]).pack(side="right")
 
     def _refresh_ports(self, preset):
         ports = list_ports()
@@ -168,12 +144,6 @@ class DevicesPage(ctk.CTkScrollableFrame):
 
     def selected_port(self, preset):
         return self.port_vars[preset].get().strip()
-
-    def use_wifi(self, preset):
-        return self.method_vars[preset].get() == "WiFi"
-
-    def address(self, preset):
-        return self.addr_vars[preset].get().strip() or "10.0.0.1"
 
     def erase(self, preset):
         return self.erase_vars[preset].get()

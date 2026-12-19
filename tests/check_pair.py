@@ -29,6 +29,11 @@ def check(board, image, private=False):
     role = "TX" if board["platform"] == "esp32" else "RX"
     if role == "TX":
         assert b"7Hz;14Hz;24Hz\0" in image[:end]
+    if board.get("wired_rx"):
+        assert options.get("wired-rx") is True and options.get("wifi-on-interval") == -1
+        for marker in (b"ExpressLRS RX\0", b"/forceupdate\0", b"/update\0",
+                       b"/config\0", b"/firmware.bin\0", b"/networks.json\0"):
+            assert marker not in image[:end], marker
     layout = json.loads((HW / role / targets["layout_file"]).read_text(encoding="utf-8"))
     layout.update(targets.get("overlay", {}))
     assert json.loads(image[end + 656:end + 2704].rstrip(b"\0")) == layout

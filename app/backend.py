@@ -84,10 +84,6 @@ class Runner:
             argv.append("--erase")
         return self.run(argv, "Прошивка %s по UART" % preset, material=key)
 
-    def flash_wifi(self, preset, key, address):
-        argv = ["flash-private", preset, "--wifi", "--address", address]
-        return self.run(argv, "Прошивка %s по WiFi" % preset, material=key)
-
     def _worker(self, cmd, summary, material):
         ok = False
         try:

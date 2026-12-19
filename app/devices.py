@@ -6,14 +6,14 @@ DEVICES = {
         "role": "Передатчик (TX)",
         "chip": "ESP32 + SX1280",
         "description": "RadioMaster TX12 MK2 Internal 2.4GHz TX",
-        "wifi_hint": "Сеть ExpressLRS TX, пароль expresslrs",
+        "hint": "Персональный образ — только UART",
     },
     "sb_nano": {
         "name": "SpeedyBee Nano 2.4GHz",
         "role": "Приёмник (RX)",
         "chip": "ESP8285 + SX1280",
         "description": "SpeedyBee Nano 2.4GHz RX",
-        "wifi_hint": "Сеть ExpressLRS RX, пароль expresslrs",
+        "hint": "В этой сборке RX нет Wi-Fi",
     },
 }
 
