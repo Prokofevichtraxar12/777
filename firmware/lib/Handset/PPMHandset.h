@@ -12,7 +12,6 @@ public:
 
 private:
     uint32_t lastPPM = 0;
-    size_t numChannels = 0;
     RingbufHandle_t rb = nullptr;
 };
 
