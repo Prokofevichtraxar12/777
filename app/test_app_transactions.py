@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+import backend
 import config_gen
 import milstudio
 import theme
@@ -316,3 +317,46 @@ class SaveTests(unittest.TestCase):
         before = self.snapshot()
         self.assertFalse(app.save_link_config(self.draft, self.error))
         self.assertEqual(self.snapshot(), before)
+
+
+class WifiResetTests(unittest.TestCase):
+    def test_reset_uses_the_card_address(self):
+        app = desktop()
+        app.pages["bench"] = Mock(active=False)
+        app.pages["devices"].flash.address.return_value = "10.0.0.1"
+        app.runner.reset_wifi.return_value = True
+        app.progress = Mock()
+        app.reset_wifi("sb_nano")
+        app.runner.reset_wifi.assert_called_once_with("10.0.0.1", "RX")
+        app.progress.set.assert_called_once_with(1, 1)
+
+    def test_reset_rejects_a_bad_address(self):
+        app = desktop()
+        app.pages["bench"] = Mock(active=False)
+        app.pages["devices"].flash.address.return_value = "модуль"
+        app.progress = Mock()
+        app.reset_wifi("tx12")
+        app.runner.reset_wifi.assert_not_called()
+
+    def _session(self, response):
+        session = Mock()
+        session.get.return_value = response
+        session.__enter__ = Mock(return_value=session)
+        session.__exit__ = Mock(return_value=False)
+        fake = Mock()
+        fake.Session.return_value = session
+        return fake, session
+
+    def test_model_reset_requests_the_wifi_endpoint(self):
+        fake, session = self._session(Mock(status_code=200, text="Reset complete, rebooting..."))
+        with patch.dict(sys.modules, {"requests": fake}):
+            backend.wifi_model_reset("10.0.0.1")
+        session.get.assert_called_once_with(
+            "http://10.0.0.1/reset", params={"model": "1"}, timeout=10, allow_redirects=False)
+        self.assertFalse(session.trust_env)
+
+    def test_model_reset_rejects_a_failed_reply(self):
+        fake, _session = self._session(Mock(status_code=500, text="no"))
+        with patch.dict(sys.modules, {"requests": fake}):
+            with self.assertRaises(ValueError):
+                backend.wifi_model_reset("10.0.0.1")

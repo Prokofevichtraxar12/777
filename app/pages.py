@@ -112,7 +112,13 @@ class FlashPage(ctk.CTkScrollableFrame):
         paragraph(pair, "Выберите один ключ для TX и RX и сохраните параметры связи. Для записи файлов .znfw "
                   "нужна та же запись хранилища. Предпочтителен UART: по Wi-Fi образ передаётся по открытому "
                   "HTTP. Память платы не шифруется. Состояние радиоканала смотрите в Lua → TX crypto.",
-                  padx=theme.PAD, pady=(5, 18))
+                  padx=theme.PAD, pady=(5, 8))
+        resets = ctk.CTkFrame(pair, fg_color="transparent")
+        resets.pack(fill="x", padx=theme.PAD, pady=(0, 18))
+        ghost_button(resets, "Стереть TX по Wi-Fi", lambda: self._wifi_reset(0),
+                     width=220).pack(side="left")
+        ghost_button(resets, "Стереть RX по Wi-Fi", lambda: self._wifi_reset(1),
+                     width=220).pack(side="left", padx=(8, 0))
         self.boards = ctk.CTkFrame(self, fg_color="transparent")
         self.boards.pack(fill="x")
         tk.Misc.bind(self.boards, "<Configure>", self._arrange, "+")
@@ -242,6 +248,11 @@ class FlashPage(ctk.CTkScrollableFrame):
 
     def flash_pair(self):
         self.app.flash_pair(self)
+
+    def _wifi_reset(self, index):
+        if index >= len(self._pair):
+            return
+        self.app.reset_wifi(self._pair[index])
 
 
 class LinkPage(ctk.CTkScrollableFrame):

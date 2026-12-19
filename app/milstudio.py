@@ -458,6 +458,26 @@ class MilStudio(ctk.CTk):
     def flash_pair(self, page):
         self._start(self.pages["devices"].selected_pair(), page)
 
+    def reset_wifi(self, preset):
+        if self.operation_pending or self.pages["bench"].active:
+            self.log("!! Дождитесь завершения текущей операции")
+            return
+        address = self.pages["devices"].flash.address(preset)
+        try:
+            ipaddress.IPv4Address(address)
+        except ValueError:
+            self.log("!! Проверьте IPv4-адрес для " + preset)
+            return
+        role = "TX" if preset in TRANSMITTERS else "RX"
+        self._step_count = 1
+        self._running = self.runner.reset_wifi(address, role)
+        if not self._running:
+            self._step_count = 0
+            return
+        self.progress.pack(side="right", fill="x", expand=True, padx=24)
+        self.progress.set(1, 1)
+        self._set_status("Выполняется операция…", theme.ACCENT)
+
     def check_pair(self):
         self._start(self.pages["devices"].selected_pair(), build=False)
 

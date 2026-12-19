@@ -4,6 +4,7 @@
 отдельно, с закрытым каналом stdin и без трансляции диагностики.
 """
 
+import ipaddress
 import os
 import shutil
 import subprocess
@@ -32,6 +33,19 @@ def python_exe():
         # В собранном .exe sys.executable — само приложение, нужен системный Python
         return shutil.which("python") or shutil.which("python3")
     return sys.executable
+
+
+def wifi_model_reset(address):
+    """Сброс сохранённой модели по Wi-Fi. Образ прошивки не стирается."""
+    import requests
+
+    ip = ipaddress.IPv4Address(str(address).strip())
+    with requests.Session() as session:
+        session.trust_env = False
+        response = session.get("http://%s/reset" % ip, params={"model": "1"},
+                               timeout=10, allow_redirects=False)
+    if response.status_code != 200 or "Reset complete" not in response.text:
+        raise ValueError("Модуль не подтвердил сброс")
 
 
 def list_ports():
@@ -94,6 +108,33 @@ class Runner:
     def flash_wifi(self, preset, key, address, expected):
         argv = ["flash-private", preset, "--wifi", "--address", address]
         return self.run(argv, "Прошивка %s по Wi-Fi" % preset, material=key + expected)
+
+    def reset_wifi(self, address, role):
+        if self.busy:
+            self.on_line("!! Дождитесь завершения текущей операции")
+            return False
+        self.on_line("→ Сброс %s по Wi-Fi: %s" % (role, address))
+        self._thread = threading.Thread(target=self._reset_worker, args=(address, role), daemon=True)
+        self._thread.start()
+        return True
+
+    def _reset_worker(self, address, role):
+        ok = False
+        try:
+            wifi_model_reset(address)
+            if role == "RX":
+                self.on_line("Сохранённый UID приёмника обнулён.")
+            else:
+                self.on_line("На передатчике скорость 24 Гц, телеметрия Std (1:16).")
+            ok = True
+        except ValueError as exc:
+            self.on_line("!! " + str(exc))
+        except Exception:
+            self.on_line("!! Модуль не ответил. Подключитесь к его Wi‑Fi и проверьте адрес.")
+        finally:
+            self._proc = None
+            self._thread = None
+        self.on_done(ok, "Сброс %s по Wi-Fi" % role)
 
     def _worker(self, cmd, summary, material):
         ok = False
