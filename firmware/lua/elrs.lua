@@ -297,10 +297,22 @@ local function fieldStringLoad(field, data, offset)
   if #data >= offset then
     field.maxlen = data[offset]
   end
+  -- Never clip a digit off an RC age. Compact only pairs that wouldn't
+  -- fit, borrowing label space for the longest ">99999/>99999" reading.
+  local cell = SMLSIZE and 5 or 6
+  if not lcd.RGB and field.type == 12 and #field.value * cell > LCD_W - COL2
+      and field.parent and fields[field.parent].name == "RC age (ms)" then
+    field.value = string.gsub(field.value, " / ", "/")
+    local x = LCD_W - #field.value * cell
+    if x <= #field.name * 6 then
+      field.name = string.gsub(field.name, " / ", "/")
+    end
+    field.valueX = math.min(COL2, math.max(#field.name * 6 + 1, x))
+  end
 end
 
 local function fieldStringDisplay(field, y, attr)
-  drawRow(COL2, y, field.value, attr)
+  drawRow(field.valueX or COL2, y, field.value, attr)
 end
 
 local function fieldFolderOpen(field)

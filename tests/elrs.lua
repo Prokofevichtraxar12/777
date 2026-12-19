@@ -10,6 +10,7 @@ local rate, ratio, power, pending = 2, 0, 1
 local txReads, deferRatio, waitingRatio = {}, false, false
 local showStd = false
 local busy, popup, protocol = false, nil, true
+local rowEnd = {}
 
 local function fields()
   -- TXModuleParameters.cpp order/encoding for the first two slow-link fields.
@@ -29,6 +30,15 @@ local function fields()
   }
 end
 
+local rxFields = {
+  bytes(0, 12, "Receiver", "OK"),
+  bytes(0, 11, "RC age (ms)", 3, 4, 5, 6, 255),
+  bytes(2, 12, "CH1-5 / 6", "- / 42"),
+  bytes(2, 12, "CH7 / 8", "2000 / 10000"),
+  bytes(2, 12, "CH9 / 10", "12345 / 67890"),
+  bytes(2, 12, "CH11 / 12", ">99999 / >99999"),
+}
+
 local function reply(cmd, data)
   queue[#queue+1] = {cmd, data}
 end
@@ -46,7 +56,7 @@ local function push(cmd, data)
     if pings == 1 then
       reply(0x29, bytes(RADIO, TX, 65)) -- unterminated name
       reply(0x29, bytes(RADIO, TX, "short"))
-      identify(RX, 1) -- arriving first must not stop TX discovery
+      identify(RX, #rxFields) -- arriving first must not stop TX discovery
     else
       identify(TX, #fields())
     end
@@ -56,7 +66,7 @@ local function push(cmd, data)
     if reads == 1 then
       reply(0x2B, {RADIO, TX, id, 0, 0, 9, 65}) -- retry truncated field
     elseif data[1] == RX then
-      reply(0x2B, mock.chunk(RX, id, bytes(0, 12, "Receiver", "OK"), arg, 56))
+      reply(0x2B, mock.chunk(RX, id, rxFields[id], arg, 56))
     else
       assert(data[1] == TX)
       if arg == 0 then txReads[#txReads+1] = id end
@@ -109,7 +119,7 @@ local api = {
     if event == ENTER then return "OK" elseif event == EXIT then return "CANCEL" end
   end,
   lcd={
-    clear=function() screen = {} end,
+    clear=function() screen, rowEnd = {}, {} end,
     drawFilledRectangle=function(x,y,w,h)
       assert(x >= 0 and y >= 0 and x+w <= 128 and y+h <= 64)
     end,
@@ -118,6 +128,10 @@ local api = {
       local width = #text * (flags >= 16 and 5 or 6)
       if flags % 16 >= 8 then x = x - width end
       assert(x >= 0 and x+width <= 128 and y >= 0 and y+8 <= 64, text)
+      if y >= 11 then
+        assert(x >= (rowEnd[y] or 0), "overlapping columns: " .. text)
+        rowEnd[y] = x + width
+      end
       screen[text] = flags
     end,
   }
@@ -223,13 +237,27 @@ settle()
 assert(screen["-2"]) -- module kept its old value
 tick(NEXT)
 tick(ENTER)
-assert(screen["[ZN RX]"])
+local function readAges()
+  assert(screen["[ZN RX]"])
+  tick(ENTER)
+  settle()
+  assert(screen.Receiver and screen.OK)
+  tick(NEXT)
+  tick(ENTER)
+  assert(screen["- / 42"] and screen["2000/10000"] and screen["12345/67890"])
+  assert(screen[">99999/>99999"] and (screen["CH11 / 12"] or screen["CH11/12"]))
+  tick(EXIT)
+  tick(EXIT)
+  settle()
+  assert(screen["Zarnitsa 1"] and screen["44Hz"])
+end
+readAges()
+api.SMLSIZE = nil -- older monochrome API, six pixels per character
+tick(PREV)
+tick(PREV)
 tick(ENTER)
-settle()
-assert(screen.Receiver and screen.OK)
-tick(EXIT)
-settle()
-assert(screen["Zarnitsa 1"] and screen["44Hz"])
+readAges()
+api.SMLSIZE = 16
 tick(ENTER)
 tick(PREV)
 queue = {}
