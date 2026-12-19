@@ -4,7 +4,7 @@ from struct import iter_unpack
 
 from bench_msp import (ADJUSTMENT_RANGES, API_VERSION, FC_VARIANT, FC_VERSION,
                        MODE_RANGES, MODE_RANGES_EXTRA, RX_MAP)
-from config_gen import switch_assignments
+from config_gen import switch_assignments, validate
 
 
 # Permanent IDs, not positions in STATUS. Don't export custom FC names.
@@ -142,6 +142,12 @@ def analyze(reader, cfg, channel, *, snapshot=False):
         for ch in (aux + 5, control + 5):
             busy.setdefault(ch, set()).add(f"ADJ#{function}")
 
+    # A saved Snapshot profile must obey its switch restrictions even if
+    # the test AUX is unrelated. Check the public settings without a vault.
+    profile_errors = []
+    if cfg.get("snapshot"):
+        profile_errors = validate(dict(cfg, binding_phrase="VERIFY"))
+        conflicts.extend(profile_errors)
     assignments = switch_assignments(cfg)
     for ch, labels in assignments.items():
         # TX_POWER reads handset channels locally, before OTA encoding.
@@ -158,7 +164,7 @@ def analyze(reader, cfg, channel, *, snapshot=False):
         conflicts.append(f"CH{channel} занят в «Связь»: {', '.join(assignments[channel])}.")
 
     candidates = [ch for ch in range(6, 13) if ch not in busy and ch not in assignments]
-    if unknown or not mapping or any(wire(ch) != ch for ch in range(5, 13)):
+    if unknown or profile_errors or not mapping or any(wire(ch) != ch for ch in range(5, 13)):
         candidates = []
     return dict(variant="BTFL" if btfl else None, api=f"{api[1]}.{api[2]}" if api else None,
                 version=version, test_channel=channel, candidates=candidates,

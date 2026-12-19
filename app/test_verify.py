@@ -183,6 +183,26 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(analyze(port, dict(cfg, txpower_channel=7), 7)["conflicts"])
         self.assertTrue(analyze(port, dict(relay_enabled=True, relay_led_channel=13), 7)["conflicts"])
 
+    def test_saved_snapshot_switches_must_match_their_position_counts(self):
+        for settings in (
+                dict(autotune_channel=9),
+                dict(autotune_channel=9, dual_enabled=True, band1_min=2400, band1_max=2430,
+                     band2_min=2455, band2_max=2480),
+                dict(relay_enabled=True, relay_led_channel=9, relay_led_pos=31),
+                dict(relay_enabled=True, relay_led_channel=8, relay_led_pos=21)):
+            cfg = dict(settings, snapshot=True)
+            for channel in (7, None):
+                with self.subTest(settings=settings, channel=channel):
+                    audit = analyze(FC(), cfg, channel, snapshot=True)
+                    self.assertIn("SNAPSHOT", " ".join(audit["conflicts"]))
+                    self.assertFalse(audit["candidates"])
+                    self.assertNotIn("binding_phrase", cfg)
+        for ch, code in ((9, 21), (8, 31)):
+            cfg = dict(snapshot=True, relay_enabled=True, relay_led_channel=ch, relay_led_pos=code)
+            audit = analyze(FC(), cfg, 7, snapshot=True)
+            self.assertFalse(audit["conflicts"])
+            self.assertIn(7, audit["candidates"])
+
     def test_unreachable_mode_depends_on_selected_codec(self):
         port = FC()
         modes = bytearray(port.info[MODE_RANGES])
@@ -295,6 +315,21 @@ class VerifyPageTests(unittest.TestCase):
                 self.assertIn("Повторите VERIFY", page.message.cget("text"))
                 for field in page.channels:
                     self.assertNotIn("мкс", field.cget("text"))
+
+    def test_incompatible_snapshot_blocks_aux_prompts_without_the_vault(self):
+        app, page, serial, clock = self._bench()
+        app.cfg.update(snapshot=True, autotune_channel=9)
+        page.selectors[1].set("SNAPSHOT")
+        serial.return_value = FC()
+        with patch.object(app, "vault_phrase", side_effect=AssertionError("Unexpected vault access")):
+            page.start_usb()
+            self._complete(page, serial, clock, move=True)
+        self.assertEqual(page.report["result"], "conflict")
+        self.assertFalse(page.report["steps"])
+        self.assertNotIn("Шаг", page.message.cget("text"))
+        self.assertIn("SNAPSHOT: CH9", page.evidence.cget("text"))
+        for token in ("PRIVATE", "SECRET", "binding_phrase"):
+            self.assertNotIn(token, json.dumps(page.report))
 
     def test_stale_status_cannot_prompt_or_complete_monitor(self):
         _, page, serial, clock = self._bench()
