@@ -38,6 +38,11 @@ def check(board, image, private=False):
     layout = json.loads((HW / role / targets["layout_file"]).read_text(encoding="utf-8"))
     layout.update(targets.get("overlay", {}))
     assert json.loads(image[end + 656:end + 2704].rstrip(b"\0")) == layout
+    if "logo_file" in targets:
+        logo = (HW / "logo" / targets["logo_file"]).read_bytes()
+        assert image[end + 2704:].startswith(logo)
+    if "prior_target_name" in targets:
+        assert image.endswith(b"\xbe\xef\xca\xfe" + targets["prior_target_name"].upper().encode() + b"\0")
     print(f"{board['description']}: {len(image)} bytes, layout and options OK")
     return options
 

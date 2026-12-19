@@ -9,7 +9,7 @@ import customtkinter as ctk
 
 import theme
 from config_gen import GRID_MIN, GRID_MAX
-from devices import DEVICES, DEVICE_ORDER
+from devices import DEVICES, DEVICE_ORDER, TRANSMITTERS
 from backend import list_ports
 
 
@@ -75,25 +75,42 @@ class DevicesPage(ctk.CTkScrollableFrame):
         self.addr_vars = {}
         self.addr_entries = {}
         self.erase_vars = {}
+        self.cards = {}
 
         pair = card(self)
         pair.pack(fill="x", pady=(0, theme.PAD))
         h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
+        muted(pair, "Выберите передатчик для SpeedyBee Nano. Профиль BETAFPV — только для "
+                    "Micro TX 2,4 ГГц 1 Вт. Выберите ключ и сохраните «Связь». Для .znfw нужны то же "
                     "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
                     "передаётся открытым HTTP. На плате шифрование не включается.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
-        accent_button(pair, "Собрать и прошить пару",
-                      self.flash_pair, height=40).pack(padx=theme.PAD,
-                                                       pady=theme.PAD, anchor="w")
+        controls = ctk.CTkFrame(pair, fg_color="transparent")
+        controls.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.tx_choices = {DEVICES[key]["name"]: key for key in TRANSMITTERS}
+        self.tx_name = tk.StringVar(value=DEVICES["tx12"]["name"])
+        ctk.CTkSegmentedButton(controls, values=list(self.tx_choices), variable=self.tx_name,
+                               selected_color=theme.ACCENT, selected_hover_color=theme.ACCENT_HOVER,
+                               text_color=theme.TEXT, command=self._show_transmitter).pack(side="left")
+        accent_button(controls, "Собрать и прошить пару", self.flash_pair, height=40).pack(side="right")
 
         for preset in DEVICE_ORDER:
             self._device_card(preset)
+        self._show_transmitter(self.tx_name.get())
+
+    def selected_tx(self):
+        return self.tx_choices[self.tx_name.get()]
+
+    def _show_transmitter(self, name):
+        for key in TRANSMITTERS:
+            self.cards[key].pack_forget()
+        self.cards[self.tx_choices[name]].pack(before=self.cards["sb_nano"], fill="x", pady=(0, theme.PAD))
 
     def _device_card(self, preset):
         dev = DEVICES[preset]
         frame = card(self)
+        self.cards[preset] = frame
         frame.pack(fill="x", pady=(0, theme.PAD))
 
         top = ctk.CTkFrame(frame, fg_color="transparent")
@@ -263,7 +280,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(guard, "TX12 → ExpressLRS → Packet Rate: 7, 14 или 24 Гц до ARM. "
+        muted(guard, "После подключения RX: ExpressLRS → Packet Rate → 7, 14 или 24 Гц до ARM. "
                      "При ARM выбор заблокирован. При 7 Гц интервал слотов — 143 мс, "
                      "команды могут приходить реже. Проверьте failsafe без винтов.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)

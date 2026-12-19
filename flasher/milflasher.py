@@ -2,6 +2,7 @@
 """
 milflasher — сборка и прошивка прошивки с AUTO_TUNE для:
   tx12    — RadioMaster TX12 MK2 Internal 2.4GHz TX (ESP32 + SX1280)
+  micro1w — BETAFPV 2.4GHz 1W Micro TX (ESP32 + SX1280)
   sb_nano — SpeedyBee Nano 2.4GHz RX (ESP8285 + SX1280)
 
 Примеры:
@@ -30,6 +31,12 @@ PRESETS = {
         'description': 'RadioMaster TX12 MK2 Internal 2.4GHz TX',
         'pio_env': 'Unified_ESP32_2400_TX_via_UART',
         'target': 'radiomaster.tx_2400.tx12',
+        'platform': 'esp32',
+    },
+    'micro1w': {
+        'description': 'BETAFPV 2.4GHz 1W Micro TX',
+        'pio_env': 'Unified_ESP32_2400_TX_via_UART_BETAFPV',
+        'target': 'betafpv.tx_2400.micro1w',
         'platform': 'esp32',
     },
     'sb_nano': {
@@ -216,10 +223,11 @@ def flash_wifi(preset, address, force):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / SpeedyBee Nano (AUTO_TUNE)')
+    parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / BETAFPV Micro 1W / SpeedyBee Nano (AUTO_TUNE)')
     parser.add_argument('action', choices=['build', 'flash', 'all', 'seal', 'flash-private'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка; seal и flash-private — внутренние команды приложения')
     parser.add_argument('--generic', action='store_true', help='только для build: сборка без секретов для приложения')
-    parser.add_argument('preset', choices=list(PRESETS.keys()), help='tx12 — RadioMaster TX12, sb_nano — SpeedyBee Nano RX')
+    parser.add_argument('preset', choices=list(PRESETS.keys()), help='; '.join(
+        f"{key} — {board['description']}" for key, board in PRESETS.items()))
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--port', help='COM-порт для прошивки по UART (например COM5 или /dev/ttyUSB0)')
     group.add_argument('--wifi', action='store_true', help='прошивка по WiFi вместо UART')

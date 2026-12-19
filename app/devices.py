@@ -8,6 +8,13 @@ DEVICES = {
         "description": "RadioMaster TX12 MK2 Internal 2.4GHz TX",
         "wifi_hint": "Сеть ExpressLRS TX, пароль expresslrs",
     },
+    "micro1w": {
+        "name": "BETAFPV Micro TX 1W",
+        "role": "Передатчик (TX)",
+        "chip": "ESP32 + SX1280",
+        "description": "BETAFPV 2.4GHz 1W Micro TX",
+        "wifi_hint": "Сеть ExpressLRS TX, пароль expresslrs",
+    },
     "sb_nano": {
         "name": "SpeedyBee Nano 2.4GHz",
         "role": "Приёмник (RX)",
@@ -17,4 +24,5 @@ DEVICES = {
     },
 }
 
-DEVICE_ORDER = ["tx12", "sb_nano"]
+TRANSMITTERS = ("tx12", "micro1w")
+DEVICE_ORDER = (*TRANSMITTERS, "sb_nano")

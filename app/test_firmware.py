@@ -64,7 +64,7 @@ class FirmwareTest(unittest.TestCase):
         folder = self.build / board["pio_env"]
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "firmware.bin").write_bytes(generic_image(board))
-        if preset == "tx12":
+        if board["platform"] == "esp32":
             for name in private.BOOT_FILES:
                 (folder / name).write_bytes(name.encode())
         return folder, self.out / (preset + ".znfw")
@@ -93,7 +93,7 @@ class FirmwareTest(unittest.TestCase):
             shutil.rmtree(folder)
             files = private.unseal(path, board, self.key)
             image = files["firmware.bin"]
-            if preset == "tx12":
+            if board["platform"] == "esp32":
                 for name in private.BOOT_FILES:
                     self.assertEqual(files[name], name.encode())
             for value in (self.key, UID, PHRASE.encode()):
@@ -120,6 +120,8 @@ class FirmwareTest(unittest.TestCase):
         blob = path.read_bytes()
         with self.assertRaises(InvalidTag):
             private.unseal(path, PRESETS["sb_nano"], key)
+        with self.assertRaises(InvalidTag):
+            private.unseal(path, PRESETS["micro1w"], key)
         wrong = [vault.firmware_key("second", "tx12"), vault.firmware_key("pair", "sb_nano")]
         vault.lock()
         with self.assertRaises(VaultLocked):
@@ -154,7 +156,8 @@ class FirmwareTest(unittest.TestCase):
         with patch("os.replace", side_effect=OSError), self.assertRaises(OSError):
             private.seal(path, board, folder, self.key, UID)
         for bad in (generic_image(board, uid=[1] * 6), generic_image(board, pad="x" * 435),
-                    generic_image(PRESETS["sb_nano"]), generic_image(board)[:-512]):
+                    generic_image(PRESETS["sb_nano"]), generic_image(PRESETS["micro1w"]),
+                    generic_image(board)[:-512]):
             (folder / "firmware.bin").write_bytes(bad)
             with self.assertRaises(ValueError):
                 private.seal(path, board, folder, self.key, UID)
@@ -211,7 +214,7 @@ class FirmwareTest(unittest.TestCase):
                   contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ConnectionError)):
                 private._uart(args, files, cli["uart_args"])
             self.assertFalse(hasattr(esptool, "open"))
-            self.assertEqual(seen[0x10000 if preset == "tx12" else 0], files["firmware.bin"])
-            if preset == "tx12":
+            self.assertEqual(seen[0x10000 if board["platform"] == "esp32" else 0], files["firmware.bin"])
+            if board["platform"] == "esp32":
                 for address, name in zip((0x1000, 0x8000, 0xe000), private.BOOT_FILES):
                     self.assertEqual(seen[address], files[name])
