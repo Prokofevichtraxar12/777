@@ -115,9 +115,9 @@ class FlashPage(ctk.CTkScrollableFrame):
                   padx=theme.PAD, pady=(5, 8))
         resets = ctk.CTkFrame(pair, fg_color="transparent")
         resets.pack(fill="x", padx=theme.PAD, pady=(0, 18))
-        ghost_button(resets, "Стереть TX по Wi‑Fi", lambda: self._wifi_reset(0),
+        ghost_button(resets, "Стереть TX по Wi-Fi", lambda: self._wifi_reset(0),
                      width=220).pack(side="left")
-        ghost_button(resets, "Стереть RX по Wi‑Fi", lambda: self._wifi_reset(1),
+        ghost_button(resets, "Стереть RX по Wi-Fi", lambda: self._wifi_reset(1),
                      width=220).pack(side="left", padx=(8, 0))
         self.boards = ctk.CTkFrame(self, fg_color="transparent")
         self.boards.pack(fill="x")

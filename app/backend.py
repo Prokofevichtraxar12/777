@@ -36,7 +36,7 @@ def python_exe():
 
 
 def wifi_model_reset(address):
-    """Сброс сохранённой модели по Wi‑Fi. Образ прошивки не стирается."""
+    """Сброс сохранённой модели по Wi-Fi. Образ прошивки не стирается."""
     import requests
 
     ip = ipaddress.IPv4Address(str(address).strip())
@@ -113,7 +113,7 @@ class Runner:
         if self.busy:
             self.on_line("!! Дождитесь завершения текущей операции")
             return False
-        self.on_line("→ Сброс %s по Wi‑Fi: %s" % (role, address))
+        self.on_line("→ Сброс %s по Wi-Fi: %s" % (role, address))
         self._thread = threading.Thread(target=self._reset_worker, args=(address, role), daemon=True)
         self._thread.start()
         return True
@@ -134,7 +134,7 @@ class Runner:
         finally:
             self._proc = None
             self._thread = None
-        self.on_done(ok, "Сброс %s по Wi‑Fi" % role)
+        self.on_done(ok, "Сброс %s по Wi-Fi" % role)
 
     def _worker(self, cmd, summary, material):
         ok = False
