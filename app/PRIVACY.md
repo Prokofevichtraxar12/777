@@ -28,8 +28,10 @@ python -m pip check
 python app/milstudio.py
 ```
 
-Для сборки `.exe` включите папку `app/brand` в ресурсы PyInstaller с путём
-назначения `brand`. Положите `.exe` рядом с папками `firmware` и `flasher`.
+Для сборки запускайте `python app/build.py` в том же окружении на целевой ОС.
+На Windows результат — `app/dist/Zarnitsa.exe`, на Linux — `app/dist/Zarnitsa`.
+Включаются ресурсы «Атласа» и CustomTkinter, но не настройки и хранилище.
+Положите исполняемый файл рядом с папками `firmware` и `flasher`.
 Каталог читается локально из `firmware/hardware/targets.json`; если файла нет,
 в списке остаются модели со встроенными профилями.
 
