@@ -177,6 +177,8 @@ class MilStudio(ctk.CTk):
     def _load_settings(self):
         self.settings_error = False
         try:
+            if self.repo_root is not None:
+                self._link_files = config_gen.LinkFiles(self.repo_root, self._settings_path())
             with open(self._settings_path(), encoding="utf-8") as f:
                 settings = json.load(f)
             if not isinstance(settings, dict):
@@ -283,6 +285,9 @@ class MilStudio(ctk.CTk):
         if self.settings_error:
             error_label.configure(text=SETTINGS_ERROR)
             return False
+        if self.repo_root is None:
+            error_label.configure(text="Не удалось сохранить настройки: репозиторий не найден")
+            return False
         if self.operation_pending:
             error_label.configure(text="Дождитесь завершения текущей операции")
             return False
@@ -303,20 +308,23 @@ class MilStudio(ctk.CTk):
         # The full form excludes obsolete hold and channel overrides.
         public = {k: v for k, v in cfg.items() if k != "binding_phrase"}
         try:
-            path = config_gen.write(self._repo(), cfg)
-            config_gen.atomic_write(self._settings_path(), json.dumps(public, ensure_ascii=False, indent=2))
-        except (OSError, ValueError, RuntimeError) as exc:
-            error_label.configure(text="Не удалось сохранить настройки: " + str(exc))
+            settings = json.dumps(public, ensure_ascii=False, indent=2)
+            self._link_files.write(config_gen.render(public), settings)
+        except FileExistsError:
+            error_label.configure(text="Файлы настроек изменены или заняты. "
+                                       "Проверьте их и перезапустите программу.")
+            return False
+        except config_gen.RecoveryError:
+            error_label.configure(text="Не удалось восстановить super_defines.txt. Перед сборкой проверьте "
+                                       "этот файл и папку firmware/super_defines.txt.saving.")
+            return False
+        except (OSError, TypeError, ValueError, RuntimeError):
+            error_label.configure(text="Не удалось сохранить настройки. Проверьте доступ к файлам.")
             return False
         self.cfg = public
-        self.log("Записан " + path)
+        self.log("Записан " + self._link_files.flags)
         self._set_status("параметры связи сохранены", theme.SUCCESS)
         return True
-
-    def _repo(self):
-        if self.repo_root is None:
-            raise RuntimeError("репозиторий не найден")
-        return self.repo_root
 
     def _ensure_config(self, build=True):
         if self.settings_error:
@@ -340,14 +348,17 @@ class MilStudio(ctk.CTk):
             current = self.pages["link"].collect()
             # Also catch unsaved RELAY, power, timeout and callsign edits:
             # those are build options, not part of the wire profile in zn-link.
-            if config_gen.validate(current) or config_gen.render(current) != config_gen.render(self.cfg):
+            flags = config_gen.render(self.cfg)
+            if config_gen.validate(current) or config_gen.render(current) != flags:
                 raise ValueError
         except (TypeError, ValueError, tk.TclError):
             self.log("!! Проверьте и сохраните настройки в «Связь» перед сборкой или проверкой пары")
             return False
         if build:
             try:
-                config_gen.write(self.repo_root, dict(self.cfg, binding_phrase=phrase))
+                if config_gen.validate(dict(self.cfg, binding_phrase=phrase)):
+                    raise ValueError
+                self._link_files.write(flags)
             except (OSError, TypeError, ValueError):
                 self.log("!! Не удалось записать super_defines. Проверьте «Связь» и доступ к файлу")
                 return False

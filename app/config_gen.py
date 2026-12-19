@@ -3,9 +3,11 @@
 Сборка получает только открытые настройки. Персонализация идёт после неё.
 """
 
+from contextlib import contextmanager, suppress
 import hashlib
 import os
 import re
+import stat
 import tempfile
 
 SUPER_DEFINES_NAME = "super_defines.txt"
@@ -246,13 +248,102 @@ def write(repo_root, cfg):
 
 def atomic_write(path, text):
     """Never truncate the last saved configuration on an interrupted write."""
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
+    previous = _revision(path)
+    with _staged(path, text) as tmp:
+        if _revision(path) != previous:
+            raise FileExistsError
         os.replace(tmp, path)
+
+
+@contextmanager
+def _staged(path, text):
+    # A private sibling directory also excludes overlapping desktop writers.
+    # Never reuse or recursively remove a directory left by another writer.
+    directory = os.fspath(path) + ".saving"
+    os.mkdir(directory, 0o700)
+    try:
+        fd, tmp = tempfile.mkstemp(dir=directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            yield tmp
+        finally:
+            with suppress(OSError):  # Cleanup must not turn a completed write into a failure.
+                os.unlink(tmp)
     finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
+        with suppress(OSError):  # A failed rollback can leave the original here.
+            os.rmdir(directory)
+
+
+def _revision(path):
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise FileExistsError
+    return info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns
+
+
+class RecoveryError(OSError):
+    """The original compiler profile could not be put back automatically."""
+
+
+class LinkFiles:
+    """Track only file revisions, never the user's settings or key material."""
+
+    def __init__(self, repo_root, settings):
+        self.flags = super_defines_path(repo_root)
+        self.settings = settings
+        self._flags = _revision(self.flags)
+        self._settings = _revision(self.settings)
+
+    def _check(self, flags):
+        if _revision(self.flags) != flags or _revision(self.settings) != self._settings:
+            raise FileExistsError
+
+    def write(self, flags, settings=None):
+        with _staged(self.flags, flags) as first:
+            new_flags = _revision(first)
+            if settings is None:  # Regenerate just the compiler profile before a build.
+                self._check(self._flags)
+                os.replace(first, self.flags)
+            else:
+                with _staged(self.settings, settings) as second:
+                    new_settings = _revision(second)
+                    self._publish(first, second, new_flags)
+                    self._settings = new_settings
+            self._flags = new_flags
+
+    def _publish(self, first, second, new_flags):
+        # Both writes and fsyncs have succeeded. Keep the original inode for
+        # rollback without decoding or copying potentially private legacy data.
+        self._check(self._flags)
+        backup = None
+        if self._flags is not None:
+            backup = os.path.join(os.path.dirname(first), "original")
+            os.link(self.flags, backup)
+        try:
+            self._check(self._flags)
+            os.replace(first, self.flags)
+            try:
+                self._check(new_flags)
+                os.replace(second, self.settings)
+            except Exception:
+                try:
+                    # An intervening edit belongs to its author, not to us.
+                    if _revision(self.flags) == new_flags:
+                        if backup is None:
+                            os.unlink(self.flags)
+                        else:
+                            os.replace(backup, self.flags)
+                except OSError as exc:
+                    backup = None  # Leave the recovery file in the private directory.
+                    raise RecoveryError from exc
+                raise
+        finally:
+            if backup is not None:
+                with suppress(OSError):
+                    os.unlink(backup)
