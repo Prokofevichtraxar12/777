@@ -315,6 +315,7 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
 #endif
   LqTQly.add();
 
+#if !defined(ZN_SINGLE_TX)
   Radio.CheckForSecondPacket();
   if (Radio.hasSecondRadioGotData)
   {
@@ -329,6 +330,7 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
     }
 #endif
   }
+#endif
 
   Radio.GetLastPacketStats();
   linkStats.downlink_SNR = SNR_DESCALE(Radio.LastPacketSNRRaw);

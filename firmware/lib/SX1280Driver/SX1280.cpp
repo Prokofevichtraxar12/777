@@ -614,13 +614,19 @@ void ICACHE_RAM_ATTR SX1280Driver::CheckForSecondPacket()
 void ICACHE_RAM_ATTR SX1280Driver::GetLastPacketStats()
 {
     SX12XX_Radio_Number_t radio[2] = {SX12XX_Radio_1, SX12XX_Radio_2};
-    uint8_t processingRadioIdx = (instance->processingPacketRadio == SX12XX_Radio_1) ? 0 : 1;
-    uint8_t secondRadioIdx = !processingRadioIdx;
-
     uint8_t status[2];
     int8_t rssi[2];
     int8_t snr[2];
 
+#if defined(ZN_SINGLE_TX)
+    // These boards skip CheckForSecondPacket; the caller has validated radio 1.
+    gotRadio[0] = true;
+    gotRadio[1] = false;
+    constexpr uint8_t radioCount = 1;
+#else
+    constexpr uint8_t radioCount = 2;
+    uint8_t processingRadioIdx = (instance->processingPacketRadio == SX12XX_Radio_1) ? 0 : 1;
+    uint8_t secondRadioIdx = !processingRadioIdx;
     gotRadio[secondRadioIdx] = hasSecondRadioGotData;
     #if defined(DEBUG_RCVR_SIGNAL_STATS)
     if(!hasSecondRadioGotData)
@@ -628,8 +634,9 @@ void ICACHE_RAM_ATTR SX1280Driver::GetLastPacketStats()
         instance->rxSignalStats[secondRadioIdx].fail_count++;
     }
     #endif
+#endif
 
-    for(uint8_t i=0;i<2;i++)
+    for(uint8_t i=0;i<radioCount;i++)
     {
         if (gotRadio[i])
         {
@@ -659,7 +666,7 @@ void ICACHE_RAM_ATTR SX1280Driver::GetLastPacketStats()
     instance->strongestReceivingRadio = instance->processingPacketRadio;
 
     // when both radio got the packet, use the better RSSI one
-    if(gotRadio[0] && gotRadio[1])
+    if(radioCount == 2 && gotRadio[0] && gotRadio[1])
     {
         LastPacketSNRRaw = instance->fuzzy_snr(snr[0], snr[1], instance->FuzzySNRThreshold);
         // Update the strongest receiving radio to be the one with better signal strength
@@ -668,7 +675,7 @@ void ICACHE_RAM_ATTR SX1280Driver::GetLastPacketStats()
 
 #if defined(DEBUG_RCVR_SIGNAL_STATS)
     // stat updates
-    for (uint8_t i = 0; i < 2; i++)
+    for (uint8_t i = 0; i < radioCount; i++)
     {
         if (gotRadio[i])
         {
