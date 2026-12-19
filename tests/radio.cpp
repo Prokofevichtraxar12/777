@@ -7,6 +7,7 @@
 #include "device.h"
 #include "logging.h"
 #include "SX1280_Regs.h"
+#include "SX1280_signal.h"
 #if defined(ZARNITSA_SLOW_LINK)
 #include "../firmware/lib/CONFIG/volatile_binding.h"
 #define RADIO_SNR_SCALE 4 // SX1280.h is not included in the native driver stub
@@ -772,6 +773,26 @@ static std::string streamTrace(const Zarnitsa::Trace &log, size_t chunk)
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    struct RegisterBus
+    {
+        uint8_t registers[2] = {0x15, 0x2a};
+        unsigned writes = 0;
+        uint8_t ReadRegister(uint16_t address, int radio)
+        {
+            assert(address == 0x891);
+            return registers[radio];
+        }
+        void WriteRegister(uint16_t address, uint8_t value, int radio)
+        {
+            assert(address == 0x891);
+            if (++writes == 2) registers[radio] = value; // drop first write
+        }
+    } bus;
+    assert(sx1280HighSensitivity(bus, 0) && bus.registers[0] == 0xd5);
+    assert(!sx1280HighSensitivity(bus, 1) && bus.registers[1] == 0x2a);
+    for (int raw = 0; raw <= 255; ++raw)
+        for (int snr = -128; snr <= 127; ++snr)
+            assert(sx1280PacketRssi(raw, snr) == std::max(-127, -raw / 2 + std::min(0, snr / 4)));
     Trace log = {};
     assert(streamTrace(log, 1).find("\"events\":[]}") != std::string::npos);
     for (unsigned i = 0; i <= 256; ++i)

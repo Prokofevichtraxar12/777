@@ -1,6 +1,7 @@
 #include "SX1280_Regs.h"
 #include "SX1280_hal.h"
 #include "SX1280.h"
+#include "SX1280_signal.h"
 #include "logging.h"
 #include "RFAMP_hal.h"
 #include <math.h>
@@ -89,7 +90,8 @@ bool SX1280Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
         return false;
     }
 
-    hal.WriteRegister(0x0891, (hal.ReadRegister(0x0891, SX12XX_Radio_1) | 0xC0), SX12XX_Radio_1);   //default is low power mode, switch to high sensitivity instead
+    if (!sx1280HighSensitivity(hal, SX12XX_Radio_1))
+        ERRLN("SX1280 #1: high sensitivity not confirmed");
 
     if (GPIO_PIN_NSS_2 != UNDEF_PIN)
     {
@@ -101,7 +103,8 @@ bool SX1280Driver::Begin(uint32_t minimumFrequency, uint32_t maximumFrequency)
             return false;
         }
 
-        hal.WriteRegister(0x0891, (hal.ReadRegister(0x0891, SX12XX_Radio_2) | 0xC0), SX12XX_Radio_2);   //default is low power mode, switch to high sensitivity instead
+        if (!sx1280HighSensitivity(hal, SX12XX_Radio_2))
+            ERRLN("SX1280 #2: high sensitivity not confirmed");
     }
 
 #if defined(TARGET_RX)
@@ -251,8 +254,8 @@ void SX1280Driver::SetMode(SX1280_RadioOperatingModes_t OPmode, SX12XX_Radio_Num
     case SX1280_MODE_TX:
         //uses timeout Time-out duration = periodBase * periodBaseCount
         buf[0] = RX_TIMEOUT_PERIOD_BASE;
-        buf[1] = 0xFF; // no timeout set for now
-        buf[2] = 0xFF; // TODO dynamic timeout based on expected onairtime
+        buf[1] = 0xFF; // SET_TX: 65535 ticks (~1024 ms), unlike continuous SET_RX
+        buf[2] = 0xFF;
         hal.WriteCommand(SX1280_RADIO_SET_TX, buf, sizeof(buf), radioNumber, 100);
         break;
 
@@ -641,13 +644,8 @@ void ICACHE_RAM_ATTR SX1280Driver::GetLastPacketStats()
             else
             {
                 // LoRa mode has both RSSI and SNR
-                rssi[i] = -(int8_t)(status[0] / 2);
                 snr[i] = (int8_t)status[1];
-
-                // https://www.mouser.com/datasheet/2/761/DS_SX1280-1_V2.2-1511144.pdf p84
-                // need to subtract SNR from RSSI when SNR <= 0;
-                int8_t negOffset = (snr[i] < 0) ? (snr[i] / RADIO_SNR_SCALE) : 0;
-                rssi[i] += negOffset;
+                rssi[i] = sx1280PacketRssi(status[0], snr[i]);
             }
 
             // If radio # is 0, update LastPacketRSSI, otherwise LastPacketRSSI2
