@@ -1,8 +1,7 @@
 """Запуск сборки/прошивки через flasher/milflasher.py в отдельном потоке.
 
-Приложение не дублирует логику флешера: оно гоняет его как subprocess и
-стримит stdout/stderr в консоль UI. Для этого на ПК нужен Python с
-зависимостями из flasher/requirements.txt (platformio, esptool, requests).
+Выводим только журнал общей сборки; персонализация и запись запускаются
+отдельно, с закрытым каналом stdin и без трансляции диагностики.
 """
 
 import os
@@ -58,59 +57,75 @@ class Runner:
     def _milflasher(self):
         return os.path.join(self.repo_root, "flasher", "milflasher.py")
 
-    def run(self, argv, summary, *, binding_id=None):
+    def run(self, argv, summary, *, material=None):
         if self.busy:
             self.on_line("!! Дождитесь завершения текущей операции")
             return False
-        cmd = [python_exe(), self._milflasher()] + argv
+        python = python_exe()
+        if not python:
+            self.on_line("!! Не найден Python")
+            return False
+        cmd = [python, self._milflasher()] + argv
         self.on_line("→ " + summary)
         self._thread = threading.Thread(target=self._worker,
-                                        args=(cmd, summary, binding_id), daemon=True)
+                                        args=(cmd, summary, material), daemon=True)
         self._thread.start()
         return True
 
-    def build(self, preset, binding_id):
-        return self.run(["build", preset], "Сборка %s" % preset, binding_id=binding_id)
+    def build(self, preset):
+        return self.run(["build", preset, "--generic"], "Сборка без ключа: %s" % preset)
 
-    def flash_uart(self, preset, port, erase=False):
-        argv = ["flash", preset, "--port", port]
+    def seal(self, preset, key, uid):
+        return self.run(["seal", preset], "Шифрование %s.znfw" % preset, material=key + uid)
+
+    def flash_uart(self, preset, key, port, erase=False):
+        argv = ["flash-private", preset, "--port", port]
         if erase:
             argv.append("--erase")
-        return self.run(argv, "Прошивка %s по UART" % preset)
+        return self.run(argv, "Прошивка %s по UART" % preset, material=key)
 
-    def flash_wifi(self, preset, address, force=False):
-        argv = ["flash", preset, "--wifi", "--address", address]
-        if force:
-            argv.append("--force")
-        return self.run(argv, "Прошивка %s по WiFi" % preset)
+    def flash_wifi(self, preset, key, address):
+        argv = ["flash-private", preset, "--wifi", "--address", address]
+        return self.run(argv, "Прошивка %s по WiFi" % preset, material=key)
 
-    def _worker(self, cmd, summary, binding_id):
+    def _worker(self, cmd, summary, material):
         ok = False
         try:
             env = dict(os.environ, PYTHONIOENCODING="utf-8")
             env.pop("ZARNITSA_BINDING_ID", None)
-            if binding_id:
-                env["ZARNITSA_BINDING_ID"] = binding_id
-            self._proc = subprocess.Popen(
-                cmd, cwd=self.repo_root, env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, encoding="utf-8", errors="replace", bufsize=1)
-            for line in self._proc.stdout:
-                if any(field in line.lower() for field in (
-                        "uid bytes:", "build flags:", "my_binding_phrase", "my_uid",
-                        "uid_obf_salt", "zarnitsa_binding_id", "wifi-password",
-                        "home_wifi_", "--options", '"uid"')):
-                    continue
-                self.on_line(line.rstrip())
-            self._proc.wait()
+            if material is not None:
+                self._proc = subprocess.Popen(
+                    cmd, cwd=self.repo_root, env=env, stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self._proc.communicate(material)
+                if self._proc.returncode == 3:
+                    self.on_line("!! Нет подходящего образа. Проверьте пару, плату и "
+                                 "хранилище или соберите заново.")
+                elif self._proc.returncode:
+                    self.on_line("!! Проверьте зависимости flasher/requirements.txt, "
+                                 "сборку и подключение платы.")
+            else:
+                self._proc = subprocess.Popen(
+                    cmd, cwd=self.repo_root, env=env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    text=True, encoding="utf-8", errors="replace", bufsize=1)
+                for line in self._proc.stdout:
+                    if any(field in line.lower() for field in (
+                            "uid bytes:", "build flags:", "my_binding_phrase", "my_uid",
+                            "uid_obf_salt", "zarnitsa_binding_id", "wifi-password",
+                            "home_wifi_", "--options", '"uid"')):
+                        continue
+                    self.on_line(line.rstrip())
+                self._proc.wait()
             ok = self._proc.returncode == 0
         except FileNotFoundError:
             self.on_line("!! Python не найден. Установите Python 3 и "
                          "зависимости: pip install -r flasher/requirements.txt")
-        except Exception as exc:
-            self.on_line("!! Сбой запуска: %s" % exc)
+        except Exception:
+            self.on_line("!! Сбой запуска или передачи данных")
         finally:
             self._proc = None
+            self._thread = None
         self.on_done(ok, summary + (" — готово" if ok else " — ошибка"))
 
     def cancel(self):

@@ -30,6 +30,8 @@
     "DK250(-103dBm);DK500(-103dBm);K1000(-103dBm);" \
     "D50Hz(-112dBm);25Hz(-123dBm);50Hz(-120dBm);100Hz(-117dBm);100Hz Full(-112dBm);200Hz(-112dBm);200Hz Full(-111dBm);250Hz(-111dBm);" \
     "K1000 Full(-101dBm)"
+#elif defined(ZARNITSA_SLOW_LINK)
+#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz"
 #elif defined(RADIO_SX128X)
 #define STR_LUA_PACKETRATES \
     "50Hz(-115dBm);100Hz Full(-112dBm);150Hz(-112dBm);250Hz(-108dBm);333Hz Full(-105dBm);500Hz(-105dBm);" \
@@ -56,7 +58,11 @@ static char vtxFolderDynamicName[] = "VTX Admin (OFF:C:1 Aux11 )";
 static char modelMatchUnit[] = " (ID: 00)";
 static char tlmBandwidth[] = " (xxxxxbps)";
 static constexpr char folderNameSeparator[2] = {' ',':'};
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+static constexpr char tlmRatios[] = "Std;;;;;1:16;1:8;1:4;1:2";
+#else
 static constexpr char tlmRatios[] = "Std;Off;1:128;1:64;1:32;1:16;1:8;1:4;1:2;Race";
+#endif
 static constexpr char tlmRatiosMav[] = ";;;;;;;;1:2;";
 static constexpr char switchmodeOpts4ch[] = "Wide;Hybrid";
 static constexpr char switchmodeOpts4chMav[] = ";Hybrid";
@@ -415,7 +421,8 @@ void TXModuleEndpoint::updateTlmBandwidth()
   {
     tlmBandwidth[0] = ' ';
 
-    const uint16_t hz = 1000000 / ExpressLRS_currAirRate_Modparams->interval;
+    const uint32_t period = ExpressLRS_currAirRate_Modparams->interval;
+    const uint16_t hz = (1000000U + period / 2) / period;
     const uint8_t ratiodiv = TLMratioEnumToValue(eRatio);
     const uint8_t burst = TLMBurstMaxForRateRatio(hz, ratiodiv);
     const uint8_t bytesPerCall = OtaIsFullRes ? ELRS8_DATA_DL_BYTES_PER_CALL : ELRS4_DATA_DL_BYTES_PER_CALL;
@@ -631,7 +638,7 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
   if (idx >= RATE_MAX)
     return;
 
-#if defined(LOCK_RATE_WHEN_ARMED)
+#if defined(LOCK_RATE_WHEN_ARMED) || defined(ZARNITSA_SLOW_LINK)
   // Packet rate is selected by the operator before arming only
   if (isArmed)
   {
@@ -662,6 +669,10 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
     // would cause a race condition with the syncspam needing to get out
     // before the rate change
     deferExecutionMillis(10, [actualRate, newSwitchMode, newAntennaMode]() {
+#if defined(LOCK_RATE_WHEN_ARMED) || defined(ZARNITSA_SLOW_LINK)
+      if (isArmed)
+        return;
+#endif
       config.SetRate(actualRate);
       config.SetSwitchMode(newSwitchMode);
       config.SetAntennaMode(newAntennaMode);
@@ -989,6 +1000,10 @@ void TXModuleEndpoint::updateParameters()
 {
   bool isMavlinkMode = config.GetLinkMode() == TX_MAVLINK_MODE;
   uint8_t currentRate = adjustPacketRateForBaud(config.GetRate());
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed && ExpressLRS_currAirRate_Modparams)
+    currentRate = ExpressLRS_currAirRate_Modparams->index;
+#endif
 #if defined(RADIO_LR1121)
   // calculate currentRfBand from current packet-rate
   currentRfBand = RadioBandMod::getBand(get_elrs_airRateConfig(currentRate)->radio_type);

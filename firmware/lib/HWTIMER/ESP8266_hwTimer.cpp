@@ -45,6 +45,8 @@ void ICACHE_RAM_ATTR hwTimer::resume()
         isTick = false;
 #if defined(TARGET_TX)
         NextTimeout = ESP.getCycleCount() + HWtimerInterval;
+#elif defined(ZARNITSA_SLOW_LINK)
+        NextTimeout = ESP.getCycleCount() + Zarnitsa::replyDelayUs * HWTIMER_TICKS_PER_US * HWTIMER_PRESCALER;
 #else
         // Fire the timer in 20us to get it started close to the correct starting time and phase.
         // The 20us delay is requied to allow the transceiver IRQ enough time to return and finish IsrCallback().
@@ -58,7 +60,7 @@ void ICACHE_RAM_ATTR hwTimer::resume()
     }
 }
 
-void hwTimer::updateInterval(uint32_t newTimerInterval)
+void ICACHE_RAM_ATTR hwTimer::updateInterval(uint32_t newTimerInterval)
 {
     // timer should not be running when updateInterval() is called
     HWtimerInterval = newTimerInterval * (HWTIMER_TICKS_PER_US * HWTIMER_PRESCALER);
@@ -66,8 +68,8 @@ void hwTimer::updateInterval(uint32_t newTimerInterval)
 
 void ICACHE_RAM_ATTR hwTimer::phaseShift(int32_t newPhaseShift)
 {
-    int32_t minVal = -(HWtimerInterval >> 2);
-    int32_t maxVal = (HWtimerInterval >> 2);
+    const int32_t maxVal = (HWtimerInterval >> 2) / (HWTIMER_TICKS_PER_US * HWTIMER_PRESCALER);
+    const int32_t minVal = -maxVal;
 
     // phase shift is in microseconds
     PhaseShift = constrain(newPhaseShift, minVal, maxVal) * (HWTIMER_TICKS_PER_US * HWTIMER_PRESCALER);

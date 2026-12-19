@@ -48,14 +48,14 @@ def die(msg):
     sys.exit(1)
 
 
-def run(cmd, cwd=None, *, stdin_data=None):
+def run(cmd, cwd=None, *, stdin_data=None, env=None):
     print('+ %s' % ' '.join(cmd))
     # Options JSON is the only stdin payload. Every other command, including
     # PlatformIO, gets no terminal so it cannot stop and ask for a target.
     if stdin_data is None:
-        result = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL)
+        result = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, env=env)
     else:
-        result = subprocess.run(cmd, cwd=cwd, input=stdin_data)
+        result = subprocess.run(cmd, cwd=cwd, input=stdin_data, env=env)
     if result.returncode != 0:
         die('команда завершилась с кодом %d' % result.returncode)
 
@@ -84,11 +84,14 @@ def read_options_json(firmware_bin):
     return raw.split(b'\0', 1)[0].decode('utf-8') or '{}'
 
 
-def build(preset):
-    env = PRESETS[preset]['pio_env']
+def build(preset, generic=False):
+    pio_env = PRESETS[preset]['pio_env']
     print('=== Сборка %s (%s) ===' % (preset, PRESETS[preset]['description']))
-    run([find_pio(), 'run', '-e', env], cwd=FIRMWARE_DIR)
-    os.environ.pop('ZARNITSA_BINDING_ID', None)
+    env = os.environ.copy()
+    env.pop('ZARNITSA_BINDING_ID', None)
+    if generic:
+        env['ZARNITSA_GENERIC_BUILD'] = '1'
+    run([find_pio(), 'run', '-e', pio_env], cwd=FIRMWARE_DIR, env=env)
 
     firmware_bin = os.path.join(build_dir(preset), 'firmware.bin')
     if not os.path.isfile(firmware_bin):
@@ -99,7 +102,10 @@ def build(preset):
          os.path.join('python', 'UnifiedConfiguration.py'),
          '--target', PRESETS[preset]['target'],
          '--options-stdin',
-         firmware_bin], cwd=FIRMWARE_DIR, stdin_data=options.encode('utf-8'))
+         firmware_bin], cwd=FIRMWARE_DIR, stdin_data=options.encode('utf-8'), env=env)
+
+    if generic:
+        return firmware_bin  # Only the app's separate sealing step writes to out/.
 
     os.makedirs(OUT_DIR, exist_ok=True)
     out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
@@ -130,13 +136,8 @@ def esptool_cmd(args):
     run([tool] + args)
 
 
-def flash_uart(preset, port, erase):
-    out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
-    if not os.path.isfile(out_bin):
-        die('сначала выполните: python milflasher.py build %s' % preset)
-
+def uart_args(preset, port, erase, out_bin, bdir):
     platform = PRESETS[preset]['platform']
-    print('=== Прошивка %s через UART (%s) ===' % (preset, port))
     if platform == 'esp8266':
         args = ['--chip', 'esp8266', '--port', port, '--baud', str(BAUD_RATE),
                 '--after', 'soft_reset', 'write_flash']
@@ -144,10 +145,6 @@ def flash_uart(preset, port, erase):
             args.append('--erase-all')
         args += ['0x0000', out_bin]
     else:
-        bdir = build_dir(preset)
-        for extra in ('bootloader.bin', 'partitions.bin', 'boot_app0.bin'):
-            if not os.path.isfile(os.path.join(bdir, extra)):
-                die('не найден %s в %s — выполните build заново' % (extra, bdir))
         args = ['--chip', 'esp32', '--port', port, '--baud', str(BAUD_RATE),
                 '--after', 'hard_reset', 'write_flash', '-z',
                 '--flash_mode', 'dio', '--flash_freq', '40m', '--flash_size', 'detect',
@@ -157,7 +154,20 @@ def flash_uart(preset, port, erase):
                 '0x10000', out_bin]
         if erase:
             args.insert(args.index('write_flash') + 1, '--erase-all')
-    esptool_cmd(args)
+    return args
+
+
+def flash_uart(preset, port, erase):
+    out_bin = os.path.join(OUT_DIR, '%s.bin' % preset)
+    if not os.path.isfile(out_bin):
+        die('сначала выполните: python milflasher.py build %s' % preset)
+    bdir = build_dir(preset)
+    if PRESETS[preset]['platform'] == 'esp32':
+        for extra in ('bootloader.bin', 'partitions.bin', 'boot_app0.bin'):
+            if not os.path.isfile(os.path.join(bdir, extra)):
+                die('не найден %s в %s — выполните build заново' % (extra, bdir))
+    print('=== Прошивка %s через UART (%s) ===' % (preset, port))
+    esptool_cmd(uart_args(preset, port, erase, out_bin, bdir))
     print('=== Прошивка завершена ===')
 
 
@@ -210,7 +220,8 @@ def flash_wifi(preset, address, force):
 
 def main():
     parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / SpeedyBee Nano (AUTO_TUNE)')
-    parser.add_argument('action', choices=['build', 'flash', 'all'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка')
+    parser.add_argument('action', choices=['build', 'flash', 'all', 'seal', 'flash-private'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка; seal и flash-private — внутренние команды приложения')
+    parser.add_argument('--generic', action='store_true', help='только для build: сборка без секретов для приложения')
     parser.add_argument('preset', choices=list(PRESETS.keys()), help='tx12 — RadioMaster TX12, sb_nano — SpeedyBee Nano RX')
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--port', help='COM-порт для прошивки по UART (например COM5 или /dev/ttyUSB0)')
@@ -220,8 +231,17 @@ def main():
     parser.add_argument('--force', action='store_true', help='принудительная прошивка при несовпадении таргета (только WiFi)')
     args = parser.parse_args()
 
+    if args.generic and args.action != 'build':
+        parser.error('--generic доступен только для build')
+    if args.action in ('seal', 'flash-private'):
+        if args.force or (args.action == 'flash-private' and not (args.wifi or args.port)):
+            parser.error('укажите --port или --wifi, без --force')
+        sys.path.insert(0, os.path.join(FIRMWARE_DIR, 'python'))
+        from private_firmware import process
+        process(args, PRESETS[args.preset], build_dir(args.preset), OUT_DIR, uart_args)
+        return
     if args.action in ('build', 'all'):
-        build(args.preset)
+        build(args.preset, args.generic)
     if args.action in ('flash', 'all'):
         if args.wifi:
             flash_wifi(args.preset, args.address, args.force)

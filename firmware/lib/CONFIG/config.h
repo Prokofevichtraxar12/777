@@ -133,8 +133,21 @@ public:
     uint32_t Commit();
 
     // Getters
-    uint8_t GetRate() const { return m_model->rate; }
-    uint8_t GetTlm() const { return m_model->tlm; }
+    uint8_t GetRate() const {
+#if defined(ZARNITSA_SLOW_LINK)
+        return Zarnitsa::validRate(m_model->rate);
+#else
+        return m_model->rate;
+#endif
+    }
+    uint8_t GetTlm() const {
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+        // Old Off/Race and sparse telemetry settings cannot negotiate maps.
+        if (m_model->tlm < TLM_RATIO_1_16 || m_model->tlm > TLM_RATIO_1_2)
+            return TLM_RATIO_STD;
+#endif
+        return m_model->tlm;
+    }
     uint8_t GetPower() const { return m_model->power; }
     bool GetDynamicPower() const { return m_model->dynamicPower; }
     uint8_t GetBoostChannel() const { return m_model->boostChannel; }
@@ -293,7 +306,13 @@ public:
     bool     IsModified() const { return m_modified != 0; }
     const rx_config_pwm_t *GetPwmChannel(uint8_t ch) const { return &m_config.pwmChannels[ch]; }
     bool GetForceTlmOff() const { return m_config.forceTlmOff; }
-    uint8_t GetRateInitialIdx() const { return m_config.rateInitialIdx; }
+    uint8_t GetRateInitialIdx() const {
+#if defined(ZARNITSA_SLOW_LINK)
+        return Zarnitsa::validRate(m_config.rateInitialIdx);
+#else
+        return m_config.rateInitialIdx;
+#endif
+    }
     eSerialProtocol GetSerialProtocol() const { return (eSerialProtocol)m_config.serialProtocol; }
 #if defined(PLATFORM_ESP32)
     eSerial1Protocol GetSerial1Protocol() const { return (eSerial1Protocol)m_config.serial1Protocol; }

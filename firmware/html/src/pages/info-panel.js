@@ -23,7 +23,7 @@ class InfoPanel extends LitElement {
                     <tr><td><b>Firmware</b></td><td>${elrsState.settings.target}</td></tr>
                     <tr><td><b>Radio</b></td><td>${elrsState.settings['radio-type']}</td></tr>
                     <tr><td><b>Domain</b></td><td>${formatBand()}</td></tr>
-                    <tr><td><b>Binding UID</b></td><td>${elrsState.config.uid.toString()}</td></tr>
+                    <tr><td><b>Binding status</b></td><td>${elrsState.settings.uidtype}</td></tr>
                     <tr><td><b>WiFi State</b></td><td>${formatWifiRssi()}</td></tr>
                     </tbody>
                 </table>

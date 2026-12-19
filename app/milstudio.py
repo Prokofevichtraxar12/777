@@ -70,6 +70,7 @@ class MilStudio(ctk.CTk):
         self.vault = Vault(os.path.join(app_dir(), VAULT_NAME))
         self.cfg = self._load_settings()
         self._queue = []
+        self._running = False
 
         self.runner = backend.Runner(
             self.repo_root or os.getcwd(),
@@ -217,6 +218,9 @@ class MilStudio(ctk.CTk):
         self.log("Профиль применён — проверьте параметры и запишите super_defines.txt")
 
     def save_link_config(self, cfg, error_label):
+        if self._running:
+            error_label.configure(text="Дождитесь завершения текущей операции")
+            return False
         errors = config_gen.validate(cfg)
         if errors:
             error_label.configure(text="\n".join(errors))
@@ -236,82 +240,87 @@ class MilStudio(ctk.CTk):
             raise RuntimeError("репозиторий не найден")
         return self.repo_root
 
-    def _ensure_config(self):
-        """Перед сборкой перезаписываем super_defines из текущей конфигурации,
-        чтобы TX и RX гарантированно получили одинаковые ключ и AUTO_TUNE."""
+    def _ensure_config(self, build=True):
         if self.repo_root is None:
-            self.log("!! Репозиторий не найден — сборка невозможна")
+            self.log("!! Репозиторий не найден")
             return False
-        if self.runner.busy or self._queue:
+        if self._running or self.runner.busy or self._queue:
             self.log("!! Дождитесь завершения текущей операции")
             return False
-        phrase = self.vault_phrase(self.cfg.get("binding_label")) or ""
-        cfg = dict(self.cfg, binding_phrase=phrase)
-        errors = config_gen.validate(cfg)
-        if errors:
-            self.log("!! Конфигурация не записана:")
-            for err in errors:
-                self.log("   " + err)
-            self.log("   Откройте вкладку «Связь», выберите ключ и запишите super_defines")
+        label = self.cfg.get("binding_label")
+        phrase = self.vault_phrase(label)
+        if not phrase or self.pages["link"].key_var.get() != label:
+            self.log("!! Откройте хранилище, выберите ключ и сохраните «Связь»")
             return False
-        config_gen.write(self.repo_root, cfg)
-        return config_gen.binding_id(phrase)
+        if build:
+            try:
+                config_gen.write(self.repo_root, dict(self.cfg, binding_phrase=phrase))
+            except (OSError, TypeError, ValueError):
+                self.log("!! Не удалось записать super_defines. Проверьте «Связь» и доступ к файлу")
+                return False
+        return True
 
     def build(self, preset):
-        binding_id = self._ensure_config()
-        if binding_id:
-            self._enqueue([lambda: self.runner.build(preset, binding_id)])
+        self._start([preset])
 
     def flash(self, preset, page):
-        steps = self._flash_steps(preset, page)
-        if steps:
-            self._enqueue(steps)
+        self._start([preset], page, build=False)
 
     def build_and_flash(self, preset, page):
-        binding_id = self._ensure_config()
-        if not binding_id:
-            return
-        steps = [lambda: self.runner.build(preset, binding_id)]
-        steps += self._flash_steps(preset, page)
-        if len(steps) > 1:
-            self._enqueue(steps)
+        self._start([preset], page)
 
     def flash_pair(self, page):
-        binding_id = self._ensure_config()
-        if not binding_id:
+        self._start(DEVICE_ORDER, page)
+
+    def _start(self, presets, page=None, build=True):
+        if not self._ensure_config(build):
             return
+        label = self.cfg["binding_label"]
+        revision = self.vault.revision
         steps = []
-        for preset in DEVICE_ORDER:
-            steps.append(lambda p=preset: self.runner.build(p, binding_id))
-            steps += self._flash_steps(preset, page)
-        self._enqueue(steps)
+        for preset in presets:
+            if build:
+                steps.append(lambda p=preset: self.runner.build(p))
+                steps.append(lambda p=preset: self.runner.seal(
+                    p, self.vault.firmware_key(label, p),
+                    bytes.fromhex(config_gen.binding_id(self.vault_phrase(label)))))
+            if page is None:
+                continue
+            if page.use_wifi(preset):
+                steps.append(lambda p=preset, ip=page.address(preset):
+                             self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip))
+            else:
+                port = page.selected_port(preset)
+                if not port:
+                    self.log("!! Не выбран COM-порт для " + preset)
+                    return
+                steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
+                             self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase))
 
-    def _flash_steps(self, preset, page):
-        if page.use_wifi(preset):
-            return [lambda p=preset, pg=page:
-                    self.runner.flash_wifi(p, pg.address(p))]
-        port = page.selected_port(preset)
-        if not port:
-            self.log("!! Не выбран COM-порт для " + preset)
-            return []
-        return [lambda p=preset, pt=port, e=page.erase(preset):
-                self.runner.flash_uart(p, pt, e)]
-
-    def _enqueue(self, steps):
-        self._queue.extend(steps)
+        # Store only public choices, never key material or a UID in queued steps.
+        self._queue.extend((revision, label, step) for step in steps)
         self._pump()
 
     def _pump(self):
-        if self.runner.busy or not self._queue:
+        if self._running or not self._queue:
             return
-        step = self._queue.pop(0)
-        if step() is False:
+        revision, label, step = self._queue.pop(0)
+        if (revision is not self.vault.revision or not self.vault.is_open
+                or label != self.cfg.get("binding_label")
+                or label != self.pages["link"].key_var.get()):
+            self.log("!! Хранилище или выбранная пара изменились — операция отменена")
+            self._queue.clear()
+            self._set_status("отменено", theme.DANGER)
+            return
+        self._running = step()
+        if not self._running:
             self._queue.clear()
             self._set_status("готов", theme.TEXT_MUTED)
             return
         self._set_status("работаю…", theme.ACCENT)
 
     def _step_done(self, ok, summary):
+        self._running = False
         self.log(("== " if ok else "!! ") + summary)
         if not ok:
             self._queue.clear()

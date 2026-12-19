@@ -47,6 +47,10 @@ extern bool pwmSerialDefined;
 
 #if defined(RADIO_SX128X)
 #define Regulatory_Domain_ISM_2400 1
+#if defined(ZARNITSA_RATES)
+#define ZARNITSA_SLOW_LINK
+#include "zarnitsa_link.h"
+#endif
 // ISM 2400 band is in use => undefine other requlatory domain defines
 #undef Regulatory_Domain_AU_915
 #undef Regulatory_Domain_EU_868
