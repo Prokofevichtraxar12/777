@@ -84,7 +84,7 @@ class ConfigTest(unittest.TestCase):
         ):
             with self.subTest(profile=profile, grid=grid):
                 self.assertEqual(build_flags(profile, extra, metadata=True),
-                                 [5, grid, *radio_settings(profile or {}), "000000"])
+                                 [6, grid, *radio_settings(profile or {}), "000000"])
 
     def test_generic_build_tracks_the_public_profile_for_both_roles(self):
         cfg = dict(self.profile, relay_enabled=True, txpower_enabled=True, txpower_p1=10, txpower_p2=-25)
@@ -201,7 +201,7 @@ class ConfigTest(unittest.TestCase):
         for rx in False, True:
             self.assertIn("-DZN_SNAPSHOT", build_flags(cfg, rx=rx))
             self.assertEqual(build_flags(cfg, metadata=True, rx=rx),
-                             [6, 100, *radio_settings(cfg), "000000"])
+                             [7, 100, *radio_settings(cfg), "000000"])
         self.assertEqual(radio_settings(cfg)[-1], 128)
         for override in (dict(fast_mask=1), dict(autotune_channel=9), dict(snapshot="yes"),
                          dict(relay_enabled=True, relay_led_channel=9, relay_led_pos=31)):
@@ -216,7 +216,7 @@ class ConfigTest(unittest.TestCase):
             profile = dict(cfg, autotune_channel=ch)
             self.assertFalse(config_gen.validate(profile))
             self.assertIn(f"-DCUSTOM_FREQ2=2457,2480,0,{mode}", build_flags(profile))
-            self.assertEqual(build_flags(profile, metadata=True), [5, 100, *radio_settings(profile), "000000"])
+            self.assertEqual(build_flags(profile, metadata=True), [6, 100, *radio_settings(profile), "000000"])
         self.assertEqual(config_gen.switch_assignments(cfg), {7: ["CUSTOM_FREQ2"]})
         for changes in (dict(band2_min=2440), dict(band2_min=2479), dict(autotune_enabled=False),
                         dict(autotune_channel=0), dict(custom_min=2410, custom_max=2430),

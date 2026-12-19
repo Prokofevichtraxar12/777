@@ -153,7 +153,7 @@ def check_radio_ranges():
     snapshot = "-DZN_SNAPSHOT" in build_flags
     if snapshot and (fast_mask or (switch_code // 10 if switch_code else auto_channel) == 9):
         raise ValueError("SNAPSHOT: incompatible with FAST_SWITCH or three-position CH9")
-    json_flags["zn-link"] = [6 if snapshot else 5, channels, auto_channel, *first_band, *second_band, *custom,
+    json_flags["zn-link"] = [7 if snapshot else 6, channels, auto_channel, *first_band, *second_band, *custom,
                              bind_hz, *custom2, switch_code, 128 if snapshot else fast_mask, env.get("GIT_SHA")]
 
 def process_build_flag(define):

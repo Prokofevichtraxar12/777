@@ -10,9 +10,9 @@ namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 5;
 #if defined(ZN_SNAPSHOT)
-constexpr uint8_t wireRevision = 6; // switchEncMode=1 means Snapshot, not Hybrid
+constexpr uint8_t wireRevision = 7; // switchEncMode=1 means Snapshot, not Hybrid
 #else
-constexpr uint8_t wireRevision = 5; // zn-link: BW406 waveform added, update TX and RX together
+constexpr uint8_t wireRevision = 6; // zn-link: telemetry on the base band, update TX and RX together
 #endif
 
 // Personalised images already have a complete, locally provisioned UID.
