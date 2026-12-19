@@ -341,6 +341,13 @@ void SX1280Driver::SetPacketParamsFLRC(uint8_t HeaderType,
     buf[6] = 0x08;                              // Must be whitening disabled
     hal.WriteCommand(SX1280_RADIO_SET_PACKETPARAMS, buf, sizeof(buf), SX12XX_Radio_All, 30);
 
+    SetFlrcCrcSeedSyncWord(syncWord, crcSeed, cr);
+}
+
+void SX1280Driver::SetFlrcCrcSeedSyncWord(uint32_t syncWord, uint16_t crcSeed, uint8_t cr)
+{
+    uint8_t buf[4];
+
     // CRC seed (use dedicated cipher)
     buf[0] = (uint8_t)(crcSeed >> 8);
     buf[1] = (uint8_t)crcSeed;
