@@ -501,6 +501,19 @@ static void testWideService()
 static void testModelRate()
 {
     using namespace Zarnitsa;
+    // The main loop must remain able to service TX_DONE while Bind waits.
+    BindRequest bindRequest;
+    bindRequest.request();
+    assert(!bindRequest.take(true, false) && bindRequest.pending());
+    assert(bindRequest.take(true, true) && !bindRequest.pending());
+    assert(!bindRequest.take(true, true));
+    bindRequest.request();
+    assert(!bindRequest.take(false, false)); // ARM while radio is busy
+    assert(!bindRequest.take(true, true));
+    bindRequest.request();
+    bindRequest.cancel(); // handset disconnected
+    assert(!bindRequest.take(true, true));
+
     uint8_t live = 0;
     int rtc = 17;
     ModelRate rate;

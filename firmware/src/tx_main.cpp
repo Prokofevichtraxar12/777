@@ -107,6 +107,7 @@ Zarnitsa::RateRequest operatorRate;
 static Zarnitsa::RatioRecovery ratioRecovery;
 static Zarnitsa::CommitSlots commitSlots;
 static bool retunePending = false;
+static Zarnitsa::BindRequest bindRequest;
 static Zarnitsa::ModelRate modelRate;
 static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
 static uint32_t pairSessionMs; // exclude RX reports from an earlier link/model
@@ -128,6 +129,22 @@ bool TlmRatioPending()
   return ratioRecovery.pending();
 }
 
+// A deliberate restart is not the short RF dropout covered by the
+// delayed "telemetry lost" callout. No old reply may attest to a new link.
+static void resetDownlink()
+{
+  LastTLMpacketRecv_Ms = 0;
+  RxDisconnected_Ms = 0;
+  LqTQly.reset100();
+  linkStats.uplink_Link_quality = linkStats.downlink_Link_quality = 0;
+  linkStats.uplink_RSSI_1 = linkStats.uplink_RSSI_2 = 0;
+  linkStats.downlink_RSSI_1 = linkStats.downlink_RSSI_2 = 0;
+  linkStats.uplink_SNR = linkStats.downlink_SNR = 0;
+  pairSessionMs = millis();
+  connectionHasModelMatch = false;
+  operatorRate.cancel();
+}
+
 bool ICACHE_RAM_ATTR RateLinkReady()
 {
   if (connectionState != connected || !connectionHasModelMatch || InBindingMode || ModelUpdatePending ||
@@ -146,7 +163,7 @@ bool ICACHE_RAM_ATTR RateLinkReady()
 
 uint8_t MSPDataPackage[5];
 #define BindingSpamAmount 25
-static uint8_t BindingSendCount;
+static volatile uint8_t BindingSendCount;
 bool RxWiFiReadyToSend = false;
 
 static TxTlmRcvPhase_e TelemetryRcvPhase = ttrpTransmitting;
@@ -614,10 +631,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   retunePending = false; // Radio.Config below selects the initial hop
   NextPacketIsDataUl = true; // allow the initial SYNC at nonce 1
   TelemetryRcvPhase = ttrpTransmitting;
-  LastTLMpacketRecv_Ms = 0;
-  pairSessionMs = millis();
-  connectionHasModelMatch = false; // require new LINKSTATS, not just any telemetry
-  operatorRate.cancel();
+  resetDownlink();
   syncSpamCounterAfterRateChange = InBindingMode ? 0 : syncSpamAmountAfterRateChange;
 #endif
 #if defined(DEBUG_FREQ_CORRECTION) && defined(RADIO_SX128X)
@@ -687,6 +701,13 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   rfModeLastChangedMS = millis();
 #if defined(ZARNITSA_SLOW_LINK)
   LbtEnableIfRequired(); // the RSSI settling time depends on the new SF
+  if (LbtIsEnabled)
+  {
+    // Config leaves the radio in standby. Listen before the first TX,
+    // not just after the first completed hop.
+    Radio.RXnb();
+    LbtCcaTimerStart();
+  }
   if (restartTimer)
     hwTimer::resume();
 #endif
@@ -938,10 +959,16 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   {
 #if defined(ZARNITSA_SLOW_LINK)
     traceSlot(Zarnitsa::lbt, lastRcData);
-#endif
+    // No physical transmission, so release the slot just like stale RC.
+    // A synthetic TX_DONE in the shared deferred queue can be dropped or
+    // arrive after a mode change. Do not acknowledge an unsent rate change.
+    prepareNextSlot();
+    busyTransmitting = false;
+#else
     // No packet will be sent due to LBT.
     // Defer TXdoneCallback() to prepare for TLM when the IRQ is normally triggered.
     deferExecutionMicros(ExpressLRS_currAirRate_RFperfParams->TOA, Radio.TXdoneCallback);
+#endif
   }
   else
 #endif
@@ -1084,15 +1111,16 @@ void ICACHE_RAM_ATTR timerCallback()
 
 static void UARTdisconnected()
 {
-#if defined(ZARNITSA_SLOW_LINK)
-  handset->expireRC(handset->GetRCdataLastRecv());
-  pairSessionMs = millis();
-  operatorRate.cancel();
-#endif
   hwTimer::stop();
   setConnectionState(noCrossfire);
+#if defined(ZARNITSA_SLOW_LINK)
+  handset->expireRC(handset->GetRCdataLastRecv());
+  bindRequest.cancel();
+  resetDownlink();
+#else
   // Since not going from connected -> disconnected, set LQ=0 to make sure the handset knows we stopped TXing when it comes back
   linkStats.uplink_Link_quality = 0;
+#endif
 }
 
 static void UARTconnected()
@@ -1108,6 +1136,9 @@ static void UARTconnected()
     // starting to transmit, to make sure a ModelID update isn't coming
     // right behind it
     setConnectionState(awaitingModelId);
+#if defined(ZARNITSA_SLOW_LINK)
+    resetDownlink();
+#endif
   }
   // But start the timer to get OpenTX sync going and a ModelID update sent
   hwTimer::resume();
@@ -1292,8 +1323,11 @@ static void CheckConfigChangePending()
 bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 {
 #if defined(ZARNITSA_SLOW_LINK)
-  if (commitInProgress)
-    return false; // the live nonce and hop may be behind the slot clock
+  // The live nonce may lag the slot clock during writes. Likewise, a
+  // delayed IRQ must never reconnect a stopped or reconfigured handset.
+  if (commitInProgress || InBindingMode || TelemetryRcvPhase != ttrpExpectingTelem ||
+      (connectionState != connected && connectionState != disconnected))
+    return false;
 #endif
   // busyTransmitting is required here to prevent accidental rxdone IRQs due to interference triggering RXdoneISR.
   if (LqTQly.currentIsSet() || busyTransmitting)
@@ -1524,20 +1558,28 @@ static void queueBindRequest()
 
 static void EnterBindingMode()
 {
-#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
-  if (!firmwareOptions.hasUID)
-    return;
-#endif
 #if defined(ZARNITSA_SLOW_LINK)
-  if (isArmed)
+  // Handset/UI callbacks only request Bind. Service it on the loop core,
+  // where the slot alarm was installed. Never spin on a future TX_DONE.
+  if (!bindRequest.pending())
     return;
-#endif
+  noInterrupts();
+  const bool allowed = !isArmed && !InBindingMode && (connectionState < MODE_STATES || connectionState == noCrossfire);
+  if (!bindRequest.take(allowed, !busyTransmitting && !commitInProgress))
+  {
+    interrupts();
+    return;
+  }
+  hwTimer::stop();
+  interrupts();
+#else
   if (InBindingMode)
       return;
 
   // Disable the TX timer and wait for any TX to complete
   hwTimer::stop();
   while (busyTransmitting);
+#endif
 
   queueBindRequest();
 
@@ -1566,6 +1608,17 @@ static void ExitBindingMode()
   if (!InBindingMode)
     return;
 
+#if defined(ZARNITSA_SLOW_LINK)
+  // BindingSendCount changes before TX_DONE, not after it.
+  noInterrupts();
+  if (busyTransmitting)
+  {
+    interrupts();
+    return;
+  }
+  hwTimer::stop();
+  interrupts();
+#endif
   DataUlSender.ResetState();
 
   // Reset CRCInit to UID-defined value
@@ -1581,8 +1634,16 @@ static void ExitBindingMode()
 
 void EnterBindingModeSafely()
 {
-  // TX can always enter binding mode safely as the function handles stopping the transmitter
+#if defined(ZARNITSA_SLOW_LINK)
+#if defined(ZARNITSA_AIR_CRYPTO)
+  if (!firmwareOptions.hasUID)
+    return;
+#endif
+  if (!isArmed && !InBindingMode)
+    bindRequest.request();
+#else
   EnterBindingMode();
+#endif
 }
 
 void ProcessMSPPacket(uint32_t now, mspPacket_t *packet)
@@ -2037,7 +2098,7 @@ void setup()
     TxUSB = BackpackOrLogStrm;
   }
 
-  registerButtonFunction(ACTION_BIND, EnterBindingMode);
+  registerButtonFunction(ACTION_BIND, EnterBindingModeSafely);
   registerButtonFunction(ACTION_INCREASE_POWER, cyclePower);
 
   devicesStart();
@@ -2083,6 +2144,9 @@ void loop()
 
   HandleUARTin();
 
+#if defined(ZARNITSA_SLOW_LINK)
+  EnterBindingMode();
+#endif
   if (connectionState > MODE_STATES)
   {
     return;

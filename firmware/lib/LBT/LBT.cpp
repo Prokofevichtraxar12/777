@@ -168,6 +168,16 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
     return radioNumber;
   }
 
+#if defined(ZN_SINGLE_TX)
+  // A power change can enable CCA between slots while the chip is idle.
+  // An old timestamp is not evidence of listening on the current carrier.
+  if (!Radio.IsReceiving())
+  {
+    Radio.RXnb();
+    LbtCcaTimerStart();
+  }
+#endif
+
   // RX can reply immediately after a hop. TX can also arrive here just
   // after returning from a missed downlink on a different carrier.
   const uint32_t elapsed = micros() - rxStartTime;

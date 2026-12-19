@@ -11,16 +11,27 @@ firmware_options_t firmwareOptions{};
 const char version[] = "test";
 static uint32_t nowUs;
 static int8_t sample;
-SX1280Driver::SX1280Driver() = default;
+SX1280Driver::SX1280Driver() : currOpmode(SX1280_MODE_STDBY_RC) {}
+void SX1280Driver::SetMode(SX1280_RadioOperatingModes_t mode, SX12XX_Radio_Number_t)
+{
+    currOpmode = mode;
+}
+
+void SX1280Driver::RXnb()
+{
+    currOpmode = SX1280_MODE_RX_CONT;
+}
+
 void SX1280Driver::SetFrequencyReg(uint32_t word, SX12XX_Radio_Number_t radio, bool listen)
 {
     assert(radio == SX12XX_Radio_All && listen);
     currFreq = word;
+    RXnb();
 }
 
 int8_t SX1280Driver::GetRssiInst(SX12XX_Radio_Number_t radio)
 {
-    assert(radio == SX12XX_Radio_1);
+    assert(radio == SX12XX_Radio_1 && IsReceiving());
     return sample;
 }
 
@@ -75,6 +86,14 @@ int main()
         assert(LbtChannelIsClear(SX12XX_Radio_All) == SX12XX_Radio_1);
         assert(LbtChannelIsClear(SX12XX_Radio_NONE) == SX12XX_Radio_NONE);
         assert(nowUs - start == delays[i]);
+        // A new configuration or power-switch transition can leave the
+        // chip idle with an old CCA timestamp. A busy channel must block.
+        Radio.SetTxIdleMode();
+        sample = cutoff;
+        nowUs += 20000;
+        const uint32_t idle = nowUs;
+        assert(LbtChannelIsClear(SX12XX_Radio_All) == SX12XX_Radio_NONE);
+        assert(nowUs - idle == delays[i]);
     }
     puts("Five RF modes: handset limits, CE listen time and bandwidth-dependent thresholds passed");
 }

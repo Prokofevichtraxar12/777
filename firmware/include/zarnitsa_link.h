@@ -148,6 +148,28 @@ public:
 };
 
 #if defined(TARGET_TX) || defined(UNIT_TEST)
+// The UI can ask for Bind while the loop is waiting for a radio IRQ.
+// A subsequent ARM or disconnect cancels the request, even if still busy.
+class BindRequest
+{
+    std::atomic<uint32_t> requested{0};
+
+public:
+    void request() { requested.store(1); }
+    void cancel() { requested.store(0); }
+    bool pending() const { return requested.load() != 0; }
+
+    bool take(bool allowed, bool idle)
+    {
+        if (!allowed)
+        {
+            cancel();
+            return false;
+        }
+        return idle && requested.exchange(0);
+    }
+};
+
 // The slot interrupt can run with the flash cache off during a settings
 // write. Count ticks in RAM; replay all of them, even across nonce wrap,
 // once the main loop can safely call the map and session handlers again.
