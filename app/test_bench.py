@@ -83,6 +83,16 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(radio_settings({"autotune_enabled": False}), [0] * 7 + [50] + [0] * 4)
         self.assertEqual(radio_settings({"autotune_channel": 32})[0], 17)
 
+    def test_fast_switch_conservative_bound_is_hybrid_only(self):
+        pair = "tx12", "bf_nano"
+        self.assertEqual(twin(pair, {}), twin(pair, {"fast_mask": 2}))
+        for ratio in (2, 4, 8, 16):
+            p = twin(pair, {"fast_mask": 2}, 44, "Hybrid", ratio)
+            self.assertTrue(p["priority"])
+            self.assertGreater(p["aux_ms"], twin(pair, {}, 44, "Hybrid", ratio)["aux_ms"])
+            self.assertGreater(p["loss_ms"], p["aux_ms"])
+            self.assertEqual(p["aux_ms"], p["reacquire_ms"])
+
     def test_passport_requires_motion_and_stable_target(self):
         data = Controller().channels
         run = Passport(7)

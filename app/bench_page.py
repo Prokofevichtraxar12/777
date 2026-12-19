@@ -113,11 +113,12 @@ class BenchPage(ctk.CTkScrollableFrame):
         except (ValueError, TypeError) as exc:
             self.summary.configure(text=str(exc), text_color=theme.DANGER)
             return None
+        note = " FAST_SWITCH: верхняя оценка при непрерывном движении AUX." if p["priority"] else ""
         self.summary.configure(text=(
             f"SF{p['sf']} · в сценарии: RC до {p['rc_ms']} мс, {aux} до {p['aux_ms']} мс, "
             f"с одной потерей — {p['loss_ms']} мс.\n"
             f"Сбор CH1–12 после паузы: до {p['reacquire_ms']} мс после синхронизации. "
-            "Это расчёт, не измерение связи."), text_color=theme.TEXT)
+            "Это расчёт, не измерение связи." + note), text_color=theme.TEXT)
         return p
 
     def _verify(self):

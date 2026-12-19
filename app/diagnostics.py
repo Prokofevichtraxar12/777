@@ -61,11 +61,18 @@ def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
     # first complete frame over 256 possible resumption slots, inclusively.
     recovery = max(gap(group, 1) for group in arrivals)
     aux = arrivals[channel - 5]
+    # Priority never takes more than four additional turns in eleven
+    # Hybrid RC frames. Bound refresh under continuous movement without
+    # assuming a particular sequence of pilot inputs or initial cursor.
+    priority = mode == "Hybrid" and bool(settings[-1])
+    aux_gap = gap(arrivals[0], 11) if priority else gap(aux, 1)
+    loss_gap = gap(arrivals[0], 22) if priority else gap(aux, 2)
     return dict(hz=hz, sf=RATES[hz], mode=mode, ratio=ratio, channel=channel,
+                priority=priority,
                 rc_ms=round(gap(arrivals[0], 1) * 1000 / hz),
-                aux_ms=round(gap(aux, 1) * 1000 / hz),
-                loss_ms=round(gap(aux, 2) * 1000 / hz),
-                reacquire_ms=round(recovery * 1000 / hz))
+                aux_ms=round(aux_gap * 1000 / hz),
+                loss_ms=round(loss_gap * 1000 / hz),
+                reacquire_ms=round(max(recovery, aux_gap) * 1000 / hz))
 
 
 def position(value):
