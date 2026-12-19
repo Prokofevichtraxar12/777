@@ -7,6 +7,10 @@
 #include "device.h"
 #include "logging.h"
 #include "SX1280_Regs.h"
+#if defined(ZARNITSA_SLOW_LINK)
+#define RADIO_SNR_SCALE 4 // SX1280.h is not included in the native driver stub
+#include "zarnitsa_profiles.h"
+#endif
 
 static uint32_t nowMs;
 Stream *BackpackOrLogStrm = &Serial;
@@ -240,29 +244,49 @@ static void testSlowLink()
     assert(validRate(9) == 0 && !maySelect(3, false));
     for (unsigned i = 0; i < rateCount; ++i)
         assert(maySelect(i, false) && !maySelect(i, true));
-    assert(uplinkNonce(0, false, true) == 0);
-    for (auto hz : {7, 14, 24})
+    assert(Zarnitsa::bind.mod.sf == SX1280_LORA_SF8 && Zarnitsa::bind.mod.interval == 20000);
+    assert(Zarnitsa::bind.mod.PreambleLen == 12 && Zarnitsa::bind.perf.TOA == 10798);
+    const Profile profiles[] = {rate24, rate14, rate7};
+    const uint32_t airtimes[] = {36960, 68781, 127336};
+    const uint8_t rates[] = {24, 14, 7};
+    for (unsigned i = 0; i < rateCount; ++i)
     {
-        const uint32_t interval = periodUs(hz);
-        assert(quietWindow(interval / 2, interval));
-        assert(!quietWindow(airtimeUs, interval));
-        assert(!quietWindow(interval - airtimeUs - replyDelayUs, interval));
-        for (auto denom : {2, 4, 8, 16})
+        const auto &mod = profiles[i].mod;
+        const uint32_t interval = mod.interval, toa = profiles[i].perf.TOA;
+        assert(mod.index == i && mod.enum_rate == RATE_ZARNITSA_24HZ + i);
+        assert(mod.sf == (10 + i) * 16 && mod.PreambleLen == (i ? 8 : 10));
+        assert(mod.bw == SX1280_LORA_BW_0800 && mod.cr == SX1280_LORA_CR_LI_4_8);
+        assert(mod.FHSShopInterval == 2 && mod.PayloadLength == 8 && mod.TLMinterval == TLM_RATIO_1_4);
+        assert(interval == periodUs(rates[i]) && toa == airtimes[i]);
+        assert(quietWindow(100, interval, toa, false));
+        assert(!quietWindow(0, interval, toa, true));
+        assert(!quietWindow(interval / 2, interval, toa, false));
+        // The response completes after the telemetry tick (CRC nonce has
+        // advanced), but before the next uplink, even with CE listen time.
+        const uint32_t cca[] = {1330, 2600, 5120};
+        assert(2 * toa + replyDelayUs > interval);
+        assert(2 * toa + replyDelayUs + cca[i] + 500 < 2 * interval);
+        const uint32_t dwell = scanDwellMs(interval);
+        assert(dwell * 1000 > ((group + 1) * hopInterval + 1) * interval + toa);
+        assert(!scanDue(dwell - 1, interval, true, false, false));
+        assert(!scanDue(dwell, interval, false, false, false));
+        assert(!scanDue(dwell, interval, true, true, false));
+        assert(!scanDue(dwell, interval, true, false, true));
+        // Cold start, lost announcement or cancelled switch: a disconnected
+        // RX must visit the TX's SF even across millis() rollover.
+        for (unsigned initial = 0; initial < rateCount; ++initial)
         {
-            uint8_t upstream = 255, downstream = 0;
-            bool receiving = false;
-            for (int slot = 0; slot < 1024; ++slot)
+            unsigned rxIndex = initial;
+            uint32_t start = UINT32_MAX - 100;
+            for (unsigned step = 0; step < rateCount && profiles[rxIndex].mod.sf != mod.sf; ++step)
             {
-                upstream = uplinkNonce(upstream, receiving, false);
-                assert(upstream == downstream);
-                ++downstream;
-                receiving = downstream % denom == 0;
-                if (receiving)
-                {
-                    ++upstream; // TX_DONE opens the reply window
-                    assert(upstream == downstream && upstream % hopInterval == 0);
-                }
+                const uint32_t period = profiles[rxIndex].mod.interval;
+                const uint32_t now = start + scanDwellMs(period);
+                assert(scanDue(now - start, period, true, false, false));
+                rxIndex = (rxIndex + 1) % rateCount;
+                start = now;
             }
+            assert(rxIndex == i);
         }
     }
     uint8_t hops[sequenceLength] = {};
@@ -545,10 +569,7 @@ static void exchange(unsigned dropProposals, unsigned dropAcks, uint8_t denom)
             if (used && (pkt.kind != AT_PROPOSE || ++proposals > dropProposals))
                 tx::AutoTune_TxReceive(&pkt);
         }
-#if !defined(ZARNITSA_SLOW_LINK)
-        else
-#endif
-        if (tx::AutoTune_TxGetConfirmation(&pkt))
+        else if (tx::AutoTune_TxGetConfirmation(&pkt))
         {
             tx::AutoTune_TxConfirmationSent();
             if (++acks > dropAcks)

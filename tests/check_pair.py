@@ -27,6 +27,19 @@ def check(board, image, private=False):
     grid = struct.pack("<4I", 2103125000 * (1 << 18) // 52000000,
                        2696875000 * (1 << 18) // 52000000, 96, 2400000000)
     assert grid in image[:end], "Expected the 96-channel ZN2700 firmware profile"
+    # Xtensa layouts of expresslrs_mod_settings_s and expresslrs_rf_pref_params_s.
+    # Verify the actual selectable tables on both ends, including 32-bit TOA.
+    def modulation(index, rate, sf, preamble, period):
+        return struct.pack("<9B3xI2B2x", index, 1, rate, 0x18, sf << 4, 7,
+                           preamble, 7, 2, period, 8, 1)
+
+    modes = [(10, 10, 41667, 36960), (11, 8, 71429, 68781), (12, 8, 142857, 127336)]
+    table = b"".join(modulation(i, 40 + i, sf, preamble, period)
+                     for i, (sf, preamble, period, _) in enumerate(modes))
+    assert table in image[:end], "Expected SF10/11/12 at 24/14/7 Hz"
+    assert modulation(0, 21, 8, 12, 20000) in image[:end], "Expected separate SF8 binding profile"
+    for i, (_, _, _, toa) in enumerate(modes):
+        assert struct.pack("<BxhI", i, -121 - 3 * i, toa) in image[:end], "Incorrect airtime"
     assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
     assert image[end + 128:end + 144].rstrip(b"\0").decode() == targets["lua_name"]
     options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
@@ -43,7 +56,7 @@ def check(board, image, private=False):
         assert image[end + 2704:].startswith(logo)
     if "prior_target_name" in targets:
         assert image.endswith(b"\xbe\xef\xca\xfe" + targets["prior_target_name"].upper().encode() + b"\0")
-    print(f"{board['description']}: {len(image)} bytes, layout and options OK")
+    print(f"{board['description']}: {len(image)} bytes, SF10/11/12, bind, layout and options OK")
     return options
 
 
