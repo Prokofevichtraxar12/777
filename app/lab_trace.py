@@ -153,7 +153,7 @@ def _loss_reason(rx, event, tx, index):
         return "unpaired"
     t = tx.events[index]
     if t.kind >= 5:
-        return ("telemetry", "partial", "stale", "lbt", "write")[t.kind - 5]
+        return {5: "telemetry", 7: "stale", 8: "lbt", 9: "write"}[t.kind]
     if t.channel == 255 or event.channel == 255:
         return "unknown_channel"
     if tx.frequency(t) != rx.frequency(event):
@@ -166,24 +166,36 @@ def _summary(trace, tx=None, offset=0):
     counts = Counter(e.kind for e in events)
     peaks = []
     breaks = []
-    last_rc = None
+    start = 0
+    maximum = None
     reasons = Counter()
+    causes = Counter()
     for i, e in enumerate(events):
         if i and not continuous(events[i-1], e):
             breaks.append(i + 1)
         if e.kind == 0:
-            reasons[_loss_reason(trace, e, tx, i + offset)] += 1
-        if e.kind == 1:
-            if last_rc is not None:
-                duration = elapsed(events[last_rc], e)
-                peaks.append(dict(start=last_rc + 1, end=i + 1, ms=duration,
-                                  discontinuity=bool(breaks and breaks[-1] > last_rc + 1)))
-            last_rc = i
+            reason = _loss_reason(trace, e, tx, i + offset)
+            reasons[reason] += 1
+            causes[reason] += 1
+        elif e.kind != 1:
+            causes[{2: "sync", 3: "data", 4: "negotiation", 5: "reserved",
+                    6: "partial", 7: "stale", 8: "lbt", 9: "write"}[e.kind]] += 1
+        if e.kind == 1 or i == len(events) - 1:
+            # A pause cut by the ring boundary is only a lower bound; never
+            # include it in the maximum between two observed RC events.
+            duration = elapsed(events[start], e)
+            complete = events[start].kind == e.kind == 1
+            if complete and i > start:
+                maximum = max(maximum or 0, duration)
+            if duration >= REFERENCE_MS:
+                peaks.append(dict(start=start + 1, end=i + 1, ms=duration, complete=complete,
+                                  causes=dict(causes), discontinuity=bool(breaks and breaks[-1] > start + 1)))
+            start = i
+            causes.clear()
     ages = [e.age for e in events if e.age != 65535]
     return dict(total=trace.total, retained=len(events), kinds=[counts[k] for k in range(len(KINDS))],
-                max_age_ms=max(ages, default=None), max_interval_ms=max((p["ms"] for p in peaks), default=None),
-                peaks=[p for p in peaks if p["ms"] >= REFERENCE_MS],
-                breaks=breaks, loss_reasons=dict(reasons))
+                max_age_ms=max(ages, default=None), max_interval_ms=maximum,
+                peaks=peaks, breaks=breaks, loss_reasons=dict(reasons))
 
 
 def blackbox(traces):

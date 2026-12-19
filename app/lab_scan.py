@@ -16,7 +16,7 @@ def _samples(trace, noise):
     return samples
 
 
-def _metric(traces, noise):
+def _metric(traces, eligible, noise):
     samples = [_samples(trace, noise) for trace in traces]
     union = set().union(*samples)
     totals = [sum(map(len, run.values())) for run in samples]
@@ -25,8 +25,11 @@ def _metric(traces, noise):
     warnings = []
     if len(common) < 4 or min(counts) < 12:
         warnings.append("small")
-    if len(common) * 2 < len(union) or any(c * 2 < n for c, n in zip(counts, totals)):
+    # Unknown channels and missing RSSI must not make coverage look better.
+    if len(common) * 2 < len(union) or any(c * 2 < n for c, n in zip(counts, eligible)):
         warnings.append("coverage")
+    if max(counts) > min(counts) * 2:
+        warnings.append("imbalance")
     rows = []
     # Each frequency and run has equal weight even if a channel repeats
     # disproportionately often (e.g., the synchronisation channel).
@@ -76,7 +79,7 @@ def scan(traces):
     result = dict(order="AA" if len(traces) == 2 else "ABBA", warnings=warnings,
                   eligible=[sum(e.kind <= 4 for e in t.events) for t in traces])
     for key in ("noise_dbm", "loss_pct"):
-        metric = _metric(traces, key == "noise_dbm")
+        metric = _metric(traces, result["eligible"], key == "noise_dbm")
         metric["usable"] = not warnings and not metric["warnings"]
         result[key] = metric
     result["usable"] = result["noise_dbm"]["usable"] and result["loss_pct"]["usable"]

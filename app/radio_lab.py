@@ -17,6 +17,11 @@ ALIGNMENT = {
 }
 REASONS = {
     "unpaired": "нет пары слотов; причина неизвестна",
+    "sync": "SYNC",
+    "data": "данные",
+    "negotiation": "согласование",
+    "reserved": "слот телеметрии",
+    "partial": "неполный кадр или несовпадение модели",
     "telemetry": "разное расписание телеметрии",
     "stale": "у TX нет свежего входа от пульта",
     "lbt": "TX пропустил передачу по LBT",
@@ -32,6 +37,7 @@ WARNINGS = {
     "overlap": "повтор или перекрытие записей",
     "small": "мало частот или отсчётов",
     "coverage": "покрытие меньше половины частот или отсчётов",
+    "imbalance": "разница объёмов парных выборок более чем вдвое",
     "scatter": "большой разброс повторов",
 }
 ORDER = {2: ("A1", "A2"), 4: ("A1", "B1", "B2", "A2")}
@@ -74,8 +80,12 @@ def blackbox_text(traces, result):
         for key, n in s["loss_reasons"].items():
             lines.append(f"Пропуски RX ({n}), гипотеза: {REASONS[key]}.")
         for p in s["peaks"]:
-            note = " · разрыв журнала, причина неясна" if p["discontinuity"] else ""
-            lines.append(f"RC № {p['start']} → {p['end']}: {p['ms']} мс{note}")
+            duration = f"{p['ms']} мс" if p["complete"] else f"≥{p['ms']} мс (край журнала)"
+            lines.append(f"Пауза RC, № {p['start']} → {p['end']}: {duration}.")
+            if p["discontinuity"]:
+                lines.append("  Разрыв журнала, причина неясна.")
+            if p["causes"]:
+                lines.append("  " + "; ".join(f"{REASONS[k]} ×{n}" for k, n in p["causes"].items()))
     for trace in traces:
         lines.extend(_timeline(trace))
     return "\n".join(lines)

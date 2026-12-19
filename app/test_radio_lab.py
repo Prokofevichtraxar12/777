@@ -87,13 +87,23 @@ class LabTests(unittest.TestCase):
         result = blackbox([t])
         rx = result["reports"]["RX"]
         self.assertIsNone(rx["max_age_ms"])
-        self.assertEqual(rx["peaks"], [dict(start=1, end=5, ms=571, discontinuity=False)])
+        self.assertEqual(rx["peaks"], [dict(start=1, end=5, ms=571, complete=True, discontinuity=False,
+                                            causes=dict(reserved=1, sync=1, partial=1))])
         self.assertEqual(rx["loss_reasons"], {"unpaired": 1})
         self.assertEqual(rx["breaks"], [])
         self.assertIn("571 мс", radio_lab.blackbox_text([t], result))
         obj["events"][3][0] += 1
         obj["events"][3][1] = 0
         self.assertTrue(blackbox([parse(obj)])["reports"]["RX"]["peaks"][0]["discontinuity"])
+
+    def test_open_pause_is_not_a_complete_interval(self):
+        obj = journal(n=6)
+        for row in obj["events"][1:]:
+            row[4] = 0
+        result = blackbox([parse(obj)])["reports"]["RX"]
+        self.assertIsNone(result["max_interval_ms"])
+        self.assertFalse(result["peaks"][0]["complete"])
+        self.assertEqual(result["peaks"][0]["causes"], {"unpaired": 5})
 
     def test_alignment_shifted_clocks_nonce_wrap_and_loss_explanations(self):
         tx = journal("TX", n=22, clock=27000)
@@ -199,6 +209,16 @@ class LabTests(unittest.TestCase):
         self.assertEqual(self.cli("scan", *paths, "--strict")[0], 0)
         self.assertEqual(self.cli("scan", paths[0], paths[0], "--strict")[0], 1)
         self.assertIn("A/A", self.cli("scan", *paths, "--text")[1])
+
+    def test_scan_missing_rssi_and_unequal_run_lengths(self):
+        a = parse(journal(n=72))
+        b = journal(n=72, clock=10000)
+        for row in b["events"][24:]:
+            row[6] = -128
+        result = scan([a, parse(b)])
+        self.assertIn("coverage", result["noise_dbm"]["warnings"])
+        self.assertIn("imbalance", result["noise_dbm"]["warnings"])
+        self.assertTrue(result["loss_pct"]["usable"])
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
     def test_window_import_save_replay_scan(self):
