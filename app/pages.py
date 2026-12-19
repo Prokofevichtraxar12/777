@@ -113,7 +113,8 @@ class FlashPage(ctk.CTkScrollableFrame):
                     "У двух Nano разные настройки питания и мощности. "
                     "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
                     "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
-                    "передаётся открытым HTTP. На плате шифрование не включается.",
+                    "передаётся открытым HTTP. Память платы не шифруется. "
+                    "Состояние шифрования радиоканала смотрите в Lua → TX crypto.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         accent_button(pair, "Собрать и прошить пару", self.flash_pair).pack(
             anchor="w", padx=theme.PAD, pady=theme.PAD)
@@ -217,10 +218,10 @@ class FlashPage(ctk.CTkScrollableFrame):
 
 
 class LinkPage(ctk.CTkScrollableFrame):
-    def __init__(self, master, app):
+    def __init__(self, master, app, draft=None):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         self.app = app
-        cfg = app.cfg
+        cfg = app.cfg if draft is None else draft
         title(self, "Параметры связи").pack(anchor="w", pady=(0, theme.PAD))
 
         key_card = card(self)

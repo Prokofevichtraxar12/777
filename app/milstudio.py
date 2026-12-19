@@ -32,6 +32,8 @@ from pages import LinkPage, VaultPage, ProfilesPage, ConsolePage
 
 APP_NAME = "Зарница"
 SETTINGS_NAME = "settings.json"
+SETTINGS_ERROR = ("Не удалось прочитать settings.json. Восстановите файл или перенесите "
+                  "его в резервную копию и перезапустите программу. Запись заблокирована.")
 VAULT_NAME = "vault.dat"
 IDLE_SECONDS = 5 * 60
 
@@ -97,7 +99,9 @@ class MilStudio(ctk.CTk):
                      "Положите «Зарницу» рядом с папками firmware/ и flasher/.")
         else:
             self.log("Репозиторий: " + self.repo_root)
-        if self.cfg.get("failsafe_enabled"):
+        if self.settings_error:
+            self.log("!! " + SETTINGS_ERROR)
+        elif self.cfg.get("failsafe_enabled"):
             self.log("!! " + config_gen.LEGACY_FAILSAFE_WARNING)
 
     # ---------- каркас окна ----------
@@ -170,23 +174,34 @@ class MilStudio(ctk.CTk):
         return os.path.join(app_dir(), SETTINGS_NAME)
 
     def _load_settings(self):
+        self.settings_error = False
         try:
             with open(self._settings_path(), encoding="utf-8") as f:
                 settings = json.load(f)
-                settings.pop("binding_phrase", None)
-                return settings
-        except Exception:
+            if not isinstance(settings, dict):
+                raise ValueError
+            settings.pop("binding_phrase", None)
+            # Validate before constructing Tk variables: BooleanVar coerces
+            # strings, and a non-integer fast_mask breaks the entire window.
+            for key, value in settings.items():
+                if key in ("callsign", "binding_label"):
+                    if not isinstance(value, str) or "\0" in value:
+                        raise ValueError
+                    value.encode("utf-8")
+                elif key.endswith("_enabled") or key == "lock_rate_armed":
+                    if type(value) is not bool:
+                        raise ValueError
+                elif (key.startswith(("band1_", "band2_", "custom_", "relay_led_", "txpower_"))
+                      or key in ("fast_mask", "binding_rate", "autotune_channel", "disconnect_sec")):
+                    if type(value) is not int:
+                        raise ValueError
+            config_gen.fast_mask(settings)
+            return settings
+        except FileNotFoundError:
             return {}
-
-    def _save_settings(self):
-        public = {k: v for k, v in self.cfg.items() if k != "binding_phrase"}
-        try:
-            with open(self._settings_path(), "w", encoding="utf-8") as f:
-                json.dump(public, f, ensure_ascii=False, indent=2)
-            return True
-        except Exception as exc:
-            self.log("!! Не удалось сохранить настройки: %s" % exc)
-            return False
+        except (ValueError, OSError, RecursionError):
+            self.settings_error = True
+            return {}
 
     # ---------- хранилище ----------
 
@@ -244,18 +259,26 @@ class MilStudio(ctk.CTk):
         if self.operation_pending:
             self.log("!! Дождитесь завершения текущей операции")
             return
-        self.cfg.update(values)
-        self._save_settings()
-        selected = self.pages["link"].key_var.get()
-        self.pages["link"].destroy()
-        self.pages["link"] = LinkPage(self.container, self)
-        self.pages["link"].key_var.set(selected)
-        self.pages["link"].refresh_keys()
+        link = self.pages["link"]
+        try:
+            draft = link.collect()
+        except (tk.TclError, ValueError):
+            self.log("!! Проверьте числовые поля в «Связь» перед выбором профиля.")
+            return
+        draft.pop("binding_phrase", None)
+        draft.update(values)
+        link.destroy()
+        self.pages["link"] = LinkPage(self.container, self, draft)
         self._show("link")
-        self.log("Профиль применён — проверьте параметры и запишите super_defines.txt")
+        self.pages["link"].error_label.configure(
+            text="Профиль ещё не сохранён. Проверьте параметры и нажмите «Сохранить параметры связи».",
+            text_color=theme.WARNING)
 
     def save_link_config(self, cfg, error_label):
-        if self._running:
+        if self.settings_error:
+            error_label.configure(text=SETTINGS_ERROR)
+            return False
+        if self.operation_pending:
             error_label.configure(text="Дождитесь завершения текущей операции")
             return False
         errors = config_gen.validate(cfg)
@@ -272,18 +295,15 @@ class MilStudio(ctk.CTk):
             if revision is not self.vault.revision:
                 error_label.configure(text="Откройте хранилище и выберите ключ повторно.")
                 return False
+        # The full form excludes obsolete hold and channel overrides.
+        public = {k: v for k, v in cfg.items() if k != "binding_phrase"}
         try:
             path = config_gen.write(self._repo(), cfg)
-        except Exception as exc:
-            error_label.configure(text=str(exc))
+            config_gen.atomic_write(self._settings_path(), json.dumps(public, ensure_ascii=False, indent=2))
+        except (OSError, ValueError, RuntimeError) as exc:
+            error_label.configure(text="Не удалось сохранить настройки: " + str(exc))
             return False
-        # The full form excludes obsolete hold and channel overrides.
-        previous = self.cfg
-        self.cfg = {k: v for k, v in cfg.items() if k != "binding_phrase"}
-        if not self._save_settings():
-            self.cfg = previous
-            error_label.configure(text="Не удалось записать settings.json. Проверьте доступ к файлу.")
-            return False
+        self.cfg = public
         self.log("Записан " + path)
         self._set_status("параметры связи сохранены", theme.SUCCESS)
         return True
@@ -294,6 +314,9 @@ class MilStudio(ctk.CTk):
         return self.repo_root
 
     def _ensure_config(self, build=True):
+        if self.settings_error:
+            self.log("!! " + SETTINGS_ERROR)
+            return False
         if self.repo_root is None:
             self.log("!! Репозиторий не найден")
             return False

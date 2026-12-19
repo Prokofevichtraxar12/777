@@ -87,9 +87,11 @@ class DesktopCatalogTest(unittest.TestCase):
             self.assertEqual(page.flash.selected_port("tx12"), "COM8")
             self.assertFalse(page.flash.use_wifi("tx12"))
             page.show_catalog()
-            page._apply_profile("Весь диапазон")
+            page._apply_profile("SWITCH по CH7")
+            self.assertTrue(app.pages["link"].dual_var.get())
+            self.assertFalse((Path(temp) / "settings.json").exists())
             app._show("devices")
-            self.assertEqual(page.profile.get(), "Весь диапазон")
+            self.assertEqual(page.profile.get(), "Выберите профиль")
             self.assertEqual(page.flash.selected_port("tx12"), "COM8")
             self.assertEqual(page.flash.address("sb_nano"), "10.0.0.2")
 

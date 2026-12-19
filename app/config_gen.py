@@ -86,7 +86,7 @@ def validate(cfg):
         if not 6 <= ch <= 12 and ("AUTO_TUNE" in labels or "CUSTOM_FREQ2" in labels):
             errors.append(f"CH{ch}: для {', '.join(labels)} нужен свободный AUX "
                           "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
-        if len(labels) > 1 and "CUSTOM_FREQ2" in labels:
+        if len(labels) > 1:
             errors.append(f"CH{ch}: конфликт {', '.join(labels)}. Выберите разные переключатели.")
     phrase = cfg.get("binding_phrase", "").strip()
     if not phrase:
@@ -233,12 +233,19 @@ def write(repo_root, cfg):
     if errors:
         raise ValueError("\n".join(errors))
     path = super_defines_path(repo_root)
+    atomic_write(path, render(cfg))
+    return path
+
+
+def atomic_write(path, text):
+    """Never truncate the last saved configuration on an interrupted write."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(render(cfg))
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    return path

@@ -169,6 +169,16 @@ class OfflineTest(unittest.TestCase):
                 with self.subTest(key=key, value=value):
                     self.assertTrue(config_gen.validate(dict(cfg, **{key: value})))
 
+    def test_switches_cannot_silently_share_an_aux(self):
+        cfg = dict(binding_phrase=PHRASE, autotune_channel=7, relay_enabled=True,
+                   relay_led_channel=7, txpower_enabled=True, txpower_channel=7,
+                   txpower_p1=10, txpower_p2=25)
+        for changes in ({}, {"relay_enabled": False}, {"txpower_enabled": False},
+                        {"autotune_enabled": False}):
+            self.assertTrue(any("CH7: конфликт" in e for e in config_gen.validate(dict(cfg, **changes))))
+        self.assertEqual(config_gen.validate(dict(cfg, relay_led_channel=8, txpower_channel=9,
+                                                  fast_mask=2)), [])
+
     def test_runner_filters_private_diagnostics(self):
         log = []
         runner = backend.Runner(str(self.root), log.append, Mock())
@@ -216,6 +226,30 @@ class OfflineTest(unittest.TestCase):
         self.assertNotIn(options, log.getvalue())
         self.assertNotIn(options, run.call_args.args[0])
         self.assertEqual(run.call_args.kwargs["input"], options.encode())
+
+    @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
+    def test_bad_settings_never_launch_an_implicit_default_build(self):
+        import milstudio
+        path = self.root / "settings.json"
+        path.write_text('{"fast_mask":"invalid"}', encoding="utf-8")
+        with patch.object(milstudio, "app_dir", return_value=str(self.root)):
+            app = milstudio.MilStudio()
+            self.addCleanup(app.destroy)
+            self.assertIn("settings.json", app.status.cget("text"))
+            for text in ("{", "[]", '{"txpower_enabled":"false"}', '{"binding_label":null}',
+                         '{"fast_mask":128}', '{"band1_min": [0]}'):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(app._load_settings(), {})
+                self.assertTrue(app.settings_error)
+                self.assertFalse(app._ensure_config())
+                app.pages["link"].save()
+                self.assertIn("settings.json", app.pages["link"].error_label.cget("text"))
+                self.assertEqual(path.read_text(encoding="utf-8"), text)
+            path.write_text('{"fast_mask":2}', encoding="utf-8")
+            with patch("os.replace", side_effect=OSError), self.assertRaises(OSError):
+                config_gen.atomic_write(path, "{}")
+            self.assertEqual(app._load_settings(), {"fast_mask": 2})
+            self.assertFalse(app.settings_error)
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
     def test_legacy_failsafe_requires_confirmation_before_build_or_flash(self):
@@ -285,8 +319,13 @@ class OfflineTest(unittest.TestCase):
             page._generate_button.invoke()
             self.assertIn("занято", page._key_status.cget("text"))
 
+            original = (self.root / "settings.json").read_bytes()
+            link.callsign_var.set("Draft")
             catalog._apply_profile("Весь диапазон")
             self.assertEqual(app.pages["link"].key_var.get(), label)
+            self.assertEqual(app.pages["link"].callsign_var.get(), "Draft")
+            self.assertEqual((self.root / "settings.json").read_bytes(), original)
+            self.assertFalse(app._ensure_config(build=False))
             app.pages["link"].save()
             for path in ("settings.json", "firmware/super_defines.txt"):
                 self.assertNotIn(phrase, (self.root / path).read_text(encoding="utf-8"))
