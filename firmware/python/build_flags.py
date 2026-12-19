@@ -163,8 +163,8 @@ def process_build_flag(define):
             name = "-D" + option[2]
             build_flags[:] = [f for f in build_flags if f.partition("=")[0] != name]
             if option[1]:
-                if option[2] == "DEVICE_NAME":
-                    env.pop("DEVICE_NAME", None)
+                if option[2] == "DEVICE_NAME" and "DEVICE_NAME" in env:
+                    del env["DEVICE_NAME"]  # SCons Environment is not a dict
                 return
         # Only process_json_flag needs the phrase. Do not pass it or the
         # derived identifier to the compiler, build cache or console.
