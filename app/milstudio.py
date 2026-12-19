@@ -23,7 +23,8 @@ import config_gen
 import icon_gen
 from vault import Vault
 from devices import DEVICE_ORDER
-from pages import DevicesPage, LinkPage, VaultPage, ProfilesPage, ConsolePage
+from catalog import DevicesPage
+from pages import LinkPage, VaultPage, ProfilesPage, ConsolePage
 
 APP_NAME = "Зарница"
 SETTINGS_NAME = "settings.json"
@@ -48,9 +49,11 @@ def app_dir():
 class MilStudio(ctk.CTk):
     def __init__(self):
         super().__init__()
-        ctk.set_appearance_mode("dark")
+        ctk.set_appearance_mode("light")
         self.title(APP_NAME)
-        self.geometry("980x720")
+        width = min(1380, self.winfo_screenwidth() - 50)
+        height = min(860, self.winfo_screenheight() - 90)
+        self.geometry(f"{width}x{height}")
         self.minsize(880, 640)
         self.configure(fg_color=theme.BG_APP)
         self.emblem = None
@@ -64,7 +67,7 @@ class MilStudio(ctk.CTk):
             mark = None
         if mark is not None:
             self.iconphoto(True, ImageTk.PhotoImage(mark))
-            self.emblem = ctk.CTkImage(light_image=mark, size=(96, 96))
+            self.emblem = theme.image("mark", 39) or ctk.CTkImage(light_image=mark, size=(39, 39))
 
         self.repo_root = backend.find_repo_root()
         self.vault = Vault(os.path.join(app_dir(), VAULT_NAME))
@@ -92,37 +95,36 @@ class MilStudio(ctk.CTk):
     # ---------- каркас окна ----------
 
     def _build_layout(self):
-        self.sidebar = ctk.CTkFrame(self, fg_color=theme.BG_SIDEBAR,
-                                    corner_radius=0, width=200)
-        self.sidebar.pack(side="left", fill="y")
-        self.sidebar.pack_propagate(False)
-
-        logo = ctk.CTkLabel(self.sidebar, text=APP_NAME.upper(), font=theme.FONT_TITLE,
-                            image=self.emblem, compound="top", text_color=theme.TEXT)
-        logo.pack(padx=theme.PAD, pady=(20, 4))
-        ctk.CTkLabel(self.sidebar, text="TX12 + SpeedyBee Nano",
-                     font=theme.FONT_SMALL,
-                     text_color=theme.TEXT_MUTED).pack(padx=theme.PAD, pady=(0, 16))
+        header = ctk.CTkFrame(self, fg_color=theme.BG_CARD, corner_radius=0)
+        header.pack(fill="x")
+        logo = ctk.CTkLabel(header, text="  " + APP_NAME.upper(), font=theme.FONT_H1,
+                            image=self.emblem, compound="left", text_color=theme.TEXT)
+        logo.pack(side="left", padx=(22, 30), pady=14)
+        self.vault_button = ctk.CTkButton(
+            header, text="Хранилище", image=theme.icon("lock"), width=122,
+            command=lambda: self._show("vault"), fg_color="transparent",
+            hover_color=theme.BG_CARD_HOVER, text_color=theme.TEXT, font=theme.FONT_SMALL)
+        self.vault_button.pack(side="right", padx=(0, 16))
 
         self.nav_buttons = {}
         for key, label in NAV:
-            btn = ctk.CTkButton(self.sidebar, text=label, anchor="w",
+            btn = ctk.CTkButton(header, text=label, width=1, border_spacing=11,
                                 command=lambda k=key: self._show(k),
                                 fg_color="transparent", text_color=theme.TEXT,
                                 hover_color=theme.BG_CARD_HOVER,
                                 font=theme.FONT_H2, height=42, corner_radius=8)
-            btn.pack(fill="x", padx=10, pady=2)
+            btn.pack(side="left", padx=2)
             self.nav_buttons[key] = btn
 
-        self.status = ctk.CTkLabel(self.sidebar, text="", font=theme.FONT_SMALL,
-                                   text_color=theme.TEXT_MUTED, justify="left",
-                                   wraplength=170)
-        self.status.pack(side="bottom", padx=theme.PAD, pady=theme.PAD, anchor="w")
+        ctk.CTkFrame(self, fg_color=theme.BORDER, corner_radius=0, height=1).pack(fill="x")
+        self.status = ctk.CTkLabel(self, text="", font=theme.FONT_SMALL, height=30,
+                                   text_color=theme.TEXT_MUTED, cursor="hand2")
+        self.status.bind("<Button-1>", lambda _: self._show("console"))
+        self.status.pack(side="bottom", padx=27, anchor="w")
         self._set_status("готов", theme.TEXT_MUTED)
 
         self.container = ctk.CTkFrame(self, fg_color=theme.BG_APP, corner_radius=0)
-        self.container.pack(side="left", fill="both", expand=True,
-                            padx=theme.PAD, pady=theme.PAD)
+        self.container.pack(fill="both", expand=True, padx=24, pady=(20, 0))
 
         self.pages = {
             "devices": DevicesPage(self.container, self),
@@ -135,14 +137,16 @@ class MilStudio(ctk.CTk):
     def _show(self, key):
         if key != "vault" and self.pages["vault"].winfo_manager():
             self.pages["vault"].refresh()  # Clear any revealed text and inputs.
+        if key == "devices":
+            self.pages["devices"].show_catalog()
         for name, page in self.pages.items():
             if name == key:
                 page.place(relx=0, rely=0, relwidth=1, relheight=1)
             else:
                 page.place_forget()
         for name, btn in self.nav_buttons.items():
-            btn.configure(fg_color=theme.BG_CARD if name == key else "transparent",
-                          text_color=theme.ACCENT if name == key else theme.TEXT)
+            btn.configure(fg_color=theme.BG_CARD_HOVER if name == key else "transparent",
+                          text_color=theme.ACCENT if name == key else theme.TEXT_MUTED)
 
     def _set_status(self, text, color):
         self.status.configure(text="● " + text, text_color=color)
@@ -186,6 +190,8 @@ class MilStudio(ctk.CTk):
             self.log("Хранилище закрыто: ожидающие операции отменены.")
         self.pages["link"].refresh_keys()
         self.pages["vault"].refresh()
+        self.vault_button.configure(image=theme.icon("lock"), text="Хранилище")
+        self.pages["devices"].refresh()
 
     def vault_key_labels(self):
         if not self.vault.is_open:
@@ -203,11 +209,15 @@ class MilStudio(ctk.CTk):
     def on_vault_opened(self):
         self._activity()
         self.pages["link"].refresh_keys()
+        self.vault_button.configure(image=theme.icon("open"), text="Открыто")
+        self.pages["devices"].refresh()
 
     # ---------- операции ----------
 
     def log(self, line):
         self.pages["console"].append(line)
+        if line.startswith("!! "):
+            self._set_status(line[3:90] + "   ·   Консоль →", theme.DANGER)
 
     def apply_profile(self, values):
         self.cfg.update(values)
@@ -273,6 +283,10 @@ class MilStudio(ctk.CTk):
         self._start(DEVICE_ORDER, page)
 
     def _start(self, presets, page=None, build=True):
+        selected = {d.preset for d in self.pages["devices"].selected.values() if d.preset}
+        if not selected.issuperset(presets):
+            self.log("!! Выберите устройство с профилем прошивки")
+            return
         if not self._ensure_config(build):
             return
         label = self.cfg["binding_label"]
