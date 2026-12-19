@@ -45,7 +45,6 @@ class TraceBridge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             exe = folder / "trace"
-            case = folder / "case.json"
             subprocess.run([os.environ.get("CXX", "g++"), "-std=c++11", "-x", "c++", "-",
                             "-I", ROOT / "firmware/include", "-o", exe],
                            input=SOURCE, text=True, check=True)
@@ -53,6 +52,7 @@ class TraceBridge(unittest.TestCase):
             run = [sys.executable, "-B", CLI]
             for hz in (14, 3):
                 with self.subTest(hz=hz):
+                    case = folder / f"case-{hz}.json"
                     for p in paths:
                         data = subprocess.check_output([exe, p.stem, str(hz)])
                         self.assertEqual({row[2] for row in json.loads(data)["events"]}, {hz})
