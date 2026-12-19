@@ -467,6 +467,18 @@ bool TxConfig::IsModified() const
     return m_modified != 0;
 }
 
+bool TxConfig::CommitReady(uint32_t now) const
+{
+#if defined(PLATFORM_ESP32)
+    TxConfigGuard guard;
+    // A failed store must not turn every loop iteration into a flash write.
+    return !m_committing && (!m_writeFailed || uint32_t(now - m_lastFailureMs) >= 1000U);
+#else
+    (void)now;
+    return true;
+#endif
+}
+
 uint32_t
 TxConfig::Commit()
 {
@@ -487,6 +499,15 @@ TxConfig::Commit()
         m_modified = 0;
         m_dirtyModels = 0;
     }
+    esp_err_t result = ESP_OK;
+    auto put32 = [&](const char *key, uint32_t value) {
+        if (result == ESP_OK)
+            result = nvs_set_u32(handle, key, value);
+    };
+    auto put8 = [&](const char *key, uint8_t value) {
+        if (result == ESP_OK)
+            result = nvs_set_u8(handle, key, value);
+    };
     for (unsigned i = 0; i < CONFIG_TX_MODEL_CNT; ++i)
     {
         if (!(dirtyModels & (1ULL << i)))
@@ -497,7 +518,7 @@ TxConfig::Commit()
         char model[10] = "model";
 #endif
         itoa(i, model+5, 10);
-        nvs_set_u32(handle, model, Model_to_U32(&snapshot.model_config[i]));
+        put32(model, Model_to_U32(&snapshot.model_config[i]));
     }
     if (changes & EVENT_CONFIG_VTX_CHANGED)
     {
@@ -506,41 +527,54 @@ TxConfig::Commit()
             snapshot.vtxChannel << 16 |
             snapshot.vtxPower << 8 |
             snapshot.vtxPitmode;
-        nvs_set_u32(handle, "vtx", value);
+        put32("vtx", value);
     }
     if (changes & EVENT_CONFIG_FAN_CHANGED)
     {
         uint32_t value = snapshot.fanMode;
-        nvs_set_u32(handle, "fan", value);
-        nvs_set_u8(handle, "fanthresh", snapshot.powerFanThreshold);
+        put32("fan", value);
+        put8("fanthresh", snapshot.powerFanThreshold);
     }
     if (changes & EVENT_CONFIG_MOTION_CHANGED)
     {
         uint32_t value = snapshot.motionMode;
-        nvs_set_u32(handle, "motion", value);
+        put32("motion", value);
     }
     if (changes & EVENT_CONFIG_MAIN_CHANGED)
     {
-        nvs_set_u8(handle, "backpackdisable", snapshot.backpackDisable);
-        nvs_set_u8(handle, "backpacktlmen", snapshot.backpackTlmMode);
-        nvs_set_u8(handle, "dvraux", snapshot.dvrAux);
-        nvs_set_u8(handle, "dvrstartdelay", snapshot.dvrStartDelay);
-        nvs_set_u8(handle, "dvrstopdelay", snapshot.dvrStopDelay);
+        put8("backpackdisable", snapshot.backpackDisable);
+        put8("backpacktlmen", snapshot.backpackTlmMode);
+        put8("dvraux", snapshot.dvrAux);
+        put8("dvrstartdelay", snapshot.dvrStartDelay);
+        put8("dvrstopdelay", snapshot.dvrStopDelay);
     }
     if (changes & EVENT_CONFIG_BUTTON_CHANGED)
     {
-        nvs_set_u32(handle, "button1", snapshot.buttonColors[0].raw);
-        nvs_set_u32(handle, "button2", snapshot.buttonColors[1].raw);
+        put32("button1", snapshot.buttonColors[0].raw);
+        put32("button2", snapshot.buttonColors[1].raw);
     }
     if (changes & EVENT_CONFIG_VERSION_CHANGED)
     {
-        nvs_set_u32(handle, "tx_version", snapshot.version);
+        put32("tx_version", snapshot.version);
     }
-    nvs_commit(handle);
+    if (result == ESP_OK)
+        result = nvs_commit(handle);
     {
         TxConfigGuard guard;
         m_committing = false;
+        m_writeFailed = result != ESP_OK;
+        if (m_writeFailed)
+        {
+            // Retry the current values, not the old snapshot. A concurrent
+            // edit to another model must remain pending as well.
+            m_dirtyModels |= dirtyModels;
+            m_modified |= changes;
+            m_lastFailureMs = millis();
+            changes = 0;
+        }
     }
+    if (result != ESP_OK)
+        DBGLN("TX config not saved: %d", result);
 #else
     if (!m_modified)
     {

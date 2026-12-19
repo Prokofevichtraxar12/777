@@ -1276,7 +1276,7 @@ static void CheckConfigChangePending()
   if (config.IsModified() || ModelUpdatePending)
   {
     // Keep transmitting sync packets until the spam counter runs out
-    if (syncSpamCounter > 0)
+    if (syncSpamCounter > 0 || !config.CommitReady(millis()))
       return;
 
 #if defined(ZARNITSA_SLOW_LINK)

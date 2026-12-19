@@ -30,6 +30,7 @@ int nvs_open(const char *, int, nvs_handle *handle) { *handle = 1; return ESP_OK
 
 static std::map<std::string, uint32_t> saved, pending;
 static unsigned writes, commits;
+static bool failWrite, failCommit;
 static void (*duringWrite)();
 static void (*duringCommit)();
 
@@ -48,6 +49,8 @@ int nvs_set_u32(nvs_handle, const char *key, uint32_t value)
 {
     assert(!locked);
     ++writes;
+    if (failWrite)
+        return -1;
     pending[key] = value;
     if (duringWrite)
     {
@@ -63,6 +66,8 @@ int nvs_commit(nvs_handle)
 {
     assert(!locked);
     ++commits;
+    if (failCommit)
+        return -1;
     for (const auto &item : pending)
         saved[item.first] = item.second;
     pending.clear();
@@ -138,6 +143,26 @@ int main()
     b.power = PWR_500mW;
     assert(saved.at(keyA) == Model_to_U32(&a) && saved.at(keyB) == Model_to_U32(&b));
     assert(saved.at("fan") == 2 && !config.IsModified() && !config.Commit() && commits == 3);
+
+    // A failed key write or NVS flush must not report success, lose an
+    // intervening edit, or allow an immediate retry in the main loop.
+    config.SetModelId(3);
+    config.SetPower(PWR_25mW);
+    failWrite = true;
+    assert(!config.Commit() && config.IsModified() && !config.CommitReady(999));
+    assert(saved.at(keyA) == Model_to_U32(&a));
+    failWrite = false;
+    failCommit = true;
+    assert(config.CommitReady(1000) && !config.Commit() && config.IsModified());
+    config.SetPower(PWR_50mW);
+    config.SetModelId(63);
+    config.SetPower(PWR_100mW);
+    failCommit = false;
+    assert(config.CommitReady(1000) && config.Commit() == EVENT_CONFIG_MODEL_CHANGED);
+    a.power = PWR_50mW;
+    b.power = PWR_100mW;
+    assert(saved.at(keyA) == Model_to_U32(&a) && saved.at(keyB) == Model_to_U32(&b));
+    assert(!config.IsModified() && config.CommitReady(0));
 
     // Factory defaults must also write slots whose fields all default to zero.
     config.SetDefaults(true);
