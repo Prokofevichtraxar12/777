@@ -51,7 +51,8 @@
 # Default: always adaptive across the full experimental grid. For a three-way
 # switch on CH7 (= AUX3), replace 17 with 7 on both ends.
 -DAUTO_TUNE="17,2100,2700,0,0"
-# Optional base range (min,max,0 in MHz); omit for stock FHSS. See RADIO.md.
+# Optional base range (min,max,0 in MHz). Reply centres stay inside this
+# range even when control uses an out-of-range SYNC. Omit to follow control.
 #-DCUSTOM_FREQ="2300,2410,0"
 # Alternative single-radio SWITCH profile: keep the default AUTO_TUNE line
 # for the timed map exchange, then enable BOTH lines below on both modules.
@@ -64,7 +65,8 @@
 #-DZN_FAST_MASK=2
 
 # The TX12 / Nano 2.4 GHz builds enable ZARNITSA_RATES in their target INIs:
-# Lua Packet Rate = 7/14/24/44 Hz, always locked while armed.
+# Lua Packet Rate = 7/14/24/44/3 Hz, always locked while armed.
+# Standard telemetry is 1:8 at 3 Hz, 1:4 at the other rates.
 # Optional fixed bind waveform: 7, 14, 24, 44 or 50 (default). Match TX and RX.
 #-DBINDING_RATE=50
 # This flag also enables the handset lock on standard-rate builds.
