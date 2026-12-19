@@ -137,6 +137,8 @@ uint32_t serialBaud;
 #endif
 
 SerialIO *serialIO = nullptr;
+// Reused across UART shutdown/startup; never allocate a new log sink per switch.
+static NullStream nullLog;
 // SYNC changes config before the deferred UART replacement. Only the
 // installed MAVLink driver can service its queues in the meantime.
 static SerialMavlink *activeMavlink = nullptr;
@@ -1550,7 +1552,7 @@ static void setupSerial()
         BackpackOrLogStrm = &Serial;
         #endif
         #else
-        BackpackOrLogStrm = new NullStream();
+        BackpackOrLogStrm = &nullLog;
         #endif
         serialIO = new SerialNOOP();
         return;
@@ -1669,7 +1671,7 @@ static void setupSerial()
     BackpackOrLogStrm = &Serial;
 #endif
 #else
-    BackpackOrLogStrm = new NullStream();
+    BackpackOrLogStrm = &nullLog;
 #endif
 }
 
@@ -1782,7 +1784,7 @@ void reconfigureSerial1()
 
 static void serialShutdown()
 {
-    BackpackOrLogStrm = new NullStream();
+    BackpackOrLogStrm = &nullLog;
     activeMavlink = nullptr;
     if (auto *old = detachSerial(serialIO))
     {
@@ -2321,7 +2323,7 @@ void setup()
     {
         // In the failure case we set the logging to the null logger so nothing crashes
         // if it decides to log something
-        BackpackOrLogStrm = new NullStream();
+        BackpackOrLogStrm = &nullLog;
 
         // Register the WiFi with the framework
         static device_affinity_t wifi_device[] = {
@@ -2351,7 +2353,7 @@ void setup()
         Serial.begin(serialBaud);
         BackpackOrLogStrm = &Serial;
         #else
-        BackpackOrLogStrm = new NullStream();
+        BackpackOrLogStrm = &nullLog;
         #endif
 
         // Init EEPROM and load config, checking powerup count
