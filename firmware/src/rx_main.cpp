@@ -3,6 +3,7 @@
 #include "rxtx_common.h"
 
 #include "autotune.h"
+#include "SessionLink.h"
 #include "relay.h"
 #include "failsafe.h"
 #include "crc.h"
@@ -356,6 +357,10 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
         Radio.SetFrequencyReg(FHSSgetInitialGeminiFreq(), SX12XX_Radio_2, false);
     }
 
+#if defined(ZARNITSA_SESSION_LINK)
+    SessionLink_RadioReapply();
+#endif
+
     OtaUpdateSerializers(smWideOr8ch, ModParams->PayloadLength);
     DataUlReceiver.setMaxPackageIndex(ELRS_MSP_MAX_PACKAGES);
     DataDlSender.setMaxPackageIndex(OtaIsFullRes ? ELRS8_DATA_DL_MAX_PACKAGES : ELRS4_DATA_DL_MAX_PACKAGES);
@@ -382,6 +387,10 @@ static void ICACHE_RAM_ATTR HandleFHSS()
 #if defined(AUTO_TUNE)
     // Switch the channel map at the nonce the TX is switching it too
     AutoTune_MaybeApply(OtaNonce);
+#endif
+#if defined(ZARNITSA_SESSION_LINK)
+    // Switch to the session FHSS/CRC layer at the agreed nonce
+    SessionLink_MaybeApply(OtaNonce);
 #endif
 
     if (geminiMode)
@@ -490,9 +499,30 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         tlmQueued = DataDlSender.IsActive();
     }
 
+    bool otaTypeSelected = false;
+#if defined(ZARNITSA_SESSION_LINK)
+    OTA_AutoTune_s sessionPkt;
+    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+        SessionLink_RxGetTelemetry(&sessionPkt))
+    {
+        // Echo the session-reseed packet so the TX stops repeating it early;
+        // the LINKSTATS/DATA rotation is left undisturbed for the next slot
+        otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+        if (OtaIsFullRes)
+        {
+            otaPkt.full.autotune.autotune = sessionPkt;
+        }
+        else
+        {
+            otaPkt.std.autotune = sessionPkt;
+        }
+        otaTypeSelected = true;
+    }
+#endif
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
-    if (!config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
+    if (!otaTypeSelected &&
+        !config.GetForceTlmOff() && !firmwareOptions.is_airport && !geminiMode &&
         AutoTune_RxGetTelemetry(&autoTunePkt))
     {
         // Send the AUTO_TUNE sub-band mask instead of a LinkStats packet;
@@ -506,10 +536,14 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         {
             otaPkt.std.autotune = autoTunePkt;
         }
+        otaTypeSelected = true;
     }
-    else
 #endif
-    if (NextTelemetryType == PACKET_TYPE_LINKSTATS || !tlmQueued)
+    if (otaTypeSelected)
+    {
+        // session echo or AUTO_TUNE report already filled otaPkt
+    }
+    else if (NextTelemetryType == PACKET_TYPE_LINKSTATS || !tlmQueued)
     {
         otaPkt.std.type = PACKET_TYPE_LINKSTATS;
         if (OtaIsFullRes)
@@ -1241,10 +1275,22 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     case PACKET_TYPE_DATA:
         ProcessRfPacket_DataUl(otaPktPtr);
         break;
-#if defined(AUTO_TUNE)
+#if defined(AUTO_TUNE) || defined(ZARNITSA_SESSION_LINK)
     case PACKET_TYPE_AUTOTUNE:
-        AutoTune_RxConfirm(OtaIsFullRes ? &otaPktPtr->full.autotune.autotune : &otaPktPtr->std.autotune);
+    {
+        OTA_AutoTune_s *const atPkt = OtaIsFullRes ? &otaPktPtr->full.autotune.autotune : &otaPktPtr->std.autotune;
+#if defined(ZARNITSA_SESSION_LINK)
+        if (atPkt->kind == SESSIONLINK_PKT_KIND)
+        {
+            SessionLink_RxReceive(atPkt);
+            break;
+        }
+#endif
+#if defined(AUTO_TUNE)
+        AutoTune_RxConfirm(atPkt);
+#endif
         break;
+    }
 #endif
     default:
         break;
@@ -1659,6 +1705,19 @@ static void setupBindingFromConfig()
 
     OtaUpdateCrcInitFromUid();
 }
+
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+// Follow a session reseed on the radio: in FLRC modes the hardware sync word
+// and CRC seed are derived from the active layer seed, so they must be
+// reprogrammed whenever the layer switches. LoRa modes have neither.
+static void ICACHE_RAM_ATTR sessionLinkRadioApply(uint32_t seed, uint16_t crcInit)
+{
+    if (RadioBandMod::isFLRC(ExpressLRS_currAirRate_Modparams->radio_type))
+    {
+        Radio.SetFlrcCrcSeedSyncWord(seed, crcInit, ExpressLRS_currAirRate_Modparams->cr);
+    }
+}
+#endif
 
 static void setupRadio()
 {
@@ -2143,6 +2202,9 @@ void setup()
         FHSSrandomiseFHSSsequence(OtaGetUidSeed());
 #if defined(AUTO_TUNE)
         AutoTune_Init();
+#endif
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+        SessionLink_SetRadioApplyCallback(&sessionLinkRadioApply);
 #endif
 #if defined(RELAY)
         Relay_Init();

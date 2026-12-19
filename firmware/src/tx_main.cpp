@@ -1,6 +1,7 @@
 #include "rxtx_common.h"
 
 #include "autotune.h"
+#include "SessionLink.h"
 #include "relay.h"
 #include "txpower.h"
 #include "CRSFHandset.h"
@@ -296,9 +297,18 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
         }
         break;
 
-#if defined(AUTO_TUNE)
+#if defined(AUTO_TUNE) || defined(ZARNITSA_SESSION_LINK)
       case PACKET_TYPE_AUTOTUNE:
+#if defined(ZARNITSA_SESSION_LINK)
+        if (ota8->autotune.autotune.kind == SESSIONLINK_PKT_KIND)
+        {
+          SessionLink_TxReceive(&ota8->autotune.autotune);
+          break;
+        }
+#endif
+#if defined(AUTO_TUNE)
         AutoTune_TxReceive(&ota8->autotune.autotune);
+#endif
         break;
 #endif
     }
@@ -337,9 +347,18 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
         }
         break;
 
-#if defined(AUTO_TUNE)
+#if defined(AUTO_TUNE) || defined(ZARNITSA_SESSION_LINK)
       case PACKET_TYPE_AUTOTUNE:
+#if defined(ZARNITSA_SESSION_LINK)
+        if (otaPktPtr->std.autotune.kind == SESSIONLINK_PKT_KIND)
+        {
+          SessionLink_TxReceive(&otaPktPtr->std.autotune);
+          break;
+        }
+#endif
+#if defined(AUTO_TUNE)
         AutoTune_TxReceive(&otaPktPtr->std.autotune);
+#endif
         break;
 #endif
     }
@@ -536,6 +555,9 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
 #if defined(AUTO_TUNE)
   AutoTune_ResetLink();
 #endif
+#if defined(ZARNITSA_SESSION_LINK)
+  SessionLink_RadioReapply();
+#endif
 
   OtaUpdateSerializers(newSwitchMode, ModParams->PayloadLength);
   DataUlSender.setMaxPackageIndex(ELRS_MSP_MAX_PACKAGES);
@@ -622,6 +644,15 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     {
       OtaPackAirportData(&otaPkt, &apInputBuffer);
     }
+#if defined(ZARNITSA_SESSION_LINK)
+    else if (NextPacketIsDataUl && !dontSendChannelData && !InBindingMode &&
+             SessionLink_TxGetPacket(OtaIsFullRes ? &otaPkt.full.autotune.autotune : &otaPkt.std.autotune))
+    {
+      // Same arbitration as MSP: never displace SYNC or two RC frames in a row.
+      otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+      NextPacketIsDataUl = false;
+    }
+#endif
 #if defined(AUTO_TUNE)
     else if (NextPacketIsDataUl && !dontSendChannelData && !InBindingMode &&
              AutoTune_TxGetConfirmation(OtaIsFullRes ? &otaPkt.full.autotune.autotune : &otaPkt.std.autotune))
@@ -728,6 +759,9 @@ void ICACHE_RAM_ATTR nonceAdvance()
   {
 #if defined(AUTO_TUNE)
     AutoTune_MaybeApply(nextNonce);
+#endif
+#if defined(ZARNITSA_SESSION_LINK)
+    SessionLink_MaybeApply(nextNonce);
 #endif
     // Keep the same sequence wrap as normal hopping, without touching SPI.
     FHSSsetCurrIndex(FHSSgetCurrIndex() + 1);
@@ -968,6 +1002,9 @@ void ICACHE_RAM_ATTR TXdoneISR()
     {
 #if defined(AUTO_TUNE)
       AutoTune_MaybeApply(nextNonce);
+#endif
+#if defined(ZARNITSA_SESSION_LINK)
+      SessionLink_MaybeApply(nextNonce);
 #endif
       // Gemini mode
       // If using DualBand always set the correct frequency band to the radios.  The HighFreq/LowFreq Tx amp is set during config.
@@ -1527,6 +1564,19 @@ static void checkSendLinkStatsToHandset(uint32_t now)
   }
 }
 
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+// Follow a session reseed on the radio: in FLRC modes the hardware sync word
+// and CRC seed are derived from the active layer seed, so they must be
+// reprogrammed whenever the layer switches. LoRa modes have neither.
+static void ICACHE_RAM_ATTR sessionLinkRadioApply(uint32_t seed, uint16_t crcInit)
+{
+  if (RadioBandMod::isFLRC(ExpressLRS_currAirRate_Modparams->radio_type))
+  {
+    Radio.SetFlrcCrcSeedSyncWord(seed, crcInit, ExpressLRS_currAirRate_Modparams->cr);
+  }
+}
+#endif
+
 void setup()
 {
   if (setupHardwareFromOptions())
@@ -1542,6 +1592,9 @@ void setup()
     FHSSrandomiseFHSSsequence(OtaGetUidSeed());
 #if defined(AUTO_TUNE)
     AutoTune_Init();
+#endif
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+    SessionLink_SetRadioApplyCallback(&sessionLinkRadioApply);
 #endif
 #if defined(RELAY)
     Relay_Init();
@@ -1627,6 +1680,10 @@ void setup()
 void loop()
 {
   uint32_t now = millis();
+
+#if defined(ZARNITSA_SESSION_LINK)
+  SessionLink_TxUpdate();
+#endif
 
   HandleUARTout(); // Only used for non-CRSF output
 
