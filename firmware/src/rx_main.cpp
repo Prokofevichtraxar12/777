@@ -861,6 +861,10 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
 #endif
 
     OtaNonce++;
+#if defined(ZARNITSA_SLOW_LINK)
+    // Even with no usable downlinks, an old poll must not survive nonce wrap.
+    rateReadiness.expire(OtaNonce);
+#endif
     HandleFHSS();
     updateDiversity();
     bool tlmSent = HandleSendDataDl();

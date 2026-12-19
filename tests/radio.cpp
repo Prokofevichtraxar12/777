@@ -312,6 +312,15 @@ static void testMissedDisarm()
         assert(!receiver.reply(retry + 8, echo));
         request.expire(retry + pollWindow); // reply lost
         assert(request.expired() && request.waiting(false) == rateCount);
+
+        // Downlink disabled or busy for an entire nonce cycle. A second
+        // poll with the same nonce is lost: no old authorization can reply.
+        receiver.poll(retry);
+        receiver.receivedRC(false, true);
+        for (unsigned slot = 1; slot <= 256; ++slot)
+            receiver.expire(retry + slot);
+        receiver.receivedRC(false, true);
+        assert(!receiver.reply(retry + denom, echo));
     }
 }
 

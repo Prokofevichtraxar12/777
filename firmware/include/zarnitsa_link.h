@@ -63,10 +63,15 @@ public:
             phase = ready;
     }
 
+    void expire(uint8_t now)
+    {
+        if (phase != idle && uint8_t(now - pollNonce) >= pollWindow)
+            cancel();
+    }
+
     bool reply(uint8_t now, uint8_t &echo)
     {
-        if (uint8_t(now - pollNonce) >= pollWindow)
-            cancel();
+        expire(now);
         if (phase != ready)
             return false;
         echo = pollNonce;
