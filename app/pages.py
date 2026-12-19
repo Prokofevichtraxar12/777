@@ -225,16 +225,16 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.at_var = tk.BooleanVar(value=cfg.get("autotune_enabled", True))
         ctk.CTkSwitch(head, text="", variable=self.at_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(at, "RX делит диапазон на 24 поддиапазона, меряет качество каждого и "
-                  "шлёт маску исключений на TX по телеметрии. Гистерезис 50/65% и "
-                  "пауза 5 с между перестройками защищают от дребезга маски. "
-                  "Нужна телеметрия не реже 1:16.",
+        muted(at, "Низ — базовый диапазон CUSTOM_FREQ (0,0 — штатный). Середина — RX "
+                  "выбирает частоты по LQ в 24 поддиапазонах. Верх — обе заданные "
+                  "полосы целиком. Используются только частоты сетки 2400–2480 МГц; "
+                  "канал синхронизации сохраняется. Для смены нужна телеметрия 1:16 или чаще.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 7))
         labeled_spin(grid, "Канал режима CH1..CH16 (0 = выкл, 17+ = всегда авто)",
-                     self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
+                     self.at_ch, 0, 65535).grid(row=0, column=0, sticky="w", pady=3)
         self.b1min = tk.IntVar(value=cfg.get("band1_min", 2400))
         self.b1max = tk.IntVar(value=cfg.get("band1_max", 2480))
         self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
@@ -247,6 +247,12 @@ class LinkPage(ctk.CTkScrollableFrame):
                      ).grid(row=3, column=0, sticky="w", pady=3)
         labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2700
                      ).grid(row=4, column=0, sticky="w", pady=3)
+        self.custom_min = tk.IntVar(value=cfg.get("custom_min", 0))
+        self.custom_max = tk.IntVar(value=cfg.get("custom_max", 0))
+        labeled_spin(grid, "CUSTOM_FREQ, min (МГц)", self.custom_min, 0, 2700
+                     ).grid(row=5, column=0, sticky="w", pady=3)
+        labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, 2700
+                     ).grid(row=6, column=0, sticky="w", pady=3)
 
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
@@ -399,6 +405,8 @@ class LinkPage(ctk.CTkScrollableFrame):
             "band1_max": self.b1max.get(),
             "band2_min": self.b2min.get(),
             "band2_max": self.b2max.get(),
+            "custom_min": self.custom_min.get(),
+            "custom_max": self.custom_max.get(),
             "lock_rate_armed": self.lock_var.get(),
             "disconnect_sec": self.disc_var.get(),
             "relay_enabled": self.relay_var.get(),
@@ -587,17 +595,19 @@ class ProfilesPage(ctk.CTkScrollableFrame):
                   "разрыва. Рекомендуемый пакетрейт: 500 Hz / F1000.",
          {"autotune_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по AUX7, разрыв "
+        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по CH7 (AUX3), разрыв "
                       "только через 30 с тишины. Рекомендуемый пакетрейт: "
                       "100 Hz Full, телеметрия 1:16.",
          {"autotune_enabled": True, "autotune_channel": 7,
           "band1_min": 2400, "band1_max": 2480, "band2_min": 0, "band2_max": 0,
+          "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 30, "relay_enabled": False}),
         ("РЕБ-город", "Разрезанный пул: пропуск загаженной середины WiFi "
                       "(2443–2456). AUTO_TUNE сам выкинет шумные поддиапазоны. "
                       "Рекомендуемый пакетрейт: 250 Hz, телеметрия 1:16.",
          {"autotune_enabled": True, "autotune_channel": 7,
           "band1_min": 2400, "band1_max": 2442, "band2_min": 2457, "band2_max": 2480,
+          "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 30, "relay_enabled": False}),
     ]
 

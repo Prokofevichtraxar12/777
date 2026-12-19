@@ -20,6 +20,11 @@ def super_defines_path(repo_root):
     return os.path.join(repo_root, "firmware", SUPER_DEFINES_NAME)
 
 
+def _in_grid(low, high):
+    # TX12 and SpeedyBee Nano share 80 centers: 2400.4, ..., 2479.4 MHz.
+    return 2100 <= low < high <= 2700 and max(low, 2400) < min(high, 2480)
+
+
 def validate(cfg):
     errors = []
     phrase = cfg.get("binding_phrase", "").strip()
@@ -31,18 +36,21 @@ def validate(cfg):
         errors.append("Позывной: до 16 латинских символов")
     if cfg.get("autotune_enabled"):
         ch = int(cfg.get("autotune_channel", 7))
-        if not 0 <= ch <= 32:
-            errors.append("AUTO_TUNE: канал должен быть 0..16 (17+ = всегда авто)")
+        if not 0 <= ch <= 65535:
+            errors.append("AUTO_TUNE: канал 0..65535 (17+ = всегда авто)")
         for band in (1, 2):
-            fmin = int(cfg.get("band%d_min" % band, 0))
-            fmax = int(cfg.get("band%d_max" % band, 0))
+            fmin = int(cfg.get("band%d_min" % band, 2400 if band == 1 else 0))
+            fmax = int(cfg.get("band%d_max" % band, 2480 if band == 1 else 0))
             if (fmin == 0 and fmax == 0):
-                if band == 1:
+                if band == 1 and ch:
                     errors.append("AUTO_TUNE: основной поддиапазон обязателен")
                 continue
-            if not 2100 <= fmin < fmax <= 2700:
-                errors.append("AUTO_TUNE: поддиапазон %d вне 2100..2700 МГц "
-                              "или min >= max" % band)
+            if not _in_grid(fmin, fmax):
+                errors.append("AUTO_TUNE: проверьте границы полосы %d — нужен "
+                              "участок сетки 2400–2480 МГц" % band)
+        low, high = int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))
+        if (low or high) and not _in_grid(low, high):
+            errors.append("CUSTOM_FREQ: нужен участок сетки 2400–2480 МГц или 0,0")
     if cfg.get("relay_enabled"):
         led_ch = int(cfg.get("relay_led_channel", 0))
         if not 0 <= led_ch <= 16:
@@ -98,6 +106,10 @@ def render(cfg):
             int(cfg.get("band2_max", 0)),
         )
         lines.append('-DAUTO_TUNE="%s"\n' % value)
+        low, high = int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))
+        lines.append(f'-DCUSTOM_FREQ="{low},{high},0"\n' if low or high else '!-DCUSTOM_FREQ\n')
+    else:
+        lines.append('!-DAUTO_TUNE\n!-DCUSTOM_FREQ\n')
 
     if cfg.get("lock_rate_armed", True):
         lines.append("-DLOCK_RATE_WHEN_ARMED\n")

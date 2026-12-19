@@ -96,6 +96,35 @@ class OfflineTest(unittest.TestCase):
                            init_globals={"Import": lambda _: None, "env": env})
         return env, output.getvalue()
 
+    def test_frequency_profile_overrides_and_disables_defaults(self):
+        work = self.root / "firmware"
+        work.mkdir()
+        (work / "user_defines.txt").write_text(
+            '-DAUTO_TUNE="7,2400,2480,0,0"\n-DCUSTOM_FREQ="2400,2410,0"\n')
+        cfg = {"binding_phrase": PHRASE, "autotune_enabled": True,
+               "autotune_channel": 17, "band1_min": 2100, "band1_max": 2600,
+               "custom_min": 2410, "custom_max": 2430}
+
+        def flags():
+            config_gen.write(self.root, cfg)
+            env, _ = self._run_flags(config_gen.binding_id(PHRASE))
+            return [flag for flag in env["BUILD_FLAGS"]
+                    if "AUTO_TUNE" in flag or "CUSTOM_FREQ" in flag]
+
+        self.assertEqual(flags(), ["-DAUTO_TUNE=17,2100,2600,0,0", "-DCUSTOM_FREQ=2410,2430,0"])
+        cfg.update(autotune_channel=0, custom_min=0, custom_max=0)
+        self.assertEqual(flags(), ["-DAUTO_TUNE=0,2100,2600,0,0"])
+        cfg.update(autotune_enabled=False)
+        self.assertEqual(flags(), [])
+
+    def test_frequency_profile_rejects_empty_grid_and_invalid_ranges(self):
+        cfg = {"binding_phrase": PHRASE, "autotune_enabled": True}
+        self.assertEqual(config_gen.validate(cfg), [])
+        for changes in (dict(band1_min=2100, band1_max=2300), dict(band2_min=2410),
+                        dict(custom_min=2500, custom_max=2550), dict(custom_max=2410),
+                        dict(autotune_channel=-1)):
+            self.assertTrue(config_gen.validate({**cfg, **changes}), changes)
+
     def test_build_does_not_persist_phrase_or_print_options(self):
         work = self.root / "firmware"
         work.mkdir()
