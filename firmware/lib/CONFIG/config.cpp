@@ -883,6 +883,52 @@ RxConfig::RxConfig()
 {
 }
 
+// The bound UID is kept masked in the eeprom/NVS region under a keystream
+// derived from chip-unique IDs and the flash discriminator, so a raw flash
+// dump does not reveal it without the exact chip it was written on.
+// Obfuscation is not encryption; it only frustrates offline image analysis.
+static uint32_t configUidKeySeed(const rx_config_t &cfg)
+{
+    uint32_t seed = 0x5A17C3D9UL ^ cfg.flash_discriminator;
+#if defined(PLATFORM_ESP32)
+    const uint64_t mac = ESP.getEfuseMac();
+    seed ^= (uint32_t)mac ^ (uint32_t)(mac >> 32);
+#elif defined(PLATFORM_ESP8266)
+    seed ^= ESP.getChipId();
+    seed ^= (uint32_t)ESP.getFlashChipId() << 16;
+#endif
+    if (seed == 0)
+    {
+        seed = 0x9E3779B9UL;
+    }
+    return seed;
+}
+
+static void cryptConfigUid(uint8_t *uid, uint32_t seed)
+{
+    for (int i = 0; i < UID_LEN; i++)
+    {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        uid[i] ^= (uint8_t)(seed & 0xff);
+    }
+}
+
+// Tag of the plaintext UID under the current chip key. A config cloned onto a
+// different chip decodes to garbage, which this tag detects on Load().
+static uint8_t configUidTag(const uint8_t *uid, uint32_t seed)
+{
+    uint8_t tag = 0xC3;
+    for (int i = 0; i < UID_LEN; i++)
+    {
+        tag = (uint8_t)((tag << 1) | (tag >> 7));
+        tag ^= (uint8_t)(uid[i] ^ (seed & 0xff));
+        seed = (seed >> 8) | (seed << 24);
+    }
+    return tag;
+}
+
 void RxConfig::Load()
 {
     m_modified = 0;
@@ -896,7 +942,23 @@ void RxConfig::Load()
     // If version is current, all done
     if (version == RX_CONFIG_VERSION)
     {
+        // The UID is stored masked under a chip-unique key (see Commit())
+        const uint32_t seed = configUidKeySeed(m_config);
+        const uint8_t storedTag = m_config.unused_padding;
+        cryptConfigUid(m_config.uid, seed);
+        if (configUidTag(m_config.uid, seed) != storedTag)
+        {
+            // Config was written by a different chip (cloned flash): the
+            // decoded UID is garbage, drop it and rebind from the flashed
+            // options if the image carries a binding
+            memset(m_config.uid, 0, UID_LEN);
+            m_config.flash_discriminator = 0;
+            m_modified = EVENT_CONFIG_UID_CHANGED;
+        }
         CheckUpdateFlashedUid(false);
+        // Persist the cleared UID if the tag check dropped it and there was
+        // no flashed binding to restore
+        Commit();
         return;
     }
 
@@ -924,6 +986,8 @@ void RxConfig::Load()
         case 9: // fallthrough
         case 10:
             UpgradeEepromV9V10(version); break;
+        case 11:
+            UpgradeEepromV11(); break;
     }
     m_modified = EVENT_CONFIG_MODEL_CHANGED; // anything to force write
     Commit();
@@ -1126,6 +1190,17 @@ void RxConfig::UpgradeEepromV9V10(uint8_t ver)
 }
 
 /**
+ * @brief v11 stored the UID unmasked; the layout is otherwise identical to the
+ * current version. Re-read the raw struct as-is, Commit() rewrites it masked.
+ */
+void RxConfig::UpgradeEepromV11()
+{
+    const uint32_t version = m_config.version;
+    m_eeprom->Get(0, m_config);
+    m_config.version = version;
+}
+
+/**
  * @brief Upgrade UID and flash_discriminator from old config, using onLoanUid if != null
  */
 void RxConfig::UpgradeUid(uint8_t *onLoanUid, uint8_t *boundUid)
@@ -1209,9 +1284,15 @@ RxConfig::Commit()
         return 0;
     }
 
-    // Write the struct to eeprom
-    m_eeprom->Put(0, m_config);
+    // Write the struct to eeprom with the UID masked under a chip-unique key,
+    // so the binding is not readable from a raw flash dump
+    rx_config_t stored = m_config;
+    const uint32_t seed = configUidKeySeed(stored);
+    stored.unused_padding = configUidTag(stored.uid, seed);
+    cryptConfigUid(stored.uid, seed);
+    m_eeprom->Put(0, stored);
     m_eeprom->Commit();
+    memset(&stored, 0, sizeof(stored));
 
     uint32_t changes = m_modified;
     m_modified = 0;
