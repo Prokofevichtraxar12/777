@@ -5,22 +5,25 @@ import os
 from pathlib import Path
 import tempfile
 
+from config_gen import BIND_RATES, RATES
 from devices import RECEIVERS, TRANSMITTERS
 
 
-RATES = {24: 10, 14: 11, 7: 12}
 POSITIONS = ("низ", "середина", "верх")
 STEP_MS = 15000
 HOLD_MS = 200
 
 
 def radio_settings(cfg):
+    bind = cfg.get("binding_rate", 50)
+    if bind not in BIND_RATES:
+        raise ValueError("Неверная скорость привязки TX и RX.")
     if not cfg.get("autotune_enabled", True):
-        return [0] * 7
+        return [0] * 7 + [bind]
     return [min(int(cfg.get("autotune_channel", 17)), 17),
             int(cfg.get("band1_min", 2100)), int(cfg.get("band1_max", 2700)),
             int(cfg.get("band2_min", 0)), int(cfg.get("band2_max", 0)),
-            int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))]
+            int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0)), bind]
 
 
 def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):

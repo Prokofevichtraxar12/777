@@ -11,6 +11,8 @@ SUPER_DEFINES_NAME = "super_defines.txt"
 GRID_MIN = 2100
 GRID_MAX = 2700
 SYNC_BIN = 12
+RATES = {24: 10, 14: 11, 7: 12, 44: 9}
+BIND_RATES = (50, *RATES)
 
 
 def _subbands(low, high, narrow):
@@ -31,6 +33,8 @@ def super_defines_path(repo_root):
 
 def validate(cfg):
     errors = []
+    if cfg.get("binding_rate", 50) not in BIND_RATES:
+        errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц")
     phrase = cfg.get("binding_phrase", "").strip()
     if not phrase:
         errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")
@@ -110,6 +114,7 @@ def binding_id(phrase):
 def render(cfg):
     lines = [HEADER]
     lines.append("-DZARNITSA_VAULT_BINDING\n")
+    lines.append("-DBINDING_RATE=%d\n" % cfg.get("binding_rate", 50))
 
     callsign = cfg.get("callsign", "").strip()
     if callsign:

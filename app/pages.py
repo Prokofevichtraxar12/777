@@ -8,7 +8,7 @@ from tkinter import simpledialog
 import customtkinter as ctk
 
 import theme
-from config_gen import GRID_MIN, GRID_MAX
+from config_gen import BIND_RATES, GRID_MIN, GRID_MAX
 from devices import DEVICES, DEVICE_ORDER, RECEIVERS, TRANSMITTERS
 from backend import list_ports
 
@@ -291,13 +291,24 @@ class LinkPage(ctk.CTkScrollableFrame):
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(guard, "После подключения RX: ExpressLRS → Packet Rate → 24 Гц (SF10), 14 Гц (SF11) "
+        muted(guard, "После подключения RX: ExpressLRS → Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11) "
                      "или 7 Гц (SF12). При ARM выбор заблокирован. Rate: wait RX — ожидание подтверждения "
                      "приёмника, не контроллера. Rate unchanged — скорость не изменилась, проверьте DISARM "
                      "и телеметрию. Check RC input — проверьте каналы пульта. До ARM дождитесь повторной "
                      "синхронизации и проверьте каналы на контроллере. На 7 Гц при 1:4 телеметрия и SYNC "
                      "подряд дают паузу около 429 мс. Проверьте failsafe без винтов.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
+        row = ctk.CTkFrame(guard, fg_color="transparent")
+        row.pack(fill="x", padx=theme.PAD, pady=6)
+        muted(row, "Скорость привязки TX и RX, Гц (только Bind)").pack(side="left")
+        self.bind_rate = ctk.CTkOptionMenu(row, values=[str(hz) for hz in BIND_RATES],
+                                           width=100, fg_color=theme.BG_INPUT,
+                                           button_color=theme.ACCENT_DIM)
+        self.bind_rate.set(str(cfg.get("binding_rate", 50)))
+        self.bind_rate.pack(side="left", padx=12)
+        muted(guard, "По умолчанию 50 Гц. При изменении пересоберите обе платы. "
+                     "На рабочий Packet Rate эта настройка не влияет.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         self.disc_var = tk.IntVar(value=cfg.get("disconnect_sec", 0))
         row = labeled_spin(guard, "DISCONNECT: таймаут потери связи, сек "
                                   "(0 = штатный, по пакетрейту)", self.disc_var, 0, 600)
@@ -443,6 +454,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             "custom_min": self.custom_min.get(),
             "custom_max": self.custom_max.get(),
             "lock_rate_armed": True,
+            "binding_rate": int(self.bind_rate.get()),
             "disconnect_sec": self.disc_var.get(),
             "relay_enabled": self.relay_var.get(),
             "relay_led_channel": self.relay_ch.get(),

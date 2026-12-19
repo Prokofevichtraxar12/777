@@ -269,12 +269,13 @@ def main():
         from pair_check import verify_pair
         if not args.receiver:
             parser.error('укажите --receiver')
-        material = sys.stdin.buffer.read(79)
-        if len(material) != 78:
+        settings = struct.Struct("<8H")
+        material = sys.stdin.buffer.read(64 + settings.size + 1)
+        if len(material) != 64 + settings.size:
             raise SystemExit(2)
         try:
             verify_pair(args.preset, args.receiver, PRESETS, Path(OUT_DIR),
-                        material[:64], list(struct.unpack("<7H", material[64:])))
+                        material[:64], list(settings.unpack(material[64:])))
         except (OSError, InvalidTag):
             raise SystemExit(3) from None
         except (ValueError, TypeError, KeyError, struct.error):

@@ -182,6 +182,7 @@ class OfflineTest(unittest.TestCase):
             page._phrase.insert(0, PHRASE)
             page._add()
             link = app.pages["link"]
+            link.bind_rate.set("44")
             link.save()
             self.assertNotIn("binding_phrase", app.cfg)
             self.assertNotIn(PHRASE, (self.root / "settings.json").read_text(encoding="utf-8"))
@@ -203,7 +204,7 @@ class OfflineTest(unittest.TestCase):
             app._step_done(True, "sealed")
             app.runner.verify_pair.assert_called_once_with(
                 "tx12", "bf_nano", app.vault.firmware_key("example", "tx12") +
-                app.vault.firmware_key("example", "bf_nano"), [17, 2100, 2700, 0, 0, 0, 0])
+                app.vault.firmware_key("example", "bf_nano"), [17, 2100, 2700, 0, 0, 0, 0, 44])
             app.runner.flash_uart.assert_not_called()
             app._step_done(False, "incompatible")
             self.assertFalse(app._queue)

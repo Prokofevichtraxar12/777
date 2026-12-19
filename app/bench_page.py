@@ -11,6 +11,7 @@ import serial
 import backend
 import theme
 from bench_msp import Reader
+from config_gen import RATES
 from devices import DEVICES
 from diagnostics import Passport, POSITIONS, twin
 from pages import accent_button, card, ghost_button, h1, muted
@@ -32,7 +33,7 @@ class BenchPage(ctk.CTkScrollableFrame):
         muted(model, "Модель слотов · параметры для расчёта, не команды пульту").pack(anchor="w", padx=16)
         row = self._row(model)
         self.selectors = []
-        for values in (["24 Гц", "14 Гц", "7 Гц"], ["Wide", "Hybrid"],
+        for values in ([f"{hz} Гц" for hz in RATES], ["Wide", "Hybrid"],
                        ["1:4", "1:2", "1:8", "1:16"], ["CH7", "CH6", "CH8", "CH9", "CH10", "CH11", "CH12"]):
             box = ctk.CTkOptionMenu(row, values=values, width=101, fg_color=theme.BG_INPUT,
                                     button_color=theme.ACCENT_DIM, command=self.refresh)

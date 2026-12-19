@@ -75,12 +75,12 @@ class FirmwareTest(unittest.TestCase):
         script = self.root / "flasher" / "milflasher.py"
         for name in ("milflasher.py", "private_firmware.py", "pair_check.py"):
             shutil.copy(FLASHER / name, script.parent)
-        settings = [17, 2100, 2700, 0, 0, 0, 0]
-        tables = pair_check.BIND + pair_check.RATE_TABLE + pair_check.grid_table(96)
+        settings = [17, 2100, 2700, 0, 0, 0, 0, 44]
+        tables = pair_check.BIND[44] + pair_check.RATE_TABLE + pair_check.grid_table(96)
         keys = {"micro1w": self.key, "bf_nano": os.urandom(32)}
 
-        def image(name, version="abcdef", data=tables):
-            folder, path = self.prepare(name, tables=data, **{"zn-link": [1, 96, *settings, version]})
+        def image(name, version="abcdef", data=tables, bind=44):
+            folder, path = self.prepare(name, tables=data, **{"zn-link": [2, 96, *settings[:-1], bind, version]})
             private.seal(path, PRESETS[name], folder, keys[name], UID)
 
         def verify(code, material):
@@ -91,7 +91,7 @@ class FirmwareTest(unittest.TestCase):
             self.assertEqual(result.stdout + result.stderr, b"")
             self.assertFalse(list(self.out.glob("*.bin")))
 
-        material = b"".join(keys.values()) + struct.pack("<7H", *settings)
+        material = b"".join(keys.values()) + struct.pack("<8H", *settings)
         image("micro1w")
         verify(3, material)  # missing receiver
         image("bf_nano")
@@ -102,6 +102,10 @@ class FirmwareTest(unittest.TestCase):
         verify(4, material)
         image("bf_nano", data=tables[:4] + b"\xff" + tables[5:])  # wrong Bind SF
         verify(4, material)
+        image("bf_nano", data=pair_check.BIND[50] + tables[20:], bind=50)
+        verify(4, material)  # valid images with different bind rates
+        image("bf_nano", data=tables[20:])
+        verify(4, material)  # 44 Hz inside the working table is not a Bind record
 
     def test_seal_subprocess_and_images(self):
         script = self.root / "flasher" / "milflasher.py"

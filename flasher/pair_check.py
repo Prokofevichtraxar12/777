@@ -20,9 +20,14 @@ def modulation(index, rate, sf, preamble, period):
                        preamble, 7, 2, period, 8, 1)
 
 
-RATE_TABLE = b"".join(modulation(i, 40 + i, 10 + i, preamble, period)
-                      for i, (preamble, period) in enumerate(((10, 41667), (8, 71429), (8, 142857))))
-BIND = modulation(0, 21, 8, 12, 20000)
+RATES = {
+    24: modulation(0, 40, 10, 10, 41667),
+    14: modulation(1, 41, 11, 8, 71429),
+    7: modulation(2, 42, 12, 8, 142857),
+    44: modulation(3, 43, 9, 12, 22727),
+}
+RATE_TABLE = b"".join(RATES.values())
+BIND = {50: modulation(0, 21, 8, 12, 20000), **RATES}
 
 
 def grid_table(count):
@@ -37,13 +42,19 @@ def profile(board, image):
     options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
     link = options.get("zn-link")
     if (product != board["description"].encode() or options.get("is-airport")
-            or not isinstance(link, list) or len(link) != 10
-            or not all(type(n) is int for n in link[:9])
-            or link[0] != 1 or link[1] not in GRIDS
+            or not isinstance(link, list) or len(link) != 11
+            or not all(type(n) is int for n in link[:-1])
+            or link[0] != 2 or link[1] not in GRIDS or link[9] not in BIND
             or not isinstance(link[-1], str) or not link[-1]):
         raise ValueError("Unknown board or radio profile")
-    if any(image.find(table, 0, end) < 0 for table in (grid_table(link[1]), RATE_TABLE, BIND)):
+    rates = image.find(RATE_TABLE, 0, end)
+    if rates < 0 or image.find(grid_table(link[1]), 0, end) < 0:
         raise ValueError("Unexpected compiled radio tables")
+    # A non-default bind record also occurs inside the normal modulation
+    # table. Only the separate ZarnitsaBindMod is evidence of the bind rate.
+    bind = BIND[link[9]]
+    if image.find(bind, 0, rates) < 0 and image.find(bind, rates + len(RATE_TABLE), end) < 0:
+        raise ValueError("Unexpected compiled bind rate")
     return link
 
 
@@ -58,5 +69,5 @@ def verify_pair(tx, rx, presets, directory, keys, expected):
         profiles.append(profile(presets[name], files["firmware.bin"]))
     # Same vault record is enforced by each board-specific authenticated
     # container. Do not compare masked IDs: the mask differs on every build.
-    if profiles[0] != profiles[1] or profiles[0][2:9] != expected:
+    if profiles[0] != profiles[1] or profiles[0][2:-1] != expected:
         raise ValueError("Radio profiles differ")

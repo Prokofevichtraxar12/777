@@ -24,8 +24,8 @@ def check(board, image, private=False):
     assert targets["firmware"] == board["pio_env"].split("_via_")[0]
     assert b"\xbe\xef\xca\xfe" + targets["firmware"].upper().encode() + b"\0" in image[:end]
     assert pair_check.profile(board, image)[1] == 96, "Expected the ZN2700 firmware profile"
-    for i, toa in enumerate((36960, 68781, 127336)):
-        assert struct.pack("<BxhI", i, -121 - 3 * i, toa) in image[:end], "Incorrect airtime"
+    for i, (sensitivity, toa) in enumerate(((-121, 36960), (-124, 68781), (-127, 127336), (-118, 20410))):
+        assert struct.pack("<BxhI", i, sensitivity, toa) in image[:end], "Incorrect airtime"
     assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
     assert image[end + 128:end + 144].rstrip(b"\0").decode() == targets["lua_name"]
     options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
@@ -33,7 +33,7 @@ def check(board, image, private=False):
     assert ("uid" in options) == private and bool(options.get("uid-obf")) == private
     role = "TX" if board["platform"] == "esp32" else "RX"
     if role == "TX":
-        assert b"7Hz;14Hz;24Hz\0" in image[:end]
+        assert b"7Hz;14Hz;24Hz;44Hz\0" in image[:end]
         for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input"):
             assert status in image[:end], f"Missing packet-rate status: {status!r}"
     else:
@@ -46,7 +46,7 @@ def check(board, image, private=False):
         assert image[end + 2704:].startswith(logo)
     if "prior_target_name" in targets:
         assert image.endswith(b"\xbe\xef\xca\xfe" + targets["prior_target_name"].upper().encode() + b"\0")
-    print(f"{board['description']}: {len(image)} bytes, SF10/11/12, bind, layout and options OK")
+    print(f"{board['description']}: {len(image)} bytes, SF9–12, Bind {options['zn-link'][9]} Hz, layout and options OK")
     return options
 
 
@@ -85,7 +85,7 @@ def check_builds(args, tmp, test_uid, keys):
     if args.seal:
         for tx in ("tx12", "micro1w"):
             for rx in ("sb_nano", "bf_nano"):
-                pair_check.verify_pair(tx, rx, milflasher.PRESETS, tmp, keys[tx] + keys[rx], profiles[tx][2:9])
+                pair_check.verify_pair(tx, rx, milflasher.PRESETS, tmp, keys[tx] + keys[rx], profiles[tx][2:-1])
                 print(f"{tx} + {rx}: paired image check OK")
 
 
