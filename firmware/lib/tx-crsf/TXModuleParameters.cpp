@@ -367,7 +367,8 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
   auto warningInfo = "";
 
 #if defined(ZARNITSA_SLOW_LINK)
-  if (RateLinkReady() || isArmed)
+  const bool readyForRate = RateLinkReady();
+  if (readyForRate || isArmed)
     setWarningFlag(LUA_FLAG_WARNING1, !isArmed && (operatorRate.pending() || operatorRate.expired()));
   else if (connectionState == connected && !connectionHasModelMatch)
     setWarningFlag(LUA_FLAG_WARNING1, false); // do not mask Model Mismatch
@@ -378,8 +379,13 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
       {
           warningInfo = messages[i];
 #if defined(ZARNITSA_SLOW_LINK)
-          if (i == LUA_FLAG_WARNING1 && RateLinkReady())
-            warningInfo = operatorRate.expired() ? "Rate unchanged" : "Rate: wait RX";
+          if (i == LUA_FLAG_WARNING1)
+          {
+            if (readyForRate)
+              warningInfo = operatorRate.expired() ? "Rate unchanged" : "Rate: wait RX";
+            else if (connectionState == connected && connectionHasModelMatch)
+              warningInfo = "Check RC input";
+          }
 #endif
           break;
       }

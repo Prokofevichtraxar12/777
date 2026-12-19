@@ -48,6 +48,8 @@ def check(board, image, private=False):
     role = "TX" if board["platform"] == "esp32" else "RX"
     if role == "TX":
         assert b"7Hz;14Hz;24Hz\0" in image[:end]
+        for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input"):
+            assert status in image[:end], f"Missing packet-rate status: {status!r}"
     layout = json.loads((HW / role / targets["layout_file"]).read_text(encoding="utf-8"))
     layout.update(targets.get("overlay", {}))
     assert json.loads(image[end + 656:end + 2704].rstrip(b"\0")) == layout
