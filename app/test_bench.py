@@ -129,11 +129,16 @@ class BenchTests(unittest.TestCase):
         port = Controller()
         with (tempfile.TemporaryDirectory() as tmp, patch.object(milstudio, "app_dir", return_value=tmp),
               patch("backend.list_ports", return_value=["COM5"]),
-              patch("bench_page.serial.Serial", return_value=port)):
+              patch("bench_page.serial.Serial", return_value=port) as open_port):
             app = milstudio.MilStudio()
             self.addCleanup(app.destroy)
             app._show("bench")
             page = app.pages["bench"]
+            app.cfg.update(failsafe_enabled=True, failsafe_channel=7)
+            page.start_usb()
+            open_port.assert_not_called()
+            self.assertIn("FAILSAFE", page.message.cget("text"))
+            app.cfg.update(failsafe_enabled=False)
             page.start_usb()
             for step in range(40):
                 if page.run.values:

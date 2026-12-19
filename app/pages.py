@@ -253,7 +253,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.at_var = tk.BooleanVar(value=cfg.get("autotune_enabled", True))
         ctk.CTkSwitch(head, text="", variable=self.at_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(at, "17 — постоянный автоподбор по потерям и фоновому шуму. Для CH1–16: "
+        muted(at, "17 — постоянный автоподбор по потерям и фоновому шуму. Для CH6–12: "
                   "низ — CUSTOM_FREQ (0,0 — вся сетка), середина — RX меняет набор "
                   "частот по качеству приёма, верх — обе заданные полосы целиком. "
                   "SYNC всегда используется: 2403,125 МГц на широкой сетке или 2450,4 МГц, "
@@ -267,7 +267,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 17))
-        labeled_spin(grid, "Канал CH1..CH16 (0 = базовая сетка, 17+ = авто)",
+        labeled_spin(grid, "Канал CH6..CH12 (0 = базовая сетка, 17+ = авто)",
                      self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
         self.b1min = tk.IntVar(value=cfg.get("band1_min", GRID_MIN))
         self.b1max = tk.IntVar(value=cfg.get("band1_max", GRID_MAX))
@@ -304,7 +304,8 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.bind_rate = ctk.CTkOptionMenu(row, values=[str(hz) for hz in BIND_RATES],
                                            width=100, fg_color=theme.BG_INPUT,
                                            button_color=theme.ACCENT_DIM)
-        self.bind_rate.set(str(cfg.get("binding_rate", 50)))
+        saved_bind = cfg.get("binding_rate", 50)
+        self.bind_rate.set(str(saved_bind) if type(saved_bind) is int and saved_bind in BIND_RATES else "—")
         self.bind_rate.pack(side="left", padx=12)
         muted(guard, "По умолчанию 50 Гц. При изменении пересоберите обе платы. "
                      "На рабочий Packet Rate эта настройка не влияет.",
@@ -330,7 +331,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         rgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.relay_ch = tk.IntVar(value=cfg.get("relay_led_channel", 8))
         self.relay_pos = tk.IntVar(value=cfg.get("relay_led_pos", 31))
-        labeled_spin(rgrid, "Канал CH1..CH16", self.relay_ch, 1, 16
+        labeled_spin(rgrid, "Канал CH6..CH12", self.relay_ch, 1, 16
                      ).grid(row=0, column=0, sticky="w", pady=3)
         labeled_spin(rgrid, "Позиция (N*10+позиция, 31 = 3-поз., поз.1)",
                      self.relay_pos, 11, 99).grid(row=1, column=0, sticky="w", pady=3)
@@ -358,7 +359,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         fgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.fs_ch = tk.IntVar(value=cfg.get("failsafe_channel", 12))
         self.fs_delay = tk.IntVar(value=cfg.get("failsafe_delay_ms", 5000))
-        labeled_spin(fgrid, "Канал управления CH1..CH16", self.fs_ch, 1, 16
+        labeled_spin(fgrid, "Отдельный канал управления CH6..CH12", self.fs_ch, 1, 16
                      ).grid(row=0, column=0, sticky="w", pady=3)
         labeled_spin(fgrid, "Задержка hold, мс", self.fs_delay, 0, 60000
                      ).grid(row=1, column=0, sticky="w", pady=3)
@@ -398,7 +399,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         tgrid = ctk.CTkFrame(tp, fg_color="transparent")
         tgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.tp_ch = tk.IntVar(value=cfg.get("txpower_channel", 12))
-        labeled_spin(tgrid, "Канал управления CH1..CH16", self.tp_ch, 1, 16
+        labeled_spin(tgrid, "Канал управления CH6..CH16", self.tp_ch, 1, 16
                      ).grid(row=0, column=0, sticky="w", pady=3)
         self.tp_vals = []
         prow = ctk.CTkFrame(tgrid, fg_color="transparent")
@@ -454,7 +455,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             "custom_min": self.custom_min.get(),
             "custom_max": self.custom_max.get(),
             "lock_rate_armed": True,
-            "binding_rate": int(self.bind_rate.get()),
+            "binding_rate": int(self.bind_rate.get()) if self.bind_rate.get() != "—" else None,
             "disconnect_sec": self.disc_var.get(),
             "relay_enabled": self.relay_var.get(),
             "relay_led_channel": self.relay_ch.get(),

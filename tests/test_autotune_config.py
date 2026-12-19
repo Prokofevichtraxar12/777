@@ -64,6 +64,14 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_flags(self.profile, f"-DBINDING_RATE={hz}")
 
+    def test_guard_reserved_and_shared_failsafe_switches(self):
+        for channel in (1, 5, 13, 16):
+            self.assertTrue(config_gen.validate(dict(self.profile, autotune_channel=channel)))
+        cfg = dict(self.profile, failsafe_enabled=True, failsafe_channel=7, autotune_channel=7)
+        self.assertTrue(any("конфликт" in e for e in config_gen.validate(cfg)))
+        self.assertFalse(config_gen.validate(dict(cfg, failsafe_channel=12)))
+        self.assertFalse(config_gen.validate(dict(cfg, failsafe_enabled=False)))
+
     def test_full_pool_always_auto_by_default(self):
         expected = ",".join(map(str, b"17,2100,2700,0,0"))
         for profile in (None, dict(binding_phrase="test", lock_rate_armed=False)):

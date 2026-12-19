@@ -31,10 +31,32 @@ def super_defines_path(repo_root):
     return os.path.join(repo_root, "firmware", SUPER_DEFINES_NAME)
 
 
+def switch_assignments(cfg):
+    """Known active switches, not arbitrary RC outputs or flight-controller modes."""
+    used = {}
+    for label, enabled, key, default in (
+            ("AUTO_TUNE", cfg.get("autotune_enabled", True), "autotune_channel", 17),
+            ("RELAY", cfg.get("relay_enabled"), "relay_led_channel", 8),
+            ("FAILSAFE", cfg.get("failsafe_enabled"), "failsafe_channel", 12),
+            ("TX_POWER", cfg.get("txpower_enabled"), "txpower_channel", 12)):
+        if enabled:
+            ch = int(cfg.get(key, default))
+            if 1 <= ch <= 16:
+                used.setdefault(ch, []).append(label)
+    return used
+
+
 def validate(cfg):
     errors = []
-    if cfg.get("binding_rate", 50) not in BIND_RATES:
+    bind = cfg.get("binding_rate", 50)
+    if type(bind) is not int or bind not in BIND_RATES:
         errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц")
+    for ch, labels in switch_assignments(cfg).items():
+        if ch <= 5 or (ch > 12 and any(label != "TX_POWER" for label in labels)):
+            errors.append(f"CH{ch}: для {', '.join(labels)} нужен свободный AUX "
+                          "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
+        if "FAILSAFE" in labels and len(labels) > 1:
+            errors.append(f"CH{ch}: конфликт {', '.join(labels)}. Выберите разные переключатели.")
     phrase = cfg.get("binding_phrase", "").strip()
     if not phrase:
         errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")

@@ -16,7 +16,7 @@ HOLD_MS = 200
 
 def radio_settings(cfg):
     bind = cfg.get("binding_rate", 50)
-    if bind not in BIND_RATES:
+    if type(bind) is not int or bind not in BIND_RATES:
         raise ValueError("Неверная скорость привязки TX и RX.")
     if not cfg.get("autotune_enabled", True):
         return [0] * 7 + [bind]

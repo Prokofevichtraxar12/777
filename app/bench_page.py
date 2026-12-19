@@ -11,7 +11,7 @@ import serial
 import backend
 import theme
 from bench_msp import Reader
-from config_gen import RATES
+from config_gen import RATES, switch_assignments
 from devices import DEVICES
 from diagnostics import Passport, POSITIONS, twin
 from pages import accent_button, card, ghost_button, h1, muted
@@ -154,6 +154,16 @@ class BenchPage(ctk.CTkScrollableFrame):
         model = self.refresh("start")
         if not model:
             return
+        if not demo:
+            try:
+                assigned = switch_assignments(self.app.cfg).get(model["channel"])
+            except (ValueError, TypeError):
+                self.message.configure(text="Проверьте назначения в «Связь».", text_color=theme.DANGER)
+                return
+            if assigned:
+                self.message.configure(text=f"CH{model['channel']} занят: {', '.join(assigned)}. "
+                                       "Для USB-теста выберите свободный AUX.", text_color=theme.DANGER)
+                return
         self.report = None
         self.demo = demo
         self.run = Passport(model["channel"])

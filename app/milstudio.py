@@ -263,6 +263,9 @@ class MilStudio(ctk.CTk):
         if not phrase or self.pages["link"].key_var.get() != label:
             self.log("!! Откройте хранилище, выберите ключ и сохраните «Связь»")
             return False
+        if self.pages["link"].bind_rate.get() != str(self.cfg.get("binding_rate", 50)):
+            self.log("!! Сохраните скорость привязки в «Связь» и пересоберите пару")
+            return False
         if build:
             try:
                 config_gen.write(self.repo_root, dict(self.cfg, binding_phrase=phrase))
@@ -296,10 +299,11 @@ class MilStudio(ctk.CTk):
                 settings = radio_settings(self.cfg)
                 if any(not 0 <= n <= 65535 for n in settings):
                     raise ValueError("Проверьте сохранённые настройки частот.")
-                for mode in ("Wide", "Hybrid"):
-                    for ratio in (2, 4, 8, 16):
-                        twin(presets, self.cfg, mode=mode, ratio=ratio)
-                self.log("Модель пары: CH1–12, Wide и Hybrid, 1:2–1:16 — проверено")
+                for hz in config_gen.RATES:
+                    for mode in ("Wide", "Hybrid"):
+                        for ratio in (2, 4, 8, 16):
+                            twin(presets, self.cfg, hz=hz, mode=mode, ratio=ratio)
+                self.log("Модель пары: 7–44 Гц, CH1–12, Wide и Hybrid, 1:2–1:16 — проверено")
             except (ValueError, TypeError) as exc:
                 self.log("!! Стенд: " + str(exc))
                 return
