@@ -41,6 +41,9 @@ void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 #include "TXOTAConnector.h"
 #include "TXUSBConnector.h"
 #if defined(ZARNITSA_SLOW_LINK)
+#if defined(PLATFORM_ESP32)
+#include <esp_timer.h>
+#endif
 #include "zarnitsa_stats.h"
 #include "zarnitsa_trace.h"
 Zarnitsa::Trace Zarnitsa::trace;
@@ -102,7 +105,8 @@ static volatile bool ModelUpdatePending;
 #if defined(ZARNITSA_SLOW_LINK)
 Zarnitsa::RateRequest operatorRate;
 static Zarnitsa::RatioRecovery ratioRecovery;
-static volatile bool retunePending = false;
+static Zarnitsa::CommitSlots commitSlots;
+static bool retunePending = false;
 static Zarnitsa::ModelRate modelRate;
 static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
 static uint32_t pairSessionMs; // exclude RX reports from an earlier link/model
@@ -606,6 +610,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   if (restartTimer)
     hwTimer::stop();
   wasBinding = InBindingMode;
+  commitSlots.reset(0); // the new waveform starts a fresh slot clock below
   retunePending = false; // Radio.Config below selects the initial hop
   NextPacketIsDataUl = true; // allow the initial SYNC at nonce 1
   TelemetryRcvPhase = ttrpTransmitting;
@@ -961,11 +966,18 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   }
 }
 
+#if defined(ZARNITSA_SLOW_LINK)
+static void nonceAdvance() // foreground catch-up only, after flash is available
+#else
 void ICACHE_RAM_ATTR nonceAdvance()
+#endif
 {
   OtaNonce++;
 #if defined(ZARNITSA_AIR_CRYPTO)
   AirCrypto_NonceSync(OtaNonce);
+#endif
+#if defined(ZARNITSA_SLOW_LINK)
+  operatorRate.expire(OtaNonce);
 #endif
   const uint8_t nextNonce = OtaNonce + 1;
   const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
@@ -987,18 +999,23 @@ void ICACHE_RAM_ATTR nonceAdvance()
  */
 void ICACHE_RAM_ATTR timerCallback()
 {
-  /* If we are busy writing to EEPROM (committing config changes) then we just advance the nonces, i.e. no SPI traffic */
+  // Never use the handset, radio SPI, or flash-resident callbacks here.
   if (commitInProgress)
   {
 #if defined(ZARNITSA_SLOW_LINK)
-    retunePending = true;
-    TelemetryRcvPhase = ttrpTransmitting; // consume any reserved downlink exactly once
+    if (InBindingMode)
+      return; // Bind holds the nonce and frequency fixed.
+    const uint8_t nonce = commitSlots.tick();
+#if defined(PLATFORM_ESP32)
+    // Arduino's millis() wrapper lives in flash on the supported ESP32 core.
+    const uint32_t now = uint64_t(esp_timer_get_time()) / 1000ULL;
+#else
+    const uint32_t now = millis();
 #endif
-    nonceAdvance();
-#if defined(ZARNITSA_SLOW_LINK)
-    // During a flash write don't access virtual handset methods or SPI.
-    Zarnitsa::trace.record(millis(), OtaNonce, ExpressLRS_currAirRate_Modparams->interval,
+    Zarnitsa::trace.record(now, nonce, ExpressLRS_currAirRate_Modparams->interval,
                            ExpressLRS_currTlmDenom, Zarnitsa::saving, 255, -128, UINT16_MAX);
+#else
+    nonceAdvance();
 #endif
     return;
   }
@@ -1174,10 +1191,24 @@ static void ConfigChangeCommit()
 #if defined(ZARNITSA_SLOW_LINK)
   // The alarm is attached by setup() on this loop's core. Hand back the
   // radio only after catching up with every hop skipped during the write.
-  // Do not mask interrupts across the SPI transaction.
+  // Do not mask interrupts across map/session changes or the SPI transaction.
   noInterrupts();
-  while (retunePending)
+  for (;;)
   {
+    uint32_t skipped = commitSlots.take();
+    if (skipped)
+    {
+      interrupts();
+      do
+      {
+        nonceAdvance();
+      } while (--skipped);
+      retunePending = true;
+      noInterrupts();
+      continue; // count ticks that arrived during catch-up too
+    }
+    if (!retunePending)
+      break;
     retunePending = false;
     const bool listen = !InBindingMode && FHSSisTelemetrySlot(OtaNonce + 1, ExpressLRS_currTlmDenom);
     const uint32_t freq = FHSSgetCurrFreq(listen && !splitFrequencies());
@@ -1226,6 +1257,7 @@ static void CheckConfigChangePending()
       interrupts();
       return;
     }
+    commitSlots.reset(OtaNonce);
     commitInProgress = true;
     interrupts();
 #else
@@ -1238,7 +1270,7 @@ static void CheckConfigChangePending()
     // Return to normal send mode because if the skipped packet happened
     // to be on the last slot of the FHSS the skip will prevent FHSS
 #if defined(ZARNITSA_SLOW_LINK)
-    // If the alarm fires during the write, nonceAdvance consumes this slot.
+    // If the alarm fires during the write, catch-up consumes this slot.
     // Otherwise we must still skip the reserved downlink at the next alarm.
     if (TelemetryRcvPhase == ttrpExpectingTelem)
 #else
@@ -1259,6 +1291,10 @@ static void CheckConfigChangePending()
 
 bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (commitInProgress)
+    return false; // the live nonce and hop may be behind the slot clock
+#endif
   // busyTransmitting is required here to prevent accidental rxdone IRQs due to interference triggering RXdoneISR.
   if (LqTQly.currentIsSet() || busyTransmitting)
   {
@@ -1269,8 +1305,7 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 #if defined(ZARNITSA_BASE_TLM)
   // After a valid reply the remainder of this slot is available for CCA
   // on the next uplink. Never retune on a rejected packet.
-  if (packetSuccessful && TelemetryRcvPhase == ttrpExpectingTelem &&
-      !commitInProgress && !InBindingMode && !splitFrequencies())
+  if (packetSuccessful && TelemetryRcvPhase == ttrpExpectingTelem && !InBindingMode && !splitFrequencies())
     FHSSrestoreControl(Radio, LbtIsEnabled);
 #endif
   LbtCcaTimerStart();

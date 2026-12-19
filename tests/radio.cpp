@@ -836,6 +836,31 @@ static std::string streamTrace(const Zarnitsa::Trace &log, size_t chunk)
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    // A write may finish before the next tick, span a wrap, or get another
+    // tick while the main loop is replaying a batch or tuning the synthesizer.
+    CommitSlots paused;
+    for (uint8_t start : {0, 1, 254, 255})
+    {
+        paused.reset(start);
+        assert(paused.take() == 0);
+        unsigned traced = start;
+        uint8_t replayed = start;
+        for (unsigned count : {1, 2, 40, 256, 513})
+        {
+            for (unsigned i = 0; i < count; ++i)
+                assert(paused.tick() == uint8_t(++traced));
+            const auto batch = paused.take();
+            assert(batch == count);
+            assert(paused.tick() == uint8_t(++traced));
+            replayed += batch;
+            assert(paused.take() == 1);
+            assert(++replayed == uint8_t(traced));
+            assert(paused.take() == 0);
+        }
+        paused.tick();
+        paused.reset(0); // a waveform change starts at the new initial frequency
+        assert(paused.take() == 0 && paused.tick() == 1);
+    }
     struct RegisterBus
     {
         uint8_t registers[2] = {0x15, 0x2a};
