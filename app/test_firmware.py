@@ -27,6 +27,7 @@ FLASHER = ROOT / "flasher"
 with patch.object(sys, "path", [str(TOOLS), str(FLASHER), *sys.path]):
     import UnifiedConfiguration as unified
     import private_firmware as private
+    import pair_check
 
 cli = runpy.run_path(str(FLASHER / "milflasher.py"))
 PRESETS = cli["PRESETS"]
@@ -36,8 +37,9 @@ UID = bytes.fromhex(config_gen.binding_id(PHRASE))
 MASK = [1, 2, 3, 4, 5, 6]
 
 
-def generic_image(board, **options):
+def generic_image(board, tables=b"", **options):
     marker = b"\xbe\xef\xca\xfe" + board["pio_env"].split("_via_")[0].upper().encode() + b"\0"
+    marker += tables
     if board["platform"] == "esp32":
         header = b"\xe9\x01".ljust(24, b"\0")
     else:
@@ -59,15 +61,47 @@ class FirmwareTest(unittest.TestCase):
         self.out.mkdir(parents=True)
         self.key = os.urandom(32)
 
-    def prepare(self, preset):
+    def prepare(self, preset, **options):
         board = PRESETS[preset]
         folder = self.build / board["pio_env"]
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "firmware.bin").write_bytes(generic_image(board))
+        (folder / "firmware.bin").write_bytes(generic_image(board, **options))
         if board["platform"] == "esp32":
             for name in private.BOOT_FILES:
                 (folder / name).write_bytes(name.encode())
         return folder, self.out / (preset + ".znfw")
+
+    def test_preflight_checks_both_containers_without_flash_or_plaintext(self):
+        script = self.root / "flasher" / "milflasher.py"
+        for name in ("milflasher.py", "private_firmware.py", "pair_check.py"):
+            shutil.copy(FLASHER / name, script.parent)
+        settings = [17, 2100, 2700, 0, 0, 0, 0]
+        tables = pair_check.BIND + pair_check.RATE_TABLE + pair_check.grid_table(96)
+        keys = {"micro1w": self.key, "bf_nano": os.urandom(32)}
+
+        def image(name, version="abcdef", data=tables):
+            folder, path = self.prepare(name, tables=data, **{"zn-link": [1, 96, *settings, version]})
+            private.seal(path, PRESETS[name], folder, keys[name], UID)
+
+        def verify(code, material):
+            result = subprocess.run([sys.executable, str(script), "verify-pair", "micro1w",
+                                     "--receiver", "bf_nano"], input=material, capture_output=True,
+                                    env=dict(os.environ, PYTHONPATH=str(TOOLS)))
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(result.stdout + result.stderr, b"")
+            self.assertFalse(list(self.out.glob("*.bin")))
+
+        material = b"".join(keys.values()) + struct.pack("<7H", *settings)
+        image("micro1w")
+        verify(3, material)  # missing receiver
+        image("bf_nano")
+        verify(0, material)
+        verify(3, os.urandom(32) + material[32:])
+        verify(4, material[:-1] + b"\1")  # changed saved config
+        image("bf_nano", version="older")
+        verify(4, material)
+        image("bf_nano", data=tables[:4] + b"\xff" + tables[5:])  # wrong Bind SF
+        verify(4, material)
 
     def test_seal_subprocess_and_images(self):
         script = self.root / "flasher" / "milflasher.py"

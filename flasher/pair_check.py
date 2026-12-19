@@ -1,0 +1,62 @@
+"""Inspect only local images. Never print options or write the decrypted BIN."""
+
+import io
+import json
+import struct
+
+from UnifiedConfiguration import findFirmwareEnd
+
+
+GRIDS = {
+    96: (2103125000, 2696875000, 2400000000),
+    100: (2400400000, 2499400000, 2450000000),
+    80: (2400400000, 2479400000, 2440000000),
+}
+
+
+def modulation(index, rate, sf, preamble, period):
+    # Xtensa expresslrs_mod_settings_s: BW800, LI 4/8, Std 1:4, hop every two slots.
+    return struct.pack("<9B3xI2B2x", index, 1, rate, 0x18, sf << 4, 7,
+                       preamble, 7, 2, period, 8, 1)
+
+
+RATE_TABLE = b"".join(modulation(i, 40 + i, 10 + i, preamble, period)
+                      for i, (preamble, period) in enumerate(((10, 41667), (8, 71429), (8, 142857))))
+BIND = modulation(0, 21, 8, 12, 20000)
+
+
+def grid_table(count):
+    first, last, center = GRIDS[count]
+    return struct.pack("<4I", first * (1 << 18) // 52000000,
+                       last * (1 << 18) // 52000000, count, center)
+
+
+def profile(board, image):
+    end = findFirmwareEnd(io.BytesIO(image))
+    product = image[end:end + 128].rstrip(b"\0")
+    options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
+    link = options.get("zn-link")
+    if (product != board["description"].encode() or options.get("is-airport")
+            or not isinstance(link, list) or len(link) != 10
+            or not all(type(n) is int for n in link[:9])
+            or link[0] != 1 or link[1] not in GRIDS
+            or not isinstance(link[-1], str) or not link[-1]):
+        raise ValueError("Unknown board or radio profile")
+    if any(image.find(table, 0, end) < 0 for table in (grid_table(link[1]), RATE_TABLE, BIND)):
+        raise ValueError("Unexpected compiled radio tables")
+    return link
+
+
+def verify_pair(tx, rx, presets, directory, keys, expected):
+    from private_firmware import unseal
+
+    if len(keys) != 64 or presets[tx]["platform"] != "esp32" or presets[rx]["platform"] != "esp8266":
+        raise ValueError("Expected a transmitter and a receiver")
+    profiles = []
+    for name, key in ((tx, keys[:32]), (rx, keys[32:])):
+        files = unseal(directory / (name + ".znfw"), presets[name], key)
+        profiles.append(profile(presets[name], files["firmware.bin"]))
+    # Same vault record is enforced by each board-specific authenticated
+    # container. Do not compare masked IDs: the mask differs on every build.
+    if profiles[0] != profiles[1] or profiles[0][2:9] != expected:
+        raise ValueError("Radio profiles differ")

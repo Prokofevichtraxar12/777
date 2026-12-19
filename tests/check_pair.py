@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HW = ROOT / "firmware/hardware"
 sys.path[:0] = [str(ROOT / "flasher"), str(ROOT / "firmware/python")]
 import milflasher
+import pair_check
 from UnifiedConfiguration import findFirmwareEnd
 
 
@@ -22,23 +23,8 @@ def check(board, image, private=False):
     end = findFirmwareEnd(io.BytesIO(image))
     assert targets["firmware"] == board["pio_env"].split("_via_")[0]
     assert b"\xbe\xef\xca\xfe" + targets["firmware"].upper().encode() + b"\0" in image[:end]
-    # Check the compiled fhss_config_t, not just the text of the build flags.
-    # SX1280 tuning words use a 52 MHz crystal and an 18-bit divisor.
-    grid = struct.pack("<4I", 2103125000 * (1 << 18) // 52000000,
-                       2696875000 * (1 << 18) // 52000000, 96, 2400000000)
-    assert grid in image[:end], "Expected the 96-channel ZN2700 firmware profile"
-    # Xtensa layouts of expresslrs_mod_settings_s and expresslrs_rf_pref_params_s.
-    # Verify the actual selectable tables on both ends, including 32-bit TOA.
-    def modulation(index, rate, sf, preamble, period):
-        return struct.pack("<9B3xI2B2x", index, 1, rate, 0x18, sf << 4, 7,
-                           preamble, 7, 2, period, 8, 1)
-
-    modes = [(10, 10, 41667, 36960), (11, 8, 71429, 68781), (12, 8, 142857, 127336)]
-    table = b"".join(modulation(i, 40 + i, sf, preamble, period)
-                     for i, (sf, preamble, period, _) in enumerate(modes))
-    assert table in image[:end], "Expected SF10/11/12 at 24/14/7 Hz"
-    assert modulation(0, 21, 8, 12, 20000) in image[:end], "Expected separate SF8 binding profile"
-    for i, (_, _, _, toa) in enumerate(modes):
+    assert pair_check.profile(board, image)[1] == 96, "Expected the ZN2700 firmware profile"
+    for i, toa in enumerate((36960, 68781, 127336)):
         assert struct.pack("<BxhI", i, -121 - 3 * i, toa) in image[:end], "Incorrect airtime"
     assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
     assert image[end + 128:end + 144].rstrip(b"\0").decode() == targets["lua_name"]
@@ -50,6 +36,8 @@ def check(board, image, private=False):
         assert b"7Hz;14Hz;24Hz\0" in image[:end]
         for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input"):
             assert status in image[:end], f"Missing packet-rate status: {status!r}"
+    else:
+        assert b"RC age (ms)" in image[:end]
     layout = json.loads((HW / role / targets["layout_file"]).read_text(encoding="utf-8"))
     layout.update(targets.get("overlay", {}))
     assert json.loads(image[end + 656:end + 2704].rstrip(b"\0")) == layout
@@ -70,22 +58,35 @@ def main():
     if not __debug__:
         parser.error("Run without -O to enable assertions")
     test_uid = os.urandom(6)
+    keys = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        check_builds(args, Path(tmp), test_uid, keys)
+
+
+def check_builds(args, tmp, test_uid, keys):
+    profiles = {}
     for preset, board in milflasher.PRESETS.items():
         if not args.seal:
-            check(board, (args.out / (preset + ".bin")).read_bytes())
+            profiles[preset] = check(board, (args.out / (preset + ".bin")).read_bytes())["zn-link"]
             continue
         import private_firmware
         folder = Path(milflasher.build_dir(preset))
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / (preset + ".znfw")
-            key = os.urandom(32)
-            source = (folder / "firmware.bin").read_bytes()
-            offset = findFirmwareEnd(io.BytesIO(source)) + 144
-            generic = json.loads(source[offset:offset + 512].rstrip(b"\0"))
-            private_firmware.seal(path, board, folder, key, test_uid)
-            opts = check(board, private_firmware.unseal(path, board, key)["firmware.bin"], private=True)
-            assert opts["uid"] == [u ^ m for u, m in zip(test_uid, generic["zarnitsa-mask"])]
-            assert (folder / "firmware.bin").read_bytes() == source
+        path = tmp / (preset + ".znfw")
+        key = keys[preset] = os.urandom(32)
+        source = (folder / "firmware.bin").read_bytes()
+        offset = findFirmwareEnd(io.BytesIO(source)) + 144
+        generic = json.loads(source[offset:offset + 512].rstrip(b"\0"))
+        private_firmware.seal(path, board, folder, key, test_uid)
+        opts = check(board, private_firmware.unseal(path, board, key)["firmware.bin"], private=True)
+        assert opts["uid"] == [u ^ m for u, m in zip(test_uid, generic["zarnitsa-mask"])]
+        assert (folder / "firmware.bin").read_bytes() == source
+        profiles[preset] = opts["zn-link"]
+    assert all(value == profiles["tx12"] for value in profiles.values())
+    if args.seal:
+        for tx in ("tx12", "micro1w"):
+            for rx in ("sb_nano", "bf_nano"):
+                pair_check.verify_pair(tx, rx, milflasher.PRESETS, tmp, keys[tx] + keys[rx], profiles[tx][2:9])
+                print(f"{tx} + {rx}: paired image check OK")
 
 
 if __name__ == "__main__":

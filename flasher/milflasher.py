@@ -246,7 +246,8 @@ def flash_wifi(preset, address, force):
 
 def main():
     parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / BETAFPV Micro 1W и Nano RX от SpeedyBee или BETAFPV (AUTO_TUNE)')
-    parser.add_argument('action', choices=['build', 'flash', 'all', 'seal', 'flash-private'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка; seal и flash-private — внутренние команды приложения')
+    parser.add_argument('action', choices=['build', 'flash', 'all', 'seal', 'flash-private', 'verify-pair'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка; seal, verify-pair и flash-private — внутренние команды приложения')
+    parser.add_argument('--receiver', choices=['sb_nano', 'bf_nano'], help='приёмник для verify-pair')
     parser.add_argument('--generic', action='store_true', help='только для build: сборка без секретов для приложения')
     parser.add_argument('preset', choices=list(PRESETS.keys()), help='; '.join(
         f"{key} — {board['description']}" for key, board in PRESETS.items()))
@@ -260,6 +261,25 @@ def main():
 
     if args.generic and args.action != 'build':
         parser.error('--generic доступен только для build')
+    if args.action == 'verify-pair':
+        import struct
+        from pathlib import Path
+        from cryptography.exceptions import InvalidTag
+        sys.path.insert(0, os.path.join(FIRMWARE_DIR, 'python'))
+        from pair_check import verify_pair
+        if not args.receiver:
+            parser.error('укажите --receiver')
+        material = sys.stdin.buffer.read(79)
+        if len(material) != 78:
+            raise SystemExit(2)
+        try:
+            verify_pair(args.preset, args.receiver, PRESETS, Path(OUT_DIR),
+                        material[:64], list(struct.unpack("<7H", material[64:])))
+        except (OSError, InvalidTag):
+            raise SystemExit(3) from None
+        except (ValueError, TypeError, KeyError, struct.error):
+            raise SystemExit(4) from None
+        return
     if args.action in ('seal', 'flash-private'):
         if args.force or (args.action == 'flash-private' and not (args.wifi or args.port)):
             parser.error('укажите --port или --wifi, без --force')
