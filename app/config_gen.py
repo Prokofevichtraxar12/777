@@ -14,6 +14,10 @@ GRID_MAX = 2700
 SYNC_BIN = 12
 RATES = {24: 10, 14: 11, 7: 12, 44: 9}
 BIND_RATES = (50, *RATES)
+LEGACY_FAILSAFE_WARNING = (
+    "Старый профиль запрашивает подмену каналов FAILSAFE. Она не поддерживается. "
+    "Проверьте failsafe полётного контроллера без винтов и сохраните «Связь»."
+)
 
 
 def _subbands(low, high, narrow):
@@ -39,7 +43,6 @@ def switch_assignments(cfg):
             ("CUSTOM_FREQ2" if cfg.get("dual_enabled") else "AUTO_TUNE",
              cfg.get("autotune_enabled", True), "autotune_channel", 17),
             ("RELAY", cfg.get("relay_enabled"), "relay_led_channel", 8),
-            ("FAILSAFE", cfg.get("failsafe_enabled"), "failsafe_channel", 12),
             ("TX_POWER", cfg.get("txpower_enabled"), "txpower_channel", 12)):
         if enabled:
             ch = int(cfg.get(key, default))
@@ -82,7 +85,7 @@ def validate(cfg):
         if ch <= 5 or (ch > 12 and any(label != "TX_POWER" for label in labels)):
             errors.append(f"CH{ch}: для {', '.join(labels)} нужен свободный AUX "
                           "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
-        if len(labels) > 1 and ("FAILSAFE" in labels or "CUSTOM_FREQ2" in labels):
+        if len(labels) > 1 and "CUSTOM_FREQ2" in labels:
             errors.append(f"CH{ch}: конфликт {', '.join(labels)}. Выберите разные переключатели.")
     phrase = cfg.get("binding_phrase", "").strip()
     if not phrase:
@@ -143,20 +146,7 @@ def validate(cfg):
         if int(cfg.get("relay_led_mode", 0)) not in (0, 1):
             errors.append("RELAY: инверсия должна быть 0 или 1")
     if cfg.get("failsafe_enabled"):
-        fs_ch = int(cfg.get("failsafe_channel", 12))
-        if not 6 <= fs_ch <= 12:
-            errors.append("FAILSAFE: выберите канал управления CH6..CH12")
-        if not 0 <= int(cfg.get("failsafe_delay_ms", 5000)) <= 60000:
-            errors.append("FAILSAFE: задержка hold должна быть 0..60000 мс")
-        for i in range(1, 5):
-            ch = int(cfg.get("fs_ch%d" % i, 0))
-            val = int(cfg.get("fs_val%d" % i, 0))
-            if ch == 0:
-                continue
-            if not 1 <= ch <= 16:
-                errors.append("FAILSAFE: пара %d — канал вне 1..16" % i)
-            if not (-900 <= val <= 900 or 988 <= val <= 2012):
-                errors.append("FAILSAFE: пара %d — значение вне -900..900/988..2012" % i)
+        errors.append(LEGACY_FAILSAFE_WARNING)
     if cfg.get("txpower_enabled"):
         tp_ch = int(cfg.get("txpower_channel", 12))
         if not 6 <= tp_ch <= 16:
@@ -225,15 +215,7 @@ def render(cfg):
     else:
         lines.append("!-DRELAY\n")
 
-    if cfg.get("failsafe_enabled"):
-        parts = [str(int(cfg.get("failsafe_channel", 12))),
-                 str(int(cfg.get("failsafe_delay_ms", 5000)))]
-        for i in range(1, 5):
-            parts.append(str(int(cfg.get("fs_ch%d" % i, 0))))
-            parts.append(str(int(cfg.get("fs_val%d" % i, 0))))
-        lines.append('-DFAILSAFE="%s"\n' % ",".join(parts))
-    else:
-        lines.append("!-DFAILSAFE\n")
+    lines.append("!-DFAILSAFE\n")
 
     if cfg.get("txpower_enabled"):
         parts = [str(int(cfg.get("txpower_channel", 12)))]

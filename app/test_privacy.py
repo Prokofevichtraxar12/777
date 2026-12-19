@@ -129,13 +129,12 @@ class OfflineTest(unittest.TestCase):
     def test_optional_config_validation_and_explicit_overrides(self):
         cfg = dict(binding_phrase=PHRASE, callsign="Test_1-A", disconnect_sec=30,
                    relay_enabled=True, relay_led_channel=8, relay_led_pos=33,
-                   failsafe_enabled=True, failsafe_channel=7, failsafe_delay_ms=60000,
                    txpower_enabled=True, txpower_channel=16, txpower_p1=25, txpower_p2=-100)
         self.assertEqual(config_gen.validate(cfg), [])
         on = config_gen.render(cfg).splitlines()
         off = config_gen.render({"binding_phrase": PHRASE}).splitlines()
         for value in ('DEVICE_NAME="Test_1-A"', 'DISCONNECT_TIMEOUT_SEC=30', 'RELAY="0,0,0,8,33,0"',
-                      'FAILSAFE="7,60000,0,0,0,0,0,0,0,0"', 'TX_POWER="16,25,-100,0,0,0,0"'):
+                      'TX_POWER="16,25,-100,0,0,0,0"'):
             name = value.split("=")[0]
             self.assertIn("-D" + value, on)
             self.assertNotIn("!-D" + name, on)
@@ -144,7 +143,6 @@ class OfflineTest(unittest.TestCase):
                 ("callsign", ("x y", "x\\", "x$abc", "x;abc", "x" * 17)),
                 ("disconnect_sec", (-1, 601)), ("relay_led_channel", (0, 5, 13, 17)),
                 ("relay_led_pos", (11, 20, 23, 30, 34, 101)), ("relay_led_mode", (2,)),
-                ("failsafe_channel", (0, 5, 13, 17)), ("failsafe_delay_ms", (-1, 60001)),
                 ("txpower_channel", (0, 5, 17)), ("txpower_p1", (0, 65536)), ("txpower_p4", (250,))):
             for value in values:
                 with self.subTest(key=key, value=value):
@@ -197,6 +195,40 @@ class OfflineTest(unittest.TestCase):
         self.assertNotIn(options, log.getvalue())
         self.assertNotIn(options, run.call_args.args[0])
         self.assertEqual(run.call_args.kwargs["input"], options.encode())
+
+    @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
+    def test_legacy_failsafe_requires_confirmation_before_build_or_flash(self):
+        import milstudio
+        (self.root / "firmware").mkdir()
+        settings = self.root / "settings.json"
+        old = dict(failsafe_enabled=True, failsafe_channel=7, failsafe_delay_ms=1000,
+                   fs_ch1=1, fs_val1=1000)
+        settings.write_text(json.dumps(dict(old, binding_label="test")), encoding="utf-8")
+        with (patch.object(milstudio, "app_dir", return_value=str(self.root)),
+              patch.object(backend, "find_repo_root", return_value=str(self.root))):
+            app = milstudio.MilStudio()
+            self.addCleanup(app.destroy)
+            self.assertIn("FAILSAFE", app.status.cget("text"))
+            app.vault.create(PASSWORD)
+            app.vault.add_key("test", PHRASE)
+            app.on_vault_opened()
+            app.pages["devices"]._apply_profile("Весь диапазон")
+            link = app.pages["link"]
+            self.assertFalse(old.keys() & link.collect().keys())
+            self.assertFalse(app._ensure_config())
+            self.assertFalse(app._ensure_config(build=False))
+            flags = self.root / "firmware" / "super_defines.txt"
+            with patch("milstudio.messagebox.askyesno", return_value=False) as confirm:
+                link.save()
+                confirm.assert_called_once()
+            self.assertFalse(flags.exists())
+            self.assertTrue(json.loads(settings.read_text(encoding="utf-8"))["failsafe_enabled"])
+            with patch("milstudio.messagebox.askyesno", return_value=True):
+                link.save()
+            self.assertFalse(old.keys() & json.loads(settings.read_text(encoding="utf-8")).keys())
+            self.assertTrue(app._ensure_config())
+            self.assertEqual([s for s in flags.read_text(encoding="utf-8").splitlines()
+                              if "FAILSAFE" in s], ["!-DFAILSAFE"])
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
     def test_generate_key_saves_and_selects_both_boards(self):
@@ -291,9 +323,9 @@ class OfflineTest(unittest.TestCase):
             self.assertNotIn("binding_phrase", app.cfg)
             self.assertNotIn(PHRASE, (self.root / "settings.json").read_text(encoding="utf-8"))
             self.assertTrue(app._ensure_config())
-            link.fs_var.set(True)
+            link.relay_var.set(True)
             self.assertFalse(app._ensure_config())
-            link.fs_var.set(False)
+            link.relay_var.set(False)
             link.callsign_var.set("Test")
             self.assertFalse(app._ensure_config())
             link.callsign_var.set("")

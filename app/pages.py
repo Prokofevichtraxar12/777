@@ -324,7 +324,7 @@ class LinkPage(ctk.CTkScrollableFrame):
                      "приёмника, не контроллера. Rate unchanged — скорость не изменилась, проверьте DISARM "
                      "и телеметрию. Check RC input — проверьте каналы пульта. До ARM дождитесь повторной "
                      "синхронизации и проверьте каналы на контроллере. На 7 Гц при 1:4 телеметрия и SYNC "
-                     "подряд дают паузу около 429 мс. Проверьте failsafe без винтов.",
+                     "подряд дают паузу около 429 мс.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
         row = ctk.CTkFrame(guard, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=6)
@@ -341,7 +341,10 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.disc_var = tk.IntVar(value=cfg.get("disconnect_sec", 0))
         row = labeled_spin(guard, "DISCONNECT: таймаут потери связи, сек "
                                   "(0 = штатный, по пакетрейту)", self.disc_var, 0, 600)
-        row.pack(anchor="w", padx=theme.PAD, pady=(4, theme.PAD))
+        row.pack(anchor="w", padx=theme.PAD, pady=4)
+        muted(guard, "При потере связи действует штатный failsafe. Подмены каналов нет. "
+                     "Настройте failsafe полётного контроллера и проверьте его без винтов.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(0, theme.PAD))
 
         relay = card(self)
         relay.pack(fill="x", pady=(0, theme.PAD))
@@ -368,40 +371,6 @@ class LinkPage(ctk.CTkScrollableFrame):
                         fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
                         text_color=theme.TEXT,
                         font=theme.FONT_BODY).grid(row=2, column=0, sticky="w", pady=3)
-
-        fs = card(self)
-        fs.pack(fill="x", pady=(0, theme.PAD))
-        head = ctk.CTkFrame(fs, fg_color="transparent")
-        head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
-        h1(head, "FAILSAFE — поведение при потере связи").pack(side="left")
-        self.fs_var = tk.BooleanVar(value=cfg.get("failsafe_enabled", False))
-        ctk.CTkSwitch(head, text="", variable=self.fs_var,
-                      progress_color=theme.ACCENT).pack(side="right")
-        muted(fs, "Две стадии: сначала удержание последних значений (hold), через "
-                  "задержку — подмена до 4 каналов (абсолют 988–2012 мкс или дельта "
-                  "±900). Канал управления: низ = фейлсейф выкл (работает фейлсейф "
-                  "полётника), середина = по потере связи, верх = принудительно "
-                  "(проверка на столе).",
-              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
-        fgrid = ctk.CTkFrame(fs, fg_color="transparent")
-        fgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
-        self.fs_ch = tk.IntVar(value=cfg.get("failsafe_channel", 12))
-        self.fs_delay = tk.IntVar(value=cfg.get("failsafe_delay_ms", 5000))
-        labeled_spin(fgrid, "Отдельный канал управления CH6..CH12", self.fs_ch, 6, 12
-                     ).grid(row=0, column=0, sticky="w", pady=3)
-        labeled_spin(fgrid, "Задержка hold, мс", self.fs_delay, 0, 60000
-                     ).grid(row=1, column=0, sticky="w", pady=3)
-        self.fs_pairs = []
-        for i in range(4):
-            ch_var = tk.IntVar(value=cfg.get("fs_ch%d" % (i + 1), 0))
-            val_var = tk.IntVar(value=cfg.get("fs_val%d" % (i + 1), 0))
-            self.fs_pairs.append((ch_var, val_var))
-            pair = ctk.CTkFrame(fgrid, fg_color="transparent")
-            muted(pair, "Канал %d (0 = выкл):" % (i + 1)).pack(side="left")
-            number(pair, ch_var, 0, 16, width=4).pack(side="left", padx=10, ipady=4)
-            muted(pair, "значение:").pack(side="left")
-            number(pair, val_var, -900, 2012, step=25).pack(side="left", padx=10, ipady=4)
-            pair.grid(row=2 + i, column=0, sticky="w", pady=2)
 
         tp = card(self)
         tp.pack(fill="x", pady=(0, theme.PAD))
@@ -478,15 +447,9 @@ class LinkPage(ctk.CTkScrollableFrame):
             "relay_led_channel": self.relay_ch.get(),
             "relay_led_pos": self.relay_pos.get(),
             "relay_led_mode": 1 if self.relay_inv.get() else 0,
-            "failsafe_enabled": self.fs_var.get(),
-            "failsafe_channel": self.fs_ch.get(),
-            "failsafe_delay_ms": self.fs_delay.get(),
             "txpower_enabled": self.tp_var.get(),
             "txpower_channel": self.tp_ch.get(),
         }
-        for i, (ch_var, val_var) in enumerate(self.fs_pairs):
-            cfg["fs_ch%d" % (i + 1)] = ch_var.get()
-            cfg["fs_val%d" % (i + 1)] = val_var.get()
         for i, var in enumerate(self.tp_vals):
             cfg["txpower_p%d" % (i + 1)] = var.get()
         return cfg

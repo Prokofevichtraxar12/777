@@ -151,11 +151,11 @@ class BenchTests(unittest.TestCase):
             self.addCleanup(close_window)
             app._show("bench")
             page = app.pages["bench"]
-            app.cfg.update(failsafe_enabled=True, failsafe_channel=7)
+            app.cfg.update(relay_enabled=True, relay_led_channel=7)
             page.start_usb()
             open_port.assert_not_called()
-            self.assertIn("FAILSAFE", page.message.cget("text"))
-            app.cfg.update(failsafe_enabled=False)
+            self.assertIn("RELAY", page.message.cget("text"))
+            app.cfg.update(relay_enabled=False)
             page.start_usb()
             for step in range(40):
                 if page.run.values:

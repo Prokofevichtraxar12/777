@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """«Зарница» — десктопное приложение для сборки и прошивки пары
 RadioMaster TX12 или BETAFPV Micro 1W (TX) + SpeedyBee или BETAFPV Nano (RX) с функциями AUTO_TUNE,
-LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY, FAILSAFE и TX_POWER.
+LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY и TX_POWER.
 
 Запуск из репозитория:  python app/milstudio.py
 Иконки для .exe:        python app/icon_gen.py
@@ -13,6 +13,7 @@ import os
 import sys
 import time
 import tkinter as tk
+from tkinter import messagebox
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
@@ -96,6 +97,8 @@ class MilStudio(ctk.CTk):
                      "Положите «Зарницу» рядом с папками firmware/ и flasher/.")
         else:
             self.log("Репозиторий: " + self.repo_root)
+        if self.cfg.get("failsafe_enabled"):
+            self.log("!! " + config_gen.LEGACY_FAILSAFE_WARNING)
 
     # ---------- каркас окна ----------
 
@@ -180,8 +183,10 @@ class MilStudio(ctk.CTk):
         try:
             with open(self._settings_path(), "w", encoding="utf-8") as f:
                 json.dump(public, f, ensure_ascii=False, indent=2)
+            return True
         except Exception as exc:
             self.log("!! Не удалось сохранить настройки: %s" % exc)
+            return False
 
     # ---------- хранилище ----------
 
@@ -257,14 +262,30 @@ class MilStudio(ctk.CTk):
         if errors:
             error_label.configure(text="\n".join(errors))
             return False
+        if self.cfg.get("failsafe_enabled"):
+            revision = self.vault.revision
+            if not messagebox.askyesno(
+                    APP_NAME, config_gen.LEGACY_FAILSAFE_WARNING +
+                    "\n\nУдалить устаревшие настройки FAILSAFE и сохранить профиль без подмены каналов?",
+                    parent=self, default=messagebox.NO, icon=messagebox.WARNING):
+                return False
+            if revision is not self.vault.revision:
+                error_label.configure(text="Откройте хранилище и выберите ключ повторно.")
+                return False
         try:
             path = config_gen.write(self._repo(), cfg)
         except Exception as exc:
             error_label.configure(text=str(exc))
             return False
-        self.cfg.update({k: v for k, v in cfg.items() if k != "binding_phrase"})
-        self._save_settings()
+        # The full form excludes obsolete hold and channel overrides.
+        previous = self.cfg
+        self.cfg = {k: v for k, v in cfg.items() if k != "binding_phrase"}
+        if not self._save_settings():
+            self.cfg = previous
+            error_label.configure(text="Не удалось записать settings.json. Проверьте доступ к файлу.")
+            return False
         self.log("Записан " + path)
+        self._set_status("параметры связи сохранены", theme.SUCCESS)
         return True
 
     def _repo(self):
@@ -279,6 +300,9 @@ class MilStudio(ctk.CTk):
         if self.operation_pending or self.pages["bench"].active:
             self.log("!! Дождитесь завершения текущей операции")
             return False
+        if self.cfg.get("failsafe_enabled"):
+            self.log("!! " + config_gen.LEGACY_FAILSAFE_WARNING)
+            return False
         label = self.cfg.get("binding_label")
         phrase = self.vault_phrase(label)
         if not phrase or self.pages["link"].key_var.get() != label:
@@ -286,7 +310,7 @@ class MilStudio(ctk.CTk):
             return False
         try:
             current = self.pages["link"].collect()
-            # Also catch unsaved FAILSAFE, RELAY, power, timeout and callsign edits:
+            # Also catch unsaved RELAY, power, timeout and callsign edits:
             # those are build options, not part of the wire profile in zn-link.
             if config_gen.validate(current) or config_gen.render(current) != config_gen.render(self.cfg):
                 raise ValueError

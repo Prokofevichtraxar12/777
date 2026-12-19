@@ -87,13 +87,15 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_flags(self.profile, f"-DBINDING_RATE={hz}")
 
-    def test_guard_reserved_and_shared_failsafe_switches(self):
+    def test_guard_reserved_switches_and_disable_legacy_failsafe(self):
         for channel in (1, 5, 13, 16):
             self.assertTrue(config_gen.validate(dict(self.profile, autotune_channel=channel)))
-        cfg = dict(self.profile, failsafe_enabled=True, failsafe_channel=7, autotune_channel=7)
-        self.assertTrue(any("конфликт" in e for e in config_gen.validate(cfg)))
-        self.assertFalse(config_gen.validate(dict(cfg, failsafe_channel=12)))
-        self.assertFalse(config_gen.validate(dict(cfg, failsafe_enabled=False)))
+        legacy = dict(self.profile, failsafe_enabled=True, failsafe_channel=7)
+        self.assertTrue(any("FAILSAFE" in e for e in config_gen.validate(legacy)))
+        self.assertNotIn(7, config_gen.switch_assignments(legacy))
+        for cfg in (self.profile, legacy):
+            self.assertIn("!-DFAILSAFE", config_gen.render(cfg).splitlines())
+            self.assertFalse(any(flag.startswith("-DFAILSAFE") for flag in build_flags(cfg)))
 
     def test_full_pool_always_auto_by_default(self):
         expected = ",".join(map(str, b"17,2100,2700,0,0"))
