@@ -131,6 +131,9 @@ class OfflineTest(unittest.TestCase):
                    relay_enabled=True, relay_led_channel=8, relay_led_pos=33,
                    txpower_enabled=True, txpower_channel=16, txpower_p1=25, txpower_p2=-100)
         self.assertEqual(config_gen.validate(cfg), [])
+        for position in (11, 21, 22, 31, 32, 33, 99):
+            self.assertEqual(config_gen.validate(dict(cfg, relay_led_pos=position, relay_led_mode=1,
+                                                      txpower_p1=32767, txpower_p2=-32767)), [])
         on = config_gen.render(cfg).splitlines()
         off = config_gen.render({"binding_phrase": PHRASE}).splitlines()
         for value in ('DEVICE_NAME="Test_1-A"', 'DISCONNECT_TIMEOUT_SEC=30', 'RELAY="0,0,0,8,33,0"',
@@ -142,8 +145,9 @@ class OfflineTest(unittest.TestCase):
         for key, values in (
                 ("callsign", ("x y", "x\\", "x$abc", "x;abc", "x" * 17)),
                 ("disconnect_sec", (-1, 601)), ("relay_led_channel", (0, 5, 13, 17)),
-                ("relay_led_pos", (11, 20, 23, 30, 34, 101)), ("relay_led_mode", (2,)),
-                ("txpower_channel", (0, 5, 17)), ("txpower_p1", (0, 65536)), ("txpower_p4", (250,))):
+                ("relay_led_pos", (10, 12, 20, 23, 30, 34, 101)), ("relay_led_mode", (-1, 2)),
+                ("txpower_channel", (0, 5, 17)), ("txpower_p1", (0, -32768, 32768)),
+                ("txpower_p2", (0,)), ("txpower_p4", (250,))):
             for value in values:
                 with self.subTest(key=key, value=value):
                     self.assertTrue(config_gen.validate(dict(cfg, **{key: value})))

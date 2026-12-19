@@ -14,6 +14,7 @@ GRID_MAX = 2700
 SYNC_BIN = 12
 RATES = {24: 10, 14: 11, 7: 12, 44: 9}
 BIND_RATES = (50, *RATES)
+TX_POWER_LIMIT = 32767  # TX_POWER parser accepts -INT16_MAX..INT16_MAX.
 LEGACY_FAILSAFE_WARNING = (
     "Старый профиль запрашивает подмену каналов FAILSAFE. Она не поддерживается. "
     "Проверьте failsafe полётного контроллера без винтов и сохраните «Связь»."
@@ -82,7 +83,7 @@ def validate(cfg):
     if type(bind) is not int or bind not in BIND_RATES:
         errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц")
     for ch, labels in switch_assignments(cfg).items():
-        if ch <= 5 or (ch > 12 and any(label != "TX_POWER" for label in labels)):
+        if not 6 <= ch <= 12 and ("AUTO_TUNE" in labels or "CUSTOM_FREQ2" in labels):
             errors.append(f"CH{ch}: для {', '.join(labels)} нужен свободный AUX "
                           "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
         if len(labels) > 1 and "CUSTOM_FREQ2" in labels:
@@ -141,7 +142,7 @@ def validate(cfg):
         if not 6 <= led_ch <= 12:
             errors.append("RELAY: выберите канал LED CH6..CH12")
         count, position = divmod(int(cfg.get("relay_led_pos", 31)), 10)
-        if not (2 <= count <= 9 and 1 <= position <= count):
+        if not (1 <= count <= 9 and 1 <= position <= count):
             errors.append("RELAY: неверная позиция LED (например, 31, 32 или 33 для трёх положений)")
         if int(cfg.get("relay_led_mode", 0)) not in (0, 1):
             errors.append("RELAY: инверсия должна быть 0 или 1")
@@ -157,8 +158,8 @@ def validate(cfg):
             errors.append("TX_POWER: нужно минимум два ненулевых значения подряд")
         if any(values[used:]):
             errors.append("TX_POWER: после первого нуля остальные позиции должны быть нулевыми")
-        if any(abs(value) > 10000 for value in values):
-            errors.append("TX_POWER: значение вне диапазона -10000..10000 мВт")
+        if any(abs(value) > TX_POWER_LIMIT for value in values):
+            errors.append(f"TX_POWER: значение вне диапазона -{TX_POWER_LIMIT}..{TX_POWER_LIMIT} мВт")
     return errors
 
 

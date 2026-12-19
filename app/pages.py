@@ -8,7 +8,7 @@ from tkinter import messagebox, simpledialog
 import customtkinter as ctk
 
 import theme
-from config_gen import BIND_RATES, GRID_MIN, GRID_MAX
+from config_gen import BIND_RATES, GRID_MIN, GRID_MAX, TX_POWER_LIMIT
 from devices import DEVICES, DEVICE_ORDER
 from backend import list_ports
 from vault import VaultError
@@ -354,9 +354,9 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.relay_var = tk.BooleanVar(value=cfg.get("relay_enabled", False))
         ctk.CTkSwitch(head, text="", variable=self.relay_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(relay, "LED приёмника Nano (GPIO16) загорается на выбранной позиции "
-                     "канала: маяк для поиска модели или индикатор режима. "
-                     "Пока RELAY активен, LED не показывает статус связи.",
+        muted(relay, "Выход LED на Nano (GPIO16) активен в выбранной позиции при наличии "
+                     "свежих данных управления. Код 11 — любая позиция. Инверсия меняет полярность "
+                     "выхода. При включённом RELAY штатная индикация связи отключена.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         rgrid = ctk.CTkFrame(relay, fg_color="transparent")
         rgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
@@ -365,7 +365,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         labeled_spin(rgrid, "Канал CH6..CH12", self.relay_ch, 6, 12
                      ).grid(row=0, column=0, sticky="w", pady=3)
         labeled_spin(rgrid, "Позиция (N*10+позиция, 31 = 3-поз., поз.1)",
-                     self.relay_pos, 21, 99).grid(row=1, column=0, sticky="w", pady=3)
+                     self.relay_pos, 11, 99).grid(row=1, column=0, sticky="w", pady=3)
         self.relay_inv = tk.BooleanVar(value=cfg.get("relay_led_mode", 0) == 1)
         ctk.CTkCheckBox(rgrid, text="Инверсия", variable=self.relay_inv,
                         fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
@@ -380,9 +380,10 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.tp_var = tk.BooleanVar(value=cfg.get("txpower_enabled", False))
         ctk.CTkSwitch(head, text="", variable=self.tp_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(tp, "До 6 позиций, мВт на позицию; число позиций = значения до "
-                  "первого нуля. Отрицательное = динамическая мощность с потолком "
-                  "(включите Dynamic Power в LUA; для фиксированных — выключите).",
+        muted(tp, "Задайте 2–6 позиций в мВт, остальные оставьте нулевыми. "
+                  "Положительное значение — ближайший фиксированный уровень. "
+                  "Отрицательное — динамическая мощность с потолком по модулю числа "
+                  "(округление вниз). Действуют минимум и максимум платы.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         tgrid = ctk.CTkFrame(tp, fg_color="transparent")
         tgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
@@ -395,7 +396,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             var = tk.IntVar(value=cfg.get("txpower_p%d" % (i + 1), 0))
             self.tp_vals.append(var)
             muted(prow, "П%d:" % (i + 1)).pack(side="left", padx=(8 if i else 0, 2))
-            number(prow, var, -10000, 10000, width=7, step=50).pack(side="left", ipady=4)
+            number(prow, var, -TX_POWER_LIMIT, TX_POWER_LIMIT, width=7, step=50).pack(side="left", ipady=4)
         prow.grid(row=1, column=0, sticky="w", pady=3)
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
