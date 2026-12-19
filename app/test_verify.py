@@ -287,6 +287,39 @@ class VerifyPageTests(unittest.TestCase):
         self.assertFalse(page.active)
         self.assertTrue(serial.return_value.closed)
 
+    def test_monitor_excludes_guard_samples_and_inventory_pause(self):
+        _, page, serial, clock = self._bench()
+        port = serial.return_value = FC()
+        port.channels[8] = 1900
+        page.scan_usb()
+        for _ in range(250):
+            if not page.active:
+                break
+            if page.run.samples == 2 and not page.audit:
+                port.channels[8] = 1000
+            self._tick(page, clock)
+        self.assertTrue(port.closed)
+        self.assertEqual(page.report["result"], "statistics")
+        stats = page.report["statistics"]
+        # Guard samples at 60 and 120 ms. Inventory ends before the first
+        # measured RC at 600 ms; the next 34 samples arrive 60 ms apart.
+        self.assertEqual(stats["duration_ms"], 2040)
+        self.assertEqual(stats["samples"], 35)
+        self.assertEqual(stats["max_msp_gap_ms"], 60)
+        self.assertEqual((stats["min_us"][8], stats["max_us"][8]), (1000, 1000))
+        self.assertIsNone(page.run.changed[8])
+        self.assertNotIn("1900", page.channels[8].cget("text"))
+
+    def test_monitor_still_rejects_unsafe_guard_samples(self):
+        _, page, serial, clock = self._bench()
+        port = serial.return_value = FC()
+        port.channels[4] = 1900
+        page.scan_usb()
+        self._complete(page, serial, clock)
+        self.assertEqual(port.commands, [BOXIDS, STATUS, RC])
+        self.assertIsNone(page.report)
+        self.assertIn("ARM", page.message.cget("text"))
+
     def test_changed_or_removed_port_clears_previous_pass(self):
         app, page, serial, clock = self._bench()
         for method in ("manual", "refresh", "removed"):

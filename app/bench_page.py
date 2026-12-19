@@ -286,9 +286,15 @@ class BenchPage(ctk.CTkScrollableFrame):
 
     def _sample(self, now, values):
         run = self.run
+        awaiting_audit = not self.demo and self.audit is None
+        after_inventory = awaiting_audit and run.samples == 2
+        if after_inventory and self.monitor:
+            # The first two RC samples guard the scan. Start measuring on
+            # the first fresh RC afterwards, keeping the AUX test baseline intact.
+            self.run = run = Passport(run.channel, run.positions)
         # Two recognized positions can be just 200 µs apart. Don't let a
         # transition during inventory start a hold before the first prompt.
-        if not self.demo and not self.monitor and not self.audit and run.values:
+        if awaiting_audit and not self.monitor and run.values:
             index = run.channel - 1
             initial, current = run.baseline[index], values[index]
             if abs(current - initial) >= 250 or position(current) != position(initial):
@@ -304,8 +310,8 @@ class BenchPage(ctk.CTkScrollableFrame):
         if run.incident:
             self._finish()
             return
-        if not self.demo and not self.audit:
-            if run.samples <= 2:
+        if awaiting_audit:
+            if not after_inventory:
                 if run.samples == 2:
                     self.reader.scan()
                 return
