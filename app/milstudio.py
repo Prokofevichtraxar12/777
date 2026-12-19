@@ -200,11 +200,17 @@ class MilStudio(ctk.CTk):
                 return key["phrase"]
         return None
 
-    def on_vault_opened(self):
+    def on_vault_opened(self, select_label=None):
         self._activity()
+        if select_label is not None:
+            self.pages["link"].key_var.set(select_label)
         self.pages["link"].refresh_keys()
 
     # ---------- операции ----------
+
+    @property
+    def operation_pending(self):
+        return self._running or self.runner.busy or bool(self._queue)
 
     def log(self, line):
         self.pages["console"].append(line)
@@ -244,7 +250,7 @@ class MilStudio(ctk.CTk):
         if self.repo_root is None:
             self.log("!! Репозиторий не найден")
             return False
-        if self._running or self.runner.busy or self._queue:
+        if self.operation_pending:
             self.log("!! Дождитесь завершения текущей операции")
             return False
         label = self.cfg.get("binding_label")

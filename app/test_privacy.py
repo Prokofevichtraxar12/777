@@ -222,6 +222,57 @@ class OfflineTest(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["input"], options.encode())
 
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
+    def test_generate_button_saves_and_selects_one_key_for_both_boards(self):
+        import milstudio
+        (self.root / "firmware").mkdir()
+        with (patch.object(milstudio, "app_dir", return_value=str(self.root)),
+              patch.object(backend, "find_repo_root", return_value=str(self.root))):
+            app = milstudio.MilStudio()
+            self.addCleanup(app.destroy)
+            app.vault.create(PASSWORD)
+            app.vault.add_key("previous", PHRASE)
+            app.on_vault_opened()
+            page, link = app.pages["vault"], app.pages["link"]
+            page.refresh()
+            link.save()
+            self.assertEqual(app.cfg["binding_label"], "previous")
+            with patch("os.replace", side_effect=OSError):
+                page._generate_button.invoke()
+            self.assertEqual(link.key_var.get(), "previous")
+            self.assertEqual(len(app.vault.keys()), 1)
+            self.assertIn("vault.dat", page._key_status.cget("text"))
+
+            page._generate_button.invoke()
+            label = link.key_var.get()
+            self.assertTrue(label.startswith("Пара "))
+            self.assertIn(label, page._key_status.cget("text"))
+            self.assertEqual(app.cfg["binding_label"], "previous")
+            saved = Vault(self.path)
+            saved.open(PASSWORD)
+            self.assertEqual(len(saved.keys()), 2)
+            self.assertFalse(saved.legacy_binding(label))
+            uid = saved.binding_uid(label)
+            self.assertNotEqual(uid, saved.binding_uid("previous"))
+            self.assertNotIn(saved.keys()[1]["phrase"], page._key_status.cget("text"))
+            page._label.insert(0, "previous")
+            page._generate_button.invoke()
+            self.assertIn("занято", page._key_status.cget("text"))
+            self.assertEqual(link.key_var.get(), label)
+
+            link.save()
+            app.runner = Mock(busy=False)
+            devices = Mock()
+            devices.selected_port.return_value = "COM8"
+            devices.erase.return_value = False
+            app.flash_pair(devices)
+            page._generate_button.invoke()
+            self.assertIn("Дождитесь", page._key_status.cget("text"))
+            for _ in range(6):
+                app._step_done(True, "ok")
+            self.assertEqual([c.args for c in app.runner.seal.call_args_list], [
+                (p, saved.firmware_key(label, p), uid) for p in ("tx12", "sb_nano")])
+
+    @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
     def test_desktop_lock_clears_pending_work_and_private_text(self):
         import milstudio
         (self.root / "firmware").mkdir()
@@ -237,7 +288,8 @@ class OfflineTest(unittest.TestCase):
             self.assertTrue(app.vault.is_open)
             page._label.insert(0, "example")
             page._phrase.insert(0, PHRASE)
-            page._add()
+            page._generate_button.invoke()
+            self.assertEqual(app.vault.keys()[0]["phrase"], PHRASE)
             with patch("pages.messagebox.askyesno", return_value=False):
                 page._delete(0)
             self.assertEqual(len(app.vault.keys()), 1)

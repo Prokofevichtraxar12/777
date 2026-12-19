@@ -1,6 +1,6 @@
 """Страницы MILStudio: устройства, параметры связи, ключи, профили, консоль."""
 
-import random
+import secrets
 import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog
@@ -10,6 +10,7 @@ import customtkinter as ctk
 import theme
 from devices import DEVICES, DEVICE_ORDER
 from backend import list_ports
+from vault import VaultError
 
 
 def card(parent):
@@ -162,8 +163,8 @@ class LinkPage(ctk.CTkScrollableFrame):
         key_card.pack(fill="x", pady=(0, theme.PAD))
         h1(key_card, "Ключ биндинга").pack(anchor="w", padx=theme.PAD,
                                            pady=(theme.PAD, 4))
-        muted(key_card, "Для новой пары нужен исходный vault.dat, одной фразы недостаточно. "
-                        "Платы получают только UID, а не секрет пары. UID не шифрует радиоканал.",
+        muted(key_card, "При сборке пары приложение записывает одинаковый UID в TX и RX. "
+                        "Секрет остаётся в vault.dat на ПК. UID не шифрует радиоканал.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         row = ctk.CTkFrame(key_card, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -487,19 +488,21 @@ class VaultPage(ctk.CTkFrame):
 
         add = card(self._body)
         add.pack(fill="x", pady=(0, theme.PAD))
-        h2(add, "Новый ключ").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(add, "Каждая запись получает свой случайный секрет. После добавления сохраните "
-                   "резервную копию vault.dat. Старые версии приложения не откроют обновлённый файл.",
-              wraplength=640, justify="left").pack(anchor="w", padx=theme.PAD, pady=(0, 8))
+        h2(add, "Новый ключ пары TX + RX").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        muted(add, "Оба поля можно оставить пустыми. Приложение создаст 256-битный секрет "
+                   "и сохранит его в vault.dat. Старые версии не откроют обновлённый файл.",
+              wraplength=580, justify="left").pack(anchor="w", padx=theme.PAD, pady=(0, 8))
         row = ctk.CTkFrame(add, fg_color="transparent")
-        row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
-        self._label = entry(row, placeholder_text="Название (например «основная пара»)",
-                            width=220)
-        self._label.pack(side="left")
-        self._phrase = entry(row, placeholder_text="Фраза биндинга", show="•", width=180)
+        row.pack(fill="x", padx=theme.PAD)
+        self._generate_button = accent_button(row, "Сгенерировать ключ", self._generate, height=36)
+        self._generate_button.pack(side="right")
+        self._label = entry(row, placeholder_text="Название пары", width=160)
+        self._label.pack(side="left", expand=True, fill="x")
+        self._phrase = entry(row, placeholder_text="Своя фраза", show="•", width=150)
         self._phrase.pack(side="left", padx=8, expand=True, fill="x")
-        ghost_button(row, "Сгенерировать", self._generate, width=130).pack(side="left")
-        accent_button(row, "Добавить", self._add, width=110).pack(side="left", padx=8)
+        self._key_status = ctk.CTkLabel(add, text="", font=theme.FONT_SMALL, wraplength=580,
+                                        justify="left", anchor="w")
+        self._key_status.pack(fill="x", padx=theme.PAD, pady=(4, 8))
 
         self._list = ctk.CTkScrollableFrame(self._body, fg_color="transparent")
         self._list.pack(fill="both", expand=True)
@@ -518,7 +521,7 @@ class VaultPage(ctk.CTkFrame):
             preview.pack(side="left", padx=12)
             ghost_button(row, "Удалить", lambda n=i: self._delete(n),
                          width=90).pack(side="right", padx=theme.PAD)
-            btn = ghost_button(row, "Показать", None, width=100)
+            btn = ghost_button(row, "Показать фразу", None, width=115)
             btn.pack(side="right")
             btn.configure(command=lambda b=btn, p=preview, n=i: self._reveal(b, p, n))
 
@@ -530,24 +533,31 @@ class VaultPage(ctk.CTkFrame):
     def _hide(self, btn, label, index):
         self.after_cancel(self._reveal_timers.pop(index))
         label.configure(text=MASK)
-        btn.configure(text="Показать",
+        btn.configure(text="Показать фразу",
                       command=lambda: self._reveal(btn, label, index))
 
     def _generate(self):
-        phrase = "-".join("%04d" % random.SystemRandom().randint(0, 9999)
-                          for _ in range(4))
-        self._phrase.delete(0, "end")
-        self._phrase.insert(0, phrase)
-
-    def _add(self):
-        try:
-            self.app.vault.add_key(self._label.get().strip(),
-                                   self._phrase.get().strip())
-        except Exception as exc:
-            self.app.log("Хранилище: %s" % exc)
+        if self.app.operation_pending:
+            self._key_status.configure(text="Дождитесь завершения текущей операции.",
+                                       text_color=theme.WARNING)
             return
-        self.app.on_vault_opened()
+        try:
+            label = self._label.get().strip() or "Пара " + secrets.token_hex(3).upper()
+            phrase = self._phrase.get().strip() or secrets.token_urlsafe(16)
+            self.app.vault.add_key(label, phrase)
+        except VaultError as exc:
+            self._key_status.configure(text=str(exc), text_color=theme.DANGER)
+            return
+        except OSError:
+            self._key_status.configure(text="Не удалось создать ключ. Проверьте доступ к vault.dat.",
+                                       text_color=theme.DANGER)
+            return
+        # Select the new record only after the encrypted file was committed.
+        self.app.on_vault_opened(select_label=label)
         self.refresh()
+        self._key_status.configure(text=f"Ключ «{label}» сохранён и выбран в «Связи». "
+                                   "Сохраните настройки и резервную копию vault.dat.",
+                                   text_color=theme.SUCCESS)
 
     def _delete(self, index):
         revision = self.app.vault.revision
