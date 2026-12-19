@@ -42,6 +42,10 @@ void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 #include "TXUSBConnector.h"
 #if defined(ZARNITSA_SLOW_LINK)
 #include "zarnitsa_stats.h"
+#if defined(ZN_SNAPSHOT)
+#include "zarnitsa_snapshot.h"
+static_assert(RATE_ZARNITSA_24HZ == 40 && RATE_ZARNITSA_44HZ == 43, "Check Snapshot SYNC layout");
+#endif
 #endif
 
 #if defined(PLATFORM_ESP8266)
@@ -806,7 +810,14 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 
 #if defined(ZARNITSA_SLOW_LINK)
   if (otaPkt.std.type == PACKET_TYPE_SYNC)
+  {
+#if defined(ZN_SNAPSHOT)
+    auto &sync = otaPkt.std.sync;
+    if (sync.switchEncMode)
+      sync.rfRateEnum = Zarnitsa::snapshotSync(sync.rfRateEnum, linkStats.uplink_TX_Power);
+#endif
     NextPacketIsDataUl = false;
+  }
 #endif
 #if defined(ZARNITSA_AIR_CRYPTO)
   // Encrypt the payload before the CRC seals the on-air bytes; no-op unless

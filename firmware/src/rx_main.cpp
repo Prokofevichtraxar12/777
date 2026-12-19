@@ -171,6 +171,9 @@ bool doStartTimer = false;
 
 static bool alreadyTLMresp = false;
 #if defined(ZARNITSA_SLOW_LINK)
+#if defined(ZN_SNAPSHOT)
+#include "zarnitsa_snapshot.h"
+#endif
 static Zarnitsa::RateReadiness rateReadiness;
 #endif
 #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
@@ -1176,6 +1179,14 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     // and hardware frontend for it. Ignore the mode switch if not valid.
     uint8_t proposedRateIdx;
     expresslrs_RFrates_e proposedRateEnum = (expresslrs_RFrates_e)otaSync->rfRateEnum;
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    if (otaSync->switchEncMode)
+    {
+        if ((otaSync->rfRateEnum & 0xc0) != 0xc0)
+            return false;
+        proposedRateEnum = (expresslrs_RFrates_e)Zarnitsa::snapshotRate(otaSync->rfRateEnum);
+    }
+#endif
     if (!enumRatetoIndex(proposedRateEnum, proposedRateIdx)
         || !isSupportedRFRate(proposedRateIdx))
     {
@@ -1233,6 +1244,10 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     // modelId = 0xff indicates modelMatch is disabled, the XOR does nothing in that case
     uint8_t modelXor = (~config.GetModelId()) & MODELMATCH_MASK;
     bool modelMatched = otaSync->UID5 == (UID[5] ^ modelXor);
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    if (modelMatched && otaSync->switchEncMode)
+        linkStats.uplink_TX_Power = Zarnitsa::snapshotPower(otaSync->rfRateEnum);
+#endif
     DBGVLN("MM %d", modelMatched);
 
     if (connectionState == disconnected
@@ -1285,6 +1300,13 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     // CRC over the on-air bytes passed, so the crypto layer matches; the
     // CTR keystream now turns the payload back into plaintext in place
     AirCrypto_CryptPacket(otaPktPtr);
+#endif
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    // Unpack's return value is an ACK, not a validity bit. Reject before
+    // updating LQ, channel ages or releasing an old RC frame to the FC.
+    if (otaPktPtr->std.type == PACKET_TYPE_RCDATA && OtaSwitchModeCurrent == smHybridOr16ch &&
+        (otaPktPtr->std.rc.switches & 63) == Zarnitsa::snapshotInvalid)
+        return false;
 #endif
 
     // The extEvent defines where TOCK timer ISR is to be synced to, i.e. where the packet period begins.

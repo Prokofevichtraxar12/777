@@ -21,7 +21,8 @@ def radio_settings(cfg):
     if type(bind) is not int or bind not in BIND_RATES:
         raise ValueError("Неверная скорость привязки TX и RX.")
     plan, base, second = radio_plan(cfg)
-    return [*plan, *base, bind, *second, fast_mask(cfg)]
+    mask = fast_mask(cfg)
+    return [*plan, *base, bind, *second, 128 if cfg.get("snapshot") else mask]
 
 
 def build_expectation(cfg):
@@ -75,11 +76,19 @@ def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
     # Priority never takes more than four additional turns in eleven
     # Hybrid RC frames. Bound refresh under continuous movement without
     # assuming a particular sequence of pilot inputs or initial cursor.
-    priority = mode == "Hybrid" and bool(settings[-1])
+    snapshot = mode == "Hybrid" and settings[-1] == 128
+    priority = mode == "Hybrid" and not snapshot and bool(settings[-1])
     aux_gap = gap(arrivals[0], 11) if priority else gap(aux, 1)
     loss_gap = gap(arrivals[0], 22) if priority else gap(aux, 2)
+    if snapshot:
+        # Bound every cursor/handset state: consecutive secondary refreshes
+        # are forbidden, each secondary gets a turn at least every 12 RC.
+        stride = 2 if channel <= 9 else 12
+        aux_gap = gap(arrivals[0], stride)
+        loss_gap = gap(arrivals[0], stride * 2)
+        recovery = gap(arrivals[0], 12)
     return dict(hz=hz, sf=RATES[hz], mode=mode, ratio=ratio, channel=channel,
-                priority=priority,
+                priority=priority, snapshot=snapshot,
                 rc_ms=round(gap(arrivals[0], 1) * 1000 / hz),
                 aux_ms=round(aux_gap * 1000 / hz),
                 loss_ms=round(loss_gap * 1000 / hz),

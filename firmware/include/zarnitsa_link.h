@@ -9,7 +9,11 @@
 namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 4;
-constexpr uint8_t wireRevision = 4; // zn-link: new hop order, update TX and RX together
+#if defined(ZN_SNAPSHOT)
+constexpr uint8_t wireRevision = 5; // bit 1 of the mode selection means Snapshot, not Hybrid
+#else
+constexpr uint8_t wireRevision = 4;
+#endif
 
 // Personalised images already have a complete, locally provisioned UID.
 // The five-byte Bind payload is a request to restore it, never a partial UID.

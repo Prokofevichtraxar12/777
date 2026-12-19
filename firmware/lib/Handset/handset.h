@@ -1,6 +1,9 @@
 #pragma once
 
 #include "common.h"
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT) && defined(TARGET_TX)
+#include "OTA.h"
+#endif
 
 typedef void (*RcChannelsOverrideCallback_fn)(uint32_t channels[], size_t channelCnt);
 
@@ -96,9 +99,16 @@ public:
      */
     void RCDataReceived(uint32_t channels[], size_t channelCount)
     {
-        RCdataLastRecv = micros();
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT) && defined(TARGET_TX)
+        // A truncated PPM input cannot supply the declared switch set.
+        if (channelCount < 12 && OtaSwitchModeCurrent == smHybridOr16ch)
+            return;
+        if (channelCount >= 12)
+            OtaPublishSnapshot(channels);
+#endif
         for (unsigned ch=0; ch<channelCount; ++ch)
             ChannelData[ch] = channels[ch];
+        RCdataLastRecv = micros();
         if (RCdataCallback)
             RCdataCallback();
     }

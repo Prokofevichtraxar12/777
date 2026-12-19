@@ -9,6 +9,13 @@
 #include "OTA.h"
 #include <cassert>
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+#include "zarnitsa_snapshot.h"
+#if defined(ZN_FAST_MASK) && ZN_FAST_MASK
+#error "FAST_SWITCH and SNAPSHOT both replace Hybrid scheduling"
+#endif
+#endif
+
 #if (defined(TARGET_TX) || defined(UNIT_TEST)) && defined(ZARNITSA_SLOW_LINK) && defined(ZN_FAST_MASK) && ZN_FAST_MASK
 #if !defined(UNIT_TEST)
 // PlatformIO must see these library dependencies directly in the OTA unit.
@@ -243,6 +250,16 @@ static void ICACHE_RAM_ATTR PrioritizeHybridChange(const uint32_t *channelData, 
 void OtaSetHybrid8NextSwitchIndex(uint8_t idx) { Hybrid8NextSwitchIndex = idx; }
 #endif
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+static std::atomic<uint32_t> publishedSwitches{0x3f3f3f3f};
+static Zarnitsa::SnapshotSender snapshotSender;
+
+void OtaPublishSnapshot(const uint32_t *channels)
+{
+    publishedSwitches.store(Zarnitsa::snapshotInput(channels), std::memory_order_relaxed);
+}
+#endif
+
 // Hybrid: sticks and ARM in every RC packet, plus one indexed AUX sample.
 void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, const uint32_t *channelData,
                                                 bool const stubbornAck)
@@ -250,6 +267,10 @@ void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, 
     OTA_Packet4_s * const ota4 = &otaPktPtr->std;
     PackChannelDataHybridCommon(ota4, channelData);
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    const uint32_t word = publishedSwitches.load(std::memory_order_relaxed);
+    ota4->rc.switches = (stubbornAck << 6) | snapshotSender.next(word);
+#else
     // Actually send switchIndex - 1 in the packet, to shift down 1-7 (0b111) to 0-6 (0b110)
     // If the two high bits are 0b11, the receiver knows it is the last switch and can use
     // that bit to store data
@@ -269,6 +290,7 @@ void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, 
     // Insertions leave the ordinary turn pending.
     if (bitclearedSwitchIndex == Hybrid8NextSwitchIndex)
         Hybrid8NextSwitchIndex = (bitclearedSwitchIndex + 1) % 7;
+#endif
 }
 
 /**
@@ -465,6 +487,32 @@ OtaChannelAges otaChannelAges;
 bool ICACHE_RAM_ATTR UnpackChannelDataHybridSwitch8(OTA_Packet_s const * const otaPktPtr, uint32_t *channelData)
 {
     OTA_Packet4_s const * const ota4 = (OTA_Packet4_s const * const)otaPktPtr;
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    uint8_t code = ota4->rc.switches & 63;
+    if (code == Zarnitsa::snapshotInvalid)
+        return false;
+    UnpackChannelDataHybridCommon(ota4, channelData);
+    const uint32_t now = millis();
+    if (code < Zarnitsa::snapshotStates)
+    {
+        channelData[8] = BIT_to_CRSF(code & 1);
+        otaChannelAges.mark(now, 3);
+        code >>= 1;
+        for (unsigned i = 3; i; --i)
+        {
+            channelData[4 + i] = Zarnitsa::tritValue(code % 3);
+            otaChannelAges.mark(now, i - 1);
+            code /= 3;
+        }
+    }
+    else
+    {
+        code -= Zarnitsa::snapshotStates;
+        channelData[9 + code / 3] = Zarnitsa::tritValue(code % 3);
+        otaChannelAges.mark(now, 4 + code / 3);
+    }
+    return ota4->rc.switches & 64;
+#else
     UnpackChannelDataHybridCommon(ota4, channelData);
 
     // The round-robin switch, switchIndex is actually index-1
@@ -488,6 +536,7 @@ bool ICACHE_RAM_ATTR UnpackChannelDataHybridSwitch8(OTA_Packet_s const * const o
 
     // stubbornAck bit
     return switchByte & (1 << 6);
+#endif
 }
 
 /**
@@ -626,6 +675,20 @@ bool ICACHE_RAM_ATTR ValidatePacketCrcFull(OTA_Packet_s * const otaPktPtr)
     return otaPktPtr->full.crc == calculatedCRC;
 }
 
+static inline uint16_t ICACHE_RAM_ATTR stdValidator(uint8_t type)
+{
+    if (type == PACKET_TYPE_SYNC)
+        return 0;
+    uint16_t validator = OtaCrcSlotValidator();
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    // A missed mode-change SYNC must not decode a Wide value as four AUX
+    // positions. Type zero also covers the reverse LinkStats frame.
+    if (type == PACKET_TYPE_RCDATA && OtaSwitchModeCurrent == smHybridOr16ch)
+        validator ^= 0x1200;
+#endif
+    return validator;
+}
+
 bool ICACHE_RAM_ATTR ValidatePacketCrcStd(OTA_Packet_s * const otaPktPtr)
 {
     uint16_t const inCRC = ((uint16_t)otaPktPtr->std.crcHigh << 8) + otaPktPtr->std.crcLow;
@@ -633,7 +696,7 @@ bool ICACHE_RAM_ATTR ValidatePacketCrcStd(OTA_Packet_s * const otaPktPtr)
     // Zero the crcHigh bits, as the CRC is calculated before it is ORed in
     otaPktPtr->std.crcHigh = 0;
 
-    uint16_t nonceValidator = (otaPktPtr->std.type == PACKET_TYPE_SYNC) ? 0 : OtaCrcSlotValidator();
+    uint16_t nonceValidator = stdValidator(otaPktPtr->std.type);
     uint16_t const calculatedCRC =
         ota_crc.calc((uint8_t*)otaPktPtr, OTA4_CRC_CALC_LEN, OtaCrcInitializer ^ nonceValidator);
 
@@ -648,7 +711,7 @@ void ICACHE_RAM_ATTR GeneratePacketCrcFull(OTA_Packet_s * const otaPktPtr)
 
 void ICACHE_RAM_ATTR GeneratePacketCrcStd(OTA_Packet_s * const otaPktPtr)
 {
-    uint16_t nonceValidator = (otaPktPtr->std.type == PACKET_TYPE_SYNC) ? 0 : OtaCrcSlotValidator();
+    uint16_t nonceValidator = stdValidator(otaPktPtr->std.type);
     uint16_t crc = ota_crc.calc((uint8_t*)otaPktPtr, OTA4_CRC_CALC_LEN, OtaCrcInitializer ^ nonceValidator);
     otaPktPtr->std.crcHigh = (crc >> 8);
     otaPktPtr->std.crcLow  = crc;
@@ -698,6 +761,9 @@ void OtaUpdateSerializers(OtaSwitchMode_e const switchMode, uint8_t packetSize)
             #if defined(TARGET_TX) || defined(UNIT_TEST)
             #if defined(ZN_FAST_HYBRID)
             fastHybrid.warmup = 7;
+            #endif
+            #if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+            snapshotSender = {};
             #endif
             OtaPackChannelData = &GenerateChannelDataHybrid8;
             #endif

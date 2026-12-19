@@ -317,6 +317,15 @@ class LinkPage(ctk.CTkScrollableFrame):
             ctk.CTkCheckBox(row, text=f"CH{bit + 6}", variable=var, width=84,
                             fg_color=theme.ACCENT).pack(side="left")
 
+        self.snapshot = tk.BooleanVar(value=cfg.get("snapshot", False))
+        ctk.CTkSwitch(fast, text="SNAPSHOT — заменить Hybrid на обеих платах",
+                      variable=self.snapshot, progress_color=theme.ACCENT).pack(anchor="w", padx=theme.PAD)
+        muted(fast, "Снимите флажки FAST_SWITCH. После записи пары выберите Switch Mode → Snapshot "
+                    "при выключенном RX. CH6–8 (3 положения) и CH9 (2) передаются вместе. "
+                    "CH10–12 (3 положения) обновляются по очереди. Не для аналоговых AUX. "
+                    "Проверьте все назначения без винтов.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(6, theme.PAD))
+
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -435,6 +444,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             "callsign": self.callsign_var.get(),
             "autotune_enabled": self.at_var.get(),
             "dual_enabled": self.dual_var.get(),
+            "snapshot": self.snapshot.get(),
             "fast_mask": sum(1 << i for i, var in enumerate(self.fast_vars) if var.get()),
             "autotune_channel": self.at_ch.get(),
             "band1_min": self.b1min.get(),

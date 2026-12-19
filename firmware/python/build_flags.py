@@ -150,8 +150,11 @@ def check_radio_ranges():
         raise ValueError("BINDING_RATE: expected one of 7,14,24,44,50 Hz")
     bind_hz = int(bind[0].split("=")[1]) if bind else 50
     custom2 = radio_ranges.get("CUSTOM_FREQ2", [(0, 0)])[0]
-    json_flags["zn-link"] = [4, channels, auto_channel, *first_band, *second_band, *custom,
-                             bind_hz, *custom2, switch_code, fast_mask, env.get("GIT_SHA")]
+    snapshot = "-DZN_SNAPSHOT" in build_flags
+    if snapshot and (fast_mask or (switch_code // 10 if switch_code else auto_channel) == 9):
+        raise ValueError("SNAPSHOT: incompatible with FAST_SWITCH or three-position CH9")
+    json_flags["zn-link"] = [5 if snapshot else 4, channels, auto_channel, *first_band, *second_band, *custom,
+                             bind_hz, *custom2, switch_code, 128 if snapshot else fast_mask, env.get("GIT_SHA")]
 
 def process_build_flag(define):
     global auto_channel, switch_code, fast_mask
@@ -190,6 +193,12 @@ def process_build_flag(define):
             low, high, switch_code = map(int, parts.groups())
             radio_ranges["CUSTOM_FREQ2"] = [(low, high)]
             define = f"-DCUSTOM_FREQ2={low},{high},0,{switch_code}"
+        if re.match(r"!?-D\s*ZN_SNAPSHOT\b", define):
+            if define not in ("-DZN_SNAPSHOT", "!-DZN_SNAPSHOT"):
+                raise ValueError("ZN_SNAPSHOT takes no value")
+            build_flags[:] = [f for f in build_flags if f != "-DZN_SNAPSHOT"]
+            if define.startswith("!"):
+                return
         if re.match(r"!?-D\s*ZN_FAST_MASK\b", define):
             build_flags[:] = [f for f in build_flags if not f.startswith("-DZN_FAST_MASK=")]
             if define == "!-DZN_FAST_MASK":
