@@ -52,6 +52,14 @@ static uint32_t lastRecoverMs;
 static uint8_t  tlmSlotsSinceSend;
 #elif defined(TARGET_TX)
 static uint8_t lastConfirmationNonce;
+#if defined(ZARNITSA_SLOW_LINK)
+static OTA_AutoTune_s lastReport;
+static uint32_t lastReportMs;
+static bool haveReport;
+#if defined(PLATFORM_ESP32)
+static portMUX_TYPE reportMux = portMUX_INITIALIZER_UNLOCKED;
+#endif
+#endif
 #endif
 
 static uint32_t channelHz(uint32_t ch)
@@ -351,6 +359,8 @@ void AutoTune_Init()
     lastIssuedVersion = 0;
     lastEvalMs = lastRecoverMs = millis();
     nextProbe = 0;
+#elif defined(TARGET_TX) && defined(ZARNITSA_SLOW_LINK)
+    haveReport = false;
 #endif
 
     DBGLN("AUTO_TUNE ch=%u pool=%06lx", autoTuneConfig.channel, (unsigned long)poolMask);
@@ -663,6 +673,24 @@ void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt)
         return;
 #endif
 
+#if defined(ZARNITSA_SLOW_LINK)
+    // A repeated RX heartbeat is fresh evidence, even during a pending repair.
+    // Never infer receipt from our own ACK or from installing a proposed map.
+    if (pkt->kind == AT_REPORT)
+    {
+        const uint32_t now = millis();
+#if defined(PLATFORM_ESP32)
+        portENTER_CRITICAL_ISR(&reportMux);
+#endif
+        lastReport = *pkt;
+        lastReportMs = now;
+        haveReport = true;
+#if defined(PLATFORM_ESP32)
+        portEXIT_CRITICAL_ISR(&reportMux);
+#endif
+    }
+#endif
+
     // Four-bit versions wrap. A report with a different map still repairs a
     // missed switch; duplicate reports must not postpone its application.
     if (pendingValid && pending.version == pkt->version && packetMask(pending) == mask &&
@@ -696,6 +724,26 @@ void ICACHE_RAM_ATTR AutoTune_TxConfirmationSent()
     lastConfirmationNonce = OtaNonce;
     --sendsLeft;
 }
+
+#if defined(ZARNITSA_SLOW_LINK)
+bool AutoTune_TxLastReport(OTA_AutoTune_s &report, uint32_t &receivedMs)
+{
+#if defined(PLATFORM_ESP32)
+    portENTER_CRITICAL(&reportMux);
+#else
+    noInterrupts();
+#endif
+    const bool valid = haveReport;
+    report = lastReport;
+    receivedMs = lastReportMs;
+#if defined(PLATFORM_ESP32)
+    portEXIT_CRITICAL(&reportMux);
+#else
+    interrupts();
+#endif
+    return valid;
+}
+#endif
 
 #endif // TARGET_TX
 

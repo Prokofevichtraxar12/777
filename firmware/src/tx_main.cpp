@@ -38,6 +38,9 @@ void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 #include "TXModuleEndpoint.h"
 #include "TXOTAConnector.h"
 #include "TXUSBConnector.h"
+#if defined(ZARNITSA_SLOW_LINK)
+#include "zarnitsa_stats.h"
+#endif
 
 #if defined(PLATFORM_ESP8266)
 #include <user_interface.h>
@@ -87,6 +90,19 @@ static volatile bool ModelUpdatePending;
 #if defined(ZARNITSA_SLOW_LINK)
 Zarnitsa::RateRequest operatorRate;
 static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
+static uint32_t pairSessionMs; // exclude RX reports from an earlier link/model
+
+bool Zarnitsa::readPairStats(PairStatsFrame &frame)
+{
+  const auto *rate = ExpressLRS_currAirRate_Modparams;
+  if (!rate || InBindingMode || ModelUpdatePending || firmwareOptions.is_airport ||
+      (connectionState != connected && connectionState != disconnected))
+    return false;
+
+  const PairLink link = connectionState != connected ? down : connectionHasModelMatch ? linked : unmatched;
+  frame = pairStats(*rate, link, ExpressLRS_currTlmDenom, pairSessionMs, crsfRouter.crsf_crc);
+  return true;
+}
 
 bool ICACHE_RAM_ATTR RateLinkReady()
 {
@@ -516,6 +532,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   NextPacketIsDataUl = true; // allow the initial SYNC at nonce 1
   TelemetryRcvPhase = ttrpTransmitting;
   LastTLMpacketRecv_Ms = 0;
+  pairSessionMs = millis();
   connectionHasModelMatch = false; // require new LINKSTATS, not just any telemetry
   operatorRate.cancel();
   syncSpamCounterAfterRateChange = InBindingMode ? 0 : syncSpamAmountAfterRateChange;
@@ -860,6 +877,7 @@ void ICACHE_RAM_ATTR timerCallback()
 static void UARTdisconnected()
 {
 #if defined(ZARNITSA_SLOW_LINK)
+  pairSessionMs = millis();
   operatorRate.cancel();
 #endif
   hwTimer::stop();
@@ -928,6 +946,7 @@ void ModelUpdateReq()
   if (config.SetModelId(crsfTransmitter.modelId))
   {
 #if defined(ZARNITSA_SLOW_LINK)
+    pairSessionMs = millis();
     operatorRate.cancel();
     connectionHasModelMatch = false;
 #endif
@@ -1121,6 +1140,7 @@ static void UpdateConnectDisconnectStatus()
     setConnectionState(disconnected);
     RxDisconnected_Ms = now;
 #if defined(ZARNITSA_SLOW_LINK)
+    pairSessionMs = now;
     connectionHasModelMatch = false;
 #else
     connectionHasModelMatch = true;

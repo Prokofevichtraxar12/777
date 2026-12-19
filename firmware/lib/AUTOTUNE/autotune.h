@@ -82,6 +82,10 @@ bool ICACHE_RAM_ATTR AutoTune_TxPending();
 void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt);
 bool ICACHE_RAM_ATTR AutoTune_TxGetConfirmation(OTA_AutoTune_s *pkt);
 void ICACHE_RAM_ATTR AutoTune_TxConfirmationSent();
+#if defined(ZARNITSA_SLOW_LINK)
+// Last validated RX report, independent of the local map and pending transaction.
+bool AutoTune_TxLastReport(OTA_AutoTune_s &report, uint32_t &receivedMs);
+#endif
 #endif
 
 #endif // AUTO_TUNE
