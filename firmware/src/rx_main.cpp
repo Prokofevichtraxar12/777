@@ -194,7 +194,7 @@ static bool lastPacketWasTelemetry = false;
 
 ///////Variables for Telemetry and Link Quality///////////////
 uint32_t LastValidPacket = 0;           //Time the last valid packet was recv
-uint32_t LastSyncPacket = 0;            //Time the last valid packet was recv
+static volatile uint32_t LastSyncPacket = 0; // Updated by the RX interrupt during acquisition
 
 static uint32_t SendLinkStatstoFCintervalLastSent;
 static uint8_t SendLinkStatstoFCForcedSends;
@@ -2414,6 +2414,15 @@ void setup()
     RFmodeLastCycled = millis();
 }
 
+static constexpr bool syncLockExpired(uint32_t now, uint32_t lastSync, uint16_t timeoutMs)
+{
+    // SYNC can arrive after loop() sampled now. A negative age is fresh,
+    // while a positive age still counts across millis() rollover.
+    return int32_t(now - lastSync) > timeoutMs;
+}
+static_assert(!syncLockExpired(100, 101, 2500) && !syncLockExpired(2499, UINT32_MAX, 2500) &&
+              syncLockExpired(2500, UINT32_MAX, 2500), "SYNC lock timeout must tolerate ISR timing and wrap");
+
 #if defined(PLATFORM_ESP32_C3)
 void main_loop()
 #else
@@ -2452,7 +2461,7 @@ void loop()
         SendLinkStatstoFCForcedSends = 2;
     }
 
-    if (connectionState == tentative && (now - LastSyncPacket > ExpressLRS_currAirRate_RFperfParams->RxLockTimeoutMs))
+    if (connectionState == tentative && syncLockExpired(now, LastSyncPacket, ExpressLRS_currAirRate_RFperfParams->RxLockTimeoutMs))
     {
         DBGLN("Bad sync, aborting");
         LostConnection(true);
