@@ -5,10 +5,19 @@
 
 #define RATE_MAX Zarnitsa::rateCount
 #include "../firmware/src/common.cpp"
+#include "../firmware/lib/FHSS/FHSS.cpp"
 
+firmware_options_t firmwareOptions{};
+const char version[] = "test";
 static uint32_t nowUs;
 static int8_t sample;
 SX1280Driver::SX1280Driver() = default;
+void SX1280Driver::SetFrequencyReg(uint32_t word, SX12XX_Radio_Number_t radio, bool listen)
+{
+    assert(radio == SX12XX_Radio_All && listen);
+    currFreq = word;
+}
+
 int8_t SX1280Driver::GetRssiInst(SX12XX_Radio_Number_t radio)
 {
     assert(radio == SX12XX_Radio_1);
@@ -27,6 +36,10 @@ static struct {
 
 int main()
 {
+    FHSSrandomiseFHSSsequence(123);
+    FHSStelemetryBaseActive = true;
+    FHSStelemetryChannel[sync_channel] = 12;
+    assert(FHSSgetCurrFreq(true) != FHSSgetCurrFreq());
     for (uint8_t i = 0; i < RATE_MAX; ++i)
     {
         auto *mode = get_elrs_airRateConfig(i);
@@ -41,10 +54,18 @@ int main()
         assert(LbtIsEnabled);
         const uint32_t delays[] = {1330, 2600, 5120, 700, 10240};
         const int8_t cutoff = mode->enum_rate == RATE_ZARNITSA_3HZ ? -74 : -71;
+        // Time listening to a reply must not count towards CCA on the
+        // control channel. A second restore must not restart that window.
+        Radio.SetFrequencyReg(FHSSgetCurrFreq(true), SX12XX_Radio_All, true);
+        nowUs = UINT32_MAX - 20000;
+        LbtCcaTimerStart();
         nowUs = UINT32_MAX - 100;
+        assert(FHSSrestoreControl(Radio, LbtIsEnabled));
         LbtCcaTimerStart();
         const uint32_t start = nowUs;
         nowUs += 200;
+        assert(!FHSSrestoreControl(Radio, LbtIsEnabled));
+        assert(Radio.currFreq == FHSSgetCurrFreq() && FHSSgetCurrIndex() == 0);
         sample = cutoff;
         assert(LbtChannelIsClear(SX12XX_Radio_1) == SX12XX_Radio_NONE);
         assert(nowUs - start == delays[i]);

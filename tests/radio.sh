@@ -26,8 +26,8 @@ for profile in stock zn2500 zn2700 ce bind14 bind24 switch dual; do
 done
 
 "${CXX:-g++}" -std=c++11 -Wall -Werror -DTARGET_NATIVE -DUNIT_TEST -DZARNITSA_RATES \
-  -DRegulatory_Domain_EU_CE_2400 \
-  -Iinclude -Ilib/{OTA,CRC,FIFO,DEVICE,logging,SX12xxDriverCommon,SX1280Driver,CONFIG,OPTIONS,elrs_eeprom,POWERMGNT,LBT,LQCALC} \
+  -DRegulatory_Domain_EU_CE_2400 -DAUTO_TUNE=49,55 -ffunction-sections -Wl,--gc-sections \
+  -Iinclude -Ilib/{FHSS,OTA,CRC,FIFO,DEVICE,logging,SX12xxDriverCommon,SX1280Driver,CONFIG,OPTIONS,elrs_eeprom,POWERMGNT,LBT,LQCALC} \
   ../tests/slow_link.cpp -o "$binary"
 "$binary"
 

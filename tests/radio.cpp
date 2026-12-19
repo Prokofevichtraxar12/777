@@ -209,6 +209,7 @@ static void checkBands(unsigned mode)
     {
         const auto ch = FHSSgetCurrChannel();
         assert(ch == tx::FHSSchannelRemap[FHSSptr]);
+        assert(FHSSgetCurrChannel(true) == ch && FHSSgetCurrFreq(true) == FHSSgetCurrFreq());
         if (FHSSonSyncChannel())
         {
             assert(ch == sync_channel);
@@ -1493,6 +1494,7 @@ static void testCrc()
     OTA_Packet_s sync{};
     sync.std.type = PACKET_TYPE_SYNC;
     OtaGeneratePacketCrc(&sync);
+    const bool compiledBase = FHSStelemetryBaseActive;
     useSaved = true;
     rx::AutoTune_Init();
     assert(rx::autoTuneConfig.channel == 0 && rx::autoTuneConfig.freqMax[0] == 2480);
@@ -1501,6 +1503,15 @@ static void testCrc()
     assert(!OtaValidatePacketCrc(&mismatched));
     tx::AutoTune_Init();
     assert(OtaCrcInitializer == savedTag);
+    // A Wi-Fi override is applied before the table is built. Channel 0
+    // disables adaptation, not the configured reply band.
+    assert(FHSStelemetryBaseActive && tx::FHSStelemetryBaseActive);
+    for (unsigned ch = 0; ch < domain.freq_count; ++ch)
+    {
+        assert(FHSStelemetryChannel[ch] == tx::FHSStelemetryChannel[ch]);
+        const auto hz = rx::channelHz(FHSStelemetryChannel[ch]);
+        assert(hz >= 2400000000UL && hz < (domain.freq_count == 96 ? 2480000000UL : 2430000000UL));
+    }
     if (domain.freq_count != 96)
     {
         assert(FHSSremapActive);
@@ -1510,6 +1521,7 @@ static void testCrc()
     useSaved = false;
     rx::AutoTune_Init();
     tx::AutoTune_Init();
+    assert(FHSStelemetryBaseActive == compiledBase && tx::FHSStelemetryBaseActive == compiledBase);
     OtaUpdateCrcInitFromUid();
     assert(OtaValidatePacketCrc(&sync));
 #endif
