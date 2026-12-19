@@ -234,6 +234,27 @@ typedef bool (*UnpackChannelData_t)(OTA_Packet_s const * const otaPktPtr, uint32
 extern UnpackChannelData_t OtaUnpackChannelData;
 void OtaResetChannelDataComplete();
 bool OtaIsChannelDataComplete(uint32_t const *channelData);
+#if defined(ZARNITSA_SLOW_LINK)
+// In 8-byte RC frames CH1..5 always arrive together. Each of the seven
+// remaining switches has its own clock, even if the value never changes.
+struct OtaChannelAges
+{
+    volatile uint32_t received[8] = {};
+    volatile uint8_t seen = 0;
+
+    void mark(uint32_t now, uint8_t aux)
+    {
+        received[0] = now;
+        seen |= 1;
+        if (aux < 7) // Wide index 7 is TX power, not an AUX sample
+        {
+            received[aux + 1] = now;
+            seen |= 1U << (aux + 1);
+        }
+    }
+};
+extern OtaChannelAges otaChannelAges;
+#endif
 #endif
 
 void OtaPackAirportData(OTA_Packet_s * const otaPktPtr, FIFO<AP_MAX_BUF_LEN> *inputBuffer);

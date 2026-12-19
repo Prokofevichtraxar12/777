@@ -77,6 +77,11 @@ void RXEndpoint::handleMessage(const crsf_header_t *message)
              message->type == CRSF_FRAMETYPE_PARAMETER_READ ||
              message->type == CRSF_FRAMETYPE_PARAMETER_WRITE)
     {
+#if defined(ZARNITSA_SLOW_LINK)
+        if (message->type == CRSF_FRAMETYPE_PARAMETER_READ && message->frame_size >= 6 &&
+            extMessage->payload[1] == 0)
+            refreshChannelAge(extMessage->payload[0]);
+#endif
         parameterUpdateReq(
             extMessage->orig_addr,
             extMessage->type,

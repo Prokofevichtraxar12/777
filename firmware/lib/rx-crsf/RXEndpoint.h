@@ -12,6 +12,7 @@ public:
     void updateParameters() override;
 
 private:
+    void refreshChannelAge(uint8_t parameter);
     void luaparamMappingChannelOut(propertiesCommon *item, uint8_t arg);
     void luaparamSetFailsafe(propertiesCommon *item, uint8_t arg);
 };

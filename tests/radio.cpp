@@ -362,6 +362,29 @@ static unsigned ch7Gap(OtaSwitchMode_e mode, unsigned serviceSlot)
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    // Native millis() is fixed at zero. Seed old timestamps and verify that
+    // even repeated values refresh exactly the switch present in this frame.
+    for (auto mode : {smWideOr8ch, smHybridOr16ch})
+    {
+        OtaUpdateSerializers(mode, OTA4_PACKET_SIZE);
+        OtaSetHybrid8NextSwitchIndex(0);
+        uint32_t sticks[CRSF_NUM_CHANNELS] = {};
+        for (OtaNonce = 0; OtaNonce < 16; ++OtaNonce)
+        {
+            OtaResetChannelDataComplete();
+            assert(!otaChannelAges.seen);
+            const unsigned index = mode == smWideOr8ch ? (OtaNonce + OtaNonce / 8) % 8 : OtaNonce % 7;
+            if (index < 7)
+                otaChannelAges.mark(77, index);
+            OTA_Packet_s frame = {};
+            OtaPackChannelData(&frame, sticks, false);
+            OtaUnpackChannelData(&frame, ChannelData);
+            assert(otaChannelAges.seen == (index == 7 ? 1U : 1U | (2U << index)));
+            assert(!otaChannelAges.received[0]);
+            if (index < 7)
+                assert(!otaChannelAges.received[index + 1]);
+        }
+    }
     // Wide rotates by nonce, Hybrid rotates only on RC packets. A single
     // service packet in place of the next CH7 update has different effects.
     assert(ch7Gap(smWideOr8ch, 0) == 16 && ch7Gap(smWideOr8ch, 17) == 32);

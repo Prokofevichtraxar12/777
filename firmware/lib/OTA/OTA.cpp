@@ -366,6 +366,10 @@ static void ICACHE_RAM_ATTR UnpackChannelDataHybridCommon(OTA_Packet4_s const * 
  * Output: channelData
  * Returns: stubbornAck bit
  */
+#if defined(ZARNITSA_SLOW_LINK)
+OtaChannelAges otaChannelAges;
+#endif
+
 bool ICACHE_RAM_ATTR UnpackChannelDataHybridSwitch8(OTA_Packet_s const * const otaPktPtr, uint32_t *channelData)
 {
     OTA_Packet4_s const * const ota4 = (OTA_Packet4_s const * const)otaPktPtr;
@@ -376,6 +380,9 @@ bool ICACHE_RAM_ATTR UnpackChannelDataHybridSwitch8(OTA_Packet_s const * const o
     // where x is the high bit of switch 7
     const uint8_t switchByte = ota4->rc.switches;
     uint8_t switchIndex = (switchByte & 0b111000) >> 3;
+#if defined(ZARNITSA_SLOW_LINK)
+    otaChannelAges.mark(millis(), switchIndex >= 6 ? 6 : switchIndex);
+#endif
     if (switchIndex >= 6)
     {
         // Because AUX1 (index 0) is the low latency switch, the low bit
@@ -411,6 +418,9 @@ bool ICACHE_RAM_ATTR UnpackChannelDataHybridWide(OTA_Packet_s const * const otaP
     // The round-robin switch, 6-7 bits with the switch index implied by the nonce
     const uint8_t switchByte = ota4->rc.switches;
     uint8_t switchIndex = HybridWideNonceToSwitchIndex(OtaNonce);
+#if defined(ZARNITSA_SLOW_LINK)
+    otaChannelAges.mark(millis(), switchIndex);
+#endif
     bool stubbornAck = (switchByte & 0b01000000) >> 6;
     if (switchIndex == 7)
     {
@@ -471,6 +481,9 @@ bool ICACHE_RAM_ATTR UnpackChannelData8ch(OTA_Packet_s const * const otaPktPtr, 
 void OtaResetChannelDataComplete()
 {
     OtaChannelDataComplete = false;
+#if defined(ZARNITSA_SLOW_LINK)
+    otaChannelAges.seen = 0;
+#endif
 }
 
 bool ICACHE_RAM_ATTR OtaIsChannelDataComplete(uint32_t const *channelData)
