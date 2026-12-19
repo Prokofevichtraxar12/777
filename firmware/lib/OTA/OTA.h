@@ -17,13 +17,13 @@
 
 // Packet header types
 #define PACKET_TYPE_DATA        0b01
+// Bidirectional extension. Unlike SYNC, the CRC must include the slot nonce.
+#define PACKET_TYPE_AUTOTUNE    0b11
 // Uplink only header types
 #define PACKET_TYPE_RCDATA      0b00
 #define PACKET_TYPE_SYNC        0b10
-#define PACKET_TYPE_AUTOTUNE_REPLY 0b11
 // Downlink only header types
 #define PACKET_TYPE_LINKSTATS   0b00
-#define PACKET_TYPE_AUTOTUNE    0b10
 
 // Mask used to XOR the ModelId into the SYNC packet for ModelMatch
 #define MODELMATCH_MASK 0x3f
@@ -55,12 +55,12 @@ typedef struct {
     uint8_t raw[5]; // 4x 10-bit channels, see PackUInt11ToChannels4x10 for encoding
 } PACKED OTA_Channels_4x10;
 
-// RX proposal, TX echo or TX state after SYNC. Zero mask = base grid.
+// RX proposals and active-map reports, TX confirmations. Fits both OTA sizes.
+// mask bit i = sub-band i allowed (0 = jammed/blocked).
 typedef struct {
-    uint8_t version:4,
-            preferred:1,   // restrict normal hops to the base/pool intersection
-            snapshot:1,    // active state, not a scheduled switch
-            format:2;
+    uint8_t version:4,      // mask version, incremented on every mask change
+            kind:3,
+            base:1;         // zero mask: base only; nonzero: base intersected with pool
     uint8_t applyNonce;     // OtaNonce value at which both sides install the new map
     uint8_t mask[3];        // 24 sub-bands, LSB = sub-band 0
     uint8_t blocked;
@@ -103,7 +103,7 @@ typedef struct {
                 uint8_t payload[ELRS4_DATA_DL_BYTES_PER_CALL];
             };
         } data_dl;
-        /** PACKET_TYPE_AUTOTUNE downlink (to TX) **/
+        /** PACKET_TYPE_AUTOTUNE **/
         OTA_AutoTune_s autotune;
         /** PACKET_TYPE_DATA w/ firmwareOptions.is_airport **/
         struct {
@@ -162,7 +162,7 @@ typedef struct {
                 uint8_t payload[ELRS8_DATA_DL_BYTES_PER_CALL];
             };
         } PACKED data_dl;
-        /** PACKET_TYPE_AUTOTUNE downlink (to TX) **/
+        /** PACKET_TYPE_AUTOTUNE **/
         struct {
             uint8_t packetType: 2,
                     free: 6;

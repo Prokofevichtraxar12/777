@@ -83,6 +83,8 @@ export function saveConfig(changes, successCB) {
     }
     const newConfig = {...elrsState.config, ...changes}
     saveJSONWithReboot('Configuration Update Succeeded', 'Configuration Update Failed', '/config', newConfig, () => {
+        // Write-only: don't replay a binding when a different panel saves.
+        delete newConfig.uid
         elrsState.config = {...newConfig, pwm: currentPWM}
         if (successCB) successCB()
     })
@@ -91,6 +93,7 @@ export function saveConfig(changes, successCB) {
 export function saveOptions(changes, successCB) {
     const newOptions = {...elrsState.options, ...changes, customised: true}
     saveJSONWithReboot('Configuration Update Succeeded', 'Configuration Update Failed', '/options.json', newOptions, () => {
+        delete newOptions.uid
         elrsState.options = newOptions
         if (successCB) successCB()
     })

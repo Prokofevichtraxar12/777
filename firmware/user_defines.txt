@@ -32,22 +32,28 @@
 
 -DLOCK_ON_FIRST_CONNECTION
 
-### AUTO_TUNE (RX-driven control-frequency selection) ###
+### AUTO_TUNE (matched TX/RX extension to ExpressLRS) ###
 # Format: -DAUTO_TUNE="ch,f1min,f1max,f2min,f2max" (frequencies in MHz)
 #   ch      - absolute channel CH1..CH16 (AUXn = CH(n+4)) selecting the mode:
-#             low = base grid, mid = automatic, high = full configured pool;
-#             0 = feature off, >16 = always auto
+#             low = base grid, mid = auto (quality-driven), high = whole pool;
+#             0 = base grid without adaptation, >16 = always auto
 #   f1min/f1max - primary sub-band (MHz), f2min/f2max - secondary sub-band
 #             (0,0 disables the secondary sub-band)
-# Bounds filter the existing FHSS grid, not modem bandwidth. The fixed sync
-# hop is retained. Build BOTH ends with identical flags and firmware version.
-# Use telemetry 1:16 or more often. See lib/AUTOTUNE/README.md.
-# Example below: CH7 (=AUX3), full 2400-2480 MHz pool, no secondary sub-band.
--DAUTO_TUNE="7,2400,2480,0,0"
-# Optional base range in MHz (min,max,0). Omit for stock FHSS.
+# Pool limits apply to channel centres. Sync (2440.4 MHz) always stays in.
+# Include at least 4 of 24 sub-bands or the firmware falls back to the domain.
+# Changes require 1:2..1:16 telemetry and a TX confirmation. Without telemetry
+# the current map stays in use. Flash BOTH ends with the same version and
+# AUTO_TUNE and CUSTOM_FREQ values; don't mix with older AUTO_TUNE builds.
+# To disable completely, comment the define or use !-DAUTO_TUNE in super_defines.txt.
+# Default: always adaptive across the full 2.4 GHz domain. For a three-way
+# switch on CH7 (= AUX3), replace 17 with 7 on both ends.
+-DAUTO_TUNE="17,2400,2480,0,0"
+# Optional base range (min,max,0 in MHz); omit for stock FHSS. See RADIO.md.
 #-DCUSTOM_FREQ="2410,2460,0"
 
-# Forbid changing the packet rate from the handset while the craft is armed.
+# The TX12 / Nano 2.4 GHz builds enable ZARNITSA_RATES in their target INIs:
+# Lua Packet Rate = 7/14/24 Hz, always locked while armed. Binding stays 50 Hz.
+# This flag also enables the handset lock on standard-rate builds.
 # The operator picks the rate on the bench before arming.
 -DLOCK_RATE_WHEN_ARMED
 

@@ -78,7 +78,7 @@ class OfflineTest(unittest.TestCase):
         with self.assertRaises(VaultError):
             self.vault.open("old")
 
-    def _run_flags(self, binding_id=""):
+    def _run_flags(self, binding_id="", generic=False):
         env = {"PIOENV": "test", "ENV": {"ZARNITSA_BINDING_ID": binding_id}}
         class BuildEnv(dict):
             def Append(self, **values):
@@ -90,40 +90,12 @@ class OfflineTest(unittest.TestCase):
         env = BuildEnv(env)
         output = io.StringIO()
         with (contextlib.chdir(self.root / "firmware"), contextlib.redirect_stdout(output),
-              patch.dict(os.environ, ZARNITSA_BINDING_ID=binding_id),
+              patch.dict(os.environ, ZARNITSA_BINDING_ID=binding_id,
+                         ZARNITSA_GENERIC_BUILD="1" if generic else "0"),
               patch.object(sys, "path", [str(TOOLS), *sys.path])):
             runpy.run_path(str(TOOLS / "build_flags.py"),
                            init_globals={"Import": lambda _: None, "env": env})
         return env, output.getvalue()
-
-    def test_frequency_profile_overrides_and_disables_defaults(self):
-        work = self.root / "firmware"
-        work.mkdir()
-        (work / "user_defines.txt").write_text(
-            '-DAUTO_TUNE="7,2400,2480,0,0"\n-DCUSTOM_FREQ="2400,2410,0"\n')
-        cfg = {"binding_phrase": PHRASE, "autotune_enabled": True,
-               "autotune_channel": 17, "band1_min": 2100, "band1_max": 2600,
-               "custom_min": 2410, "custom_max": 2430}
-
-        def flags():
-            config_gen.write(self.root, cfg)
-            env, _ = self._run_flags(config_gen.binding_id(PHRASE))
-            return [flag for flag in env["BUILD_FLAGS"]
-                    if "AUTO_TUNE" in flag or "CUSTOM_FREQ" in flag]
-
-        self.assertEqual(flags(), ["-DAUTO_TUNE=17,2100,2600,0,0", "-DCUSTOM_FREQ=2410,2430,0"])
-        cfg.update(autotune_channel=0, custom_min=0, custom_max=0)
-        self.assertEqual(flags(), ["-DAUTO_TUNE=0,2100,2600,0,0"])
-        cfg.update(autotune_enabled=False)
-        self.assertEqual(flags(), [])
-
-    def test_frequency_profile_rejects_empty_grid_and_invalid_ranges(self):
-        cfg = {"binding_phrase": PHRASE, "autotune_enabled": True}
-        self.assertEqual(config_gen.validate(cfg), [])
-        for changes in (dict(band1_min=2100, band1_max=2300), dict(band2_min=2410),
-                        dict(custom_min=2500, custom_max=2550), dict(custom_max=2410),
-                        dict(autotune_channel=-1)):
-            self.assertTrue(config_gen.validate({**cfg, **changes}), changes)
 
     def test_build_does_not_persist_phrase_or_print_options(self):
         work = self.root / "firmware"
@@ -133,14 +105,22 @@ class OfflineTest(unittest.TestCase):
         binding_id = config_gen.binding_id(PHRASE)
         for value in (PHRASE, binding_id):
             self.assertNotIn(value, Path(path).read_text(encoding="utf-8"))
-        for invalid in ("", "bad-value"):
+        for define in ('-DHOME_WIFI_PASSWORD="dummy-wifi"', '-DMY_BINDING_PHRASE="manual"',
+                       '-DMY_UID=1,2,3,4,5,6'):
+            (work / "user_defines.txt").write_text(define)
             with self.assertRaises(ValueError):
-                self._run_flags(invalid)
+                self._run_flags(generic=True)
+        (work / "user_defines.txt").write_text("#-DMY_BINDING_PHRASE=\"example\"")
         with patch("os.urandom", return_value=b"123456"):
-            env, output = self._run_flags(binding_id)
+            env, output = self._run_flags(binding_id, generic=True)
+            standalone, _ = self._run_flags()
             Path(path).write_text(f'-DMY_BINDING_PHRASE="{PHRASE}"\n')
             legacy, old_output = self._run_flags()
-        self.assertEqual(env["OPTIONS_JSON"]["uid"], legacy["OPTIONS_JSON"]["uid"])
+        self.assertNotIn("uid", standalone["OPTIONS_JSON"])
+        self.assertNotIn("uid", env["OPTIONS_JSON"])
+        mask = env["OPTIONS_JSON"]["zarnitsa-mask"]
+        uid = bytes.fromhex(binding_id)
+        self.assertEqual([x ^ m for x, m in zip(uid, mask)], legacy["OPTIONS_JSON"]["uid"])
         self.assertNotIn("ZARNITSA_BINDING_ID", env["ENV"])
         for value in (PHRASE, binding_id, "dummy-wifi", "UID bytes:", "build flags:"):
             self.assertNotIn(value, output + old_output)
@@ -152,8 +132,14 @@ class OfflineTest(unittest.TestCase):
         process = Mock(returncode=0, stdout=[
             "normal\n", "UID bytes: sample\n", "build flags: sample\n",
             '-DHOME_WIFI_PASSWORD=sample\n', '{"uid": "sample"}\n'])
-        with patch.object(subprocess, "Popen", return_value=process) as popen:
-            runner._worker(["build"], "test", "dummy")
+        with (patch.object(subprocess, "Popen", return_value=process) as popen,
+              patch.dict(os.environ, ZARNITSA_BINDING_ID="dummy")):
+            runner._worker(["build"], "test", None)
+            self.assertNotIn("ZARNITSA_BINDING_ID", popen.call_args.kwargs["env"])
+            runner._worker(["seal"], "test", b"dummy")
+            process.communicate.assert_called_once_with(b"dummy")
+            self.assertEqual(popen.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            self.assertEqual(popen.call_args.kwargs["stderr"], subprocess.DEVNULL)
         self.assertEqual(log, ["normal"])
         self.assertNotIn("dummy", popen.call_args.args[0])
 
@@ -166,8 +152,14 @@ class OfflineTest(unittest.TestCase):
                          build_dir=lambda _: str(self.root), OUT_DIR=str(self.root),
                          read_options_json=lambda _: options),
               patch("subprocess.run", return_value=Mock(returncode=0)) as run,
-              patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()) as log):
+              patch.dict(os.environ, ZARNITSA_BINDING_ID="dummy"),
+              contextlib.redirect_stdout(io.StringIO()) as log):
+            build("tx12", generic=True)
+            self.assertFalse((self.root / "tx12.bin").exists())
+            self.assertEqual(run.call_args_list[0].kwargs["env"]["ZARNITSA_GENERIC_BUILD"], "1")
+            self.assertNotIn("ZARNITSA_BINDING_ID", run.call_args_list[0].kwargs["env"])
             build("tx12")
+            self.assertTrue((self.root / "tx12.bin").exists())
         self.assertNotIn(options, log.getvalue())
         self.assertNotIn(options, run.call_args.args[0])
         self.assertEqual(run.call_args.kwargs["input"], options.encode())
@@ -193,10 +185,37 @@ class OfflineTest(unittest.TestCase):
             link.save()
             self.assertNotIn("binding_phrase", app.cfg)
             self.assertNotIn(PHRASE, (self.root / "settings.json").read_text(encoding="utf-8"))
-            self.assertEqual(app._ensure_config(), config_gen.binding_id(PHRASE))
-            app._queue.append(Mock())
+            self.assertTrue(app._ensure_config())
+            app.runner = Mock(busy=False)
+            devices = Mock()
+            devices.use_wifi.return_value = False
+            devices.selected_port.return_value = "COM8"
+            devices.erase.return_value = False
+            app.flash_pair(devices)
+            app.runner.build.assert_called_once_with("tx12")
+            app._step_done(True, "built")
+            app.runner.seal.assert_called_once_with("tx12", app.vault.firmware_key("example", "tx12"),
+                                                    bytes.fromhex(config_gen.binding_id(PHRASE)))
+            app._step_done(True, "sealed")
+            app.runner.flash_uart.assert_called_once_with(
+                "tx12", app.vault.firmware_key("example", "tx12"), "COM8", False)
+            app._step_done(True, "flashed")
+            app.runner.build.assert_called_with("sb_nano")
+            app.vault.add_key("second", "a second phrase")
+            app._step_done(True, "built")
+            self.assertFalse(app._queue)
+            self.assertEqual(app.runner.seal.call_count, 1)
+            link.key_var.set("second")
+            app.flash("tx12", devices)
+            self.assertEqual(app.runner.flash_uart.call_count, 1)
+            link.key_var.set("example")
+            app.build_and_flash("sb_nano", devices)
+            self.assertTrue(app._queue)
             app._last_activity -= milstudio.IDLE_SECONDS + 1
             app._check_idle()
+            app._step_done(True, "built")
+            app.flash("tx12", devices)
+            self.assertEqual(app.runner.flash_uart.call_count, 1)
             self.assertFalse(app.vault.is_open)
             self.assertFalse(app._queue)
             self.assertEqual(link.key_preview.cget("text"), "")

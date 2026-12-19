@@ -12,6 +12,5 @@ public:
 protected:
     bool handleRxTxMessage(const crsf_header_t *message);
 
-    virtual void handleMspGetRxTxConfig(crsf_ext_header_t *extMessage);
     virtual void handleMspSetRxTxConfig(crsf_ext_header_t *extMessage);
 };

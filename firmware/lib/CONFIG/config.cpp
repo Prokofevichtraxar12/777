@@ -253,6 +253,20 @@ void TxConfig::Load()
     {
         char model[10] = "model";
         itoa(i, model+5, 10);
+#if defined(ZARNITSA_SLOW_LINK)
+        // The same numeric indices mean completely different rates in stock
+        // ELRS. Keep its model for rollback and import non-rate settings once.
+        if (version == TX_CONFIG_VERSION)
+        {
+            char slowModel[10] = "znmod";
+            itoa(i, slowModel+5, 10);
+            if (nvs_get_u32(handle, slowModel, &value) == ESP_OK)
+            {
+                U32_to_Model(value, &m_config.model_config[i]);
+                continue;
+            }
+        }
+#endif
         if (nvs_get_u32(handle, model, &value) == ESP_OK)
         {
             // Chaining update, last calls nvs_set_u32, all others set `value`
@@ -286,6 +300,9 @@ void TxConfig::Load()
                 m_config.model_config[i].rate = enumRatetoIndexSafe(POWER_OUTPUT_VALUES_COUNT == 0 ? RATE_LORA_2G4_250HZ : RATE_LORA_900_200HZ);
                 nvs_set_u32(handle, model, Model_to_U32(&m_config.model_config[i]));
             }
+#if defined(ZARNITSA_SLOW_LINK)
+            m_config.model_config[i].rate = Zarnitsa::defaultRate;
+#endif
         }
     } // for each model
 
@@ -436,7 +453,11 @@ TxConfig::Commit()
     if (m_modified & EVENT_CONFIG_MODEL_CHANGED)
     {
         uint32_t value = Model_to_U32(m_model);
+#if defined(ZARNITSA_SLOW_LINK)
+        char model[10] = "znmod";
+#else
         char model[10] = "model";
+#endif
         itoa(m_modelId, model+5, 10);
         nvs_set_u32(handle, model, value);
     }
@@ -492,6 +513,10 @@ TxConfig::Commit()
 void
 TxConfig::SetRate(uint8_t rate)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    if (!Zarnitsa::maySelect(rate, isArmed))
+        return;
+#endif
     if (GetRate() != rate)
     {
         m_model->rate = rate;
@@ -502,6 +527,10 @@ TxConfig::SetRate(uint8_t rate)
 void
 TxConfig::SetTlm(uint8_t tlm)
 {
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+    if (tlm != TLM_RATIO_STD && (tlm < TLM_RATIO_1_16 || tlm > TLM_RATIO_1_2))
+        return;
+#endif
     if (GetTlm() != tlm)
     {
         m_model->tlm = tlm;
@@ -782,6 +811,8 @@ TxConfig::SetDefaults(bool commit)
             SetRate(enumRatetoIndexSafe(RATE_LORA_900_200HZ));
         #elif defined(RADIO_LR1121)
             SetRate(enumRatetoIndexSafe(POWER_OUTPUT_VALUES_COUNT == 0 ? RATE_LORA_2G4_250HZ : RATE_LORA_900_200HZ));
+        #elif defined(ZARNITSA_SLOW_LINK)
+            SetRate(Zarnitsa::defaultRate);
         #elif defined(RADIO_SX128X)
             SetRate(enumRatetoIndexSafe(RATE_LORA_2G4_250HZ));
         #endif

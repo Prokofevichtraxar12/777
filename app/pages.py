@@ -79,8 +79,9 @@ class DevicesPage(ctk.CTkScrollableFrame):
         pair.pack(fill="x", pady=(0, theme.PAD))
         h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Откройте хранилище и сохраните параметры на вкладке «Связь». "
-                    "Фраза привязки не записывается в super_defines.txt.",
+        muted(pair, "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
+                    "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
+                    "передаётся открытым HTTP. На плате шифрование не включается.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         accent_button(pair, "Собрать и прошить пару",
                       self.flash_pair, height=40).pack(padx=theme.PAD,
@@ -225,44 +226,43 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.at_var = tk.BooleanVar(value=cfg.get("autotune_enabled", True))
         ctk.CTkSwitch(head, text="", variable=self.at_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(at, "Низ — базовый диапазон CUSTOM_FREQ (0,0 — штатный). Середина — RX "
-                  "выбирает частоты по LQ в 24 поддиапазонах. Верх — обе заданные "
-                  "полосы целиком. Используются только частоты сетки 2400–2480 МГц; "
-                  "канал синхронизации сохраняется. Для смены нужна телеметрия 1:16 или чаще.",
+        muted(at, "17 — постоянный автоподбор по потерям и фоновому шуму. Для CH1–16: "
+                  "низ — CUSTOM_FREQ (0,0 — штатная сетка), середина — RX меняет набор "
+                  "частот по качеству приёма, верх — обе заданные полосы целиком. "
+                  "Частота синхронизации 2440,4 МГц сохраняется всегда. Для смены карты "
+                  "нужны подтверждение TX и телеметрия 1:2–1:16. Обновите обе платы вместе.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
-        self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 7))
-        labeled_spin(grid, "Канал режима CH1..CH16 (0 = выкл, 17+ = всегда авто)",
-                     self.at_ch, 0, 65535).grid(row=0, column=0, sticky="w", pady=3)
+        self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 17))
+        labeled_spin(grid, "Канал CH1..CH16 (0 = базовая сетка, 17+ = авто)",
+                     self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
         self.b1min = tk.IntVar(value=cfg.get("band1_min", 2400))
         self.b1max = tk.IntVar(value=cfg.get("band1_max", 2480))
         self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
         self.b2max = tk.IntVar(value=cfg.get("band2_max", 0))
-        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, 2100, 2700
+        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, 2400, 2480
                      ).grid(row=1, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, 2100, 2700
+        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, 2400, 2480
                      ).grid(row=2, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, 2700
+        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, 2480
                      ).grid(row=3, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2700
+        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2480
                      ).grid(row=4, column=0, sticky="w", pady=3)
         self.custom_min = tk.IntVar(value=cfg.get("custom_min", 0))
         self.custom_max = tk.IntVar(value=cfg.get("custom_max", 0))
-        labeled_spin(grid, "CUSTOM_FREQ, min (МГц)", self.custom_min, 0, 2700
+        labeled_spin(grid, "CUSTOM_FREQ, min (МГц)", self.custom_min, 0, 2480
                      ).grid(row=5, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, 2700
+        labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, 2480
                      ).grid(row=6, column=0, sticky="w", pady=3)
 
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        self.lock_var = tk.BooleanVar(value=cfg.get("lock_rate_armed", True))
-        ctk.CTkCheckBox(guard, text="Запрет смены пакетрейта при армированном аппарате "
-                                    "(LOCK_RATE_WHEN_ARMED)",
-                        variable=self.lock_var, fg_color=theme.ACCENT,
-                        hover_color=theme.ACCENT_HOVER, text_color=theme.TEXT,
-                        font=theme.FONT_BODY).pack(anchor="w", padx=theme.PAD, pady=4)
+        muted(guard, "TX12 → ExpressLRS → Packet Rate: 7, 14 или 24 Гц до ARM. "
+                     "При ARM выбор заблокирован. При 7 Гц интервал слотов — 143 мс, "
+                     "команды могут приходить реже. Проверьте failsafe без винтов.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
         self.disc_var = tk.IntVar(value=cfg.get("disconnect_sec", 0))
         row = labeled_spin(guard, "DISCONNECT: таймаут потери связи, сек "
                                   "(0 = штатный, по пакетрейту)", self.disc_var, 0, 600)
@@ -407,7 +407,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             "band2_max": self.b2max.get(),
             "custom_min": self.custom_min.get(),
             "custom_max": self.custom_max.get(),
-            "lock_rate_armed": self.lock_var.get(),
+            "lock_rate_armed": True,
             "disconnect_sec": self.disc_var.get(),
             "relay_enabled": self.relay_var.get(),
             "relay_led_channel": self.relay_ch.get(),
@@ -497,7 +497,8 @@ class VaultPage(ctk.CTkFrame):
         return True
 
     def _change_password(self):
-        password = simpledialog.askstring("Зарница", "Новый пароль (от 12 символов):",
+        password = simpledialog.askstring("Зарница", "После смены пароля соберите .znfw заново.\n"
+                                          "Новый пароль (от 12 символов):",
                                           show="•", parent=self)
         if password is None or not self.app.vault.is_open:
             return
@@ -591,24 +592,20 @@ class VaultPage(ctk.CTkFrame):
 
 class ProfilesPage(ctk.CTkScrollableFrame):
     PROFILES = [
-        ("Гонка", "Минимальная задержка. AUTO_TUNE выключен, штатный таймаут "
-                  "разрыва. Рекомендуемый пакетрейт: 500 Hz / F1000.",
+        ("Без автоподбора", "AUTO_TUNE выключен, штатный таймаут разрыва.",
          {"autotune_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по CH7 (AUX3), разрыв "
-                      "только через 30 с тишины. Рекомендуемый пакетрейт: "
-                      "100 Hz Full, телеметрия 1:16.",
-         {"autotune_enabled": True, "autotune_channel": 7,
+        ("Весь диапазон", "Постоянный AUTO_TUNE, 2400–2480 МГц. Телеметрия Std (1:4).",
+         {"autotune_enabled": True, "autotune_channel": 17,
           "band1_min": 2400, "band1_max": 2480, "band2_min": 0, "band2_max": 0,
           "custom_min": 0, "custom_max": 0,
-          "lock_rate_armed": True, "disconnect_sec": 30, "relay_enabled": False}),
-        ("РЕБ-город", "Разрезанный пул: пропуск загаженной середины WiFi "
-                      "(2443–2456). AUTO_TUNE сам выкинет шумные поддиапазоны. "
-                      "Рекомендуемый пакетрейт: 250 Hz, телеметрия 1:16.",
+          "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
+        ("Два участка", "CH7 в среднем положении — автоподбор в пределах двух "
+                         "участков 2400–2442 и 2457–2480 МГц. Телеметрия Std (1:4).",
          {"autotune_enabled": True, "autotune_channel": 7,
           "band1_min": 2400, "band1_max": 2442, "band2_min": 2457, "band2_max": 2480,
           "custom_min": 0, "custom_max": 0,
-          "lock_rate_armed": True, "disconnect_sec": 30, "relay_enabled": False}),
+          "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
     ]
 
     def __init__(self, master, app):

@@ -38,7 +38,9 @@ const char *Display::main_menu_strings[][2] = {
     {"VRX", "WIFI"},
 };
 
-#if defined(RADIO_SX128X)
+#if defined(ZARNITSA_SLOW_LINK)
+const char *rate_string[] = {"24Hz", "14Hz", "7Hz"};
+#elif defined(RADIO_SX128X)
 const char *rate_string[] = {
     "F1000Hz",
     "F500Hz",
