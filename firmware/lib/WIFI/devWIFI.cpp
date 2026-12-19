@@ -267,14 +267,8 @@ static bool persistOptions(const JsonDocument &options)
     && serializeJson(options, encoded) == length && storePrivateOptions(encoded);
 }
 
-static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
+static const char *applyAirSecret(JsonVariant &json)
 {
-  if (!json["flash-discriminator"].is<uint32_t>() ||
-      firmwareOptions.flash_discriminator != json["flash-discriminator"].as<uint32_t>()) {
-    request->send(409, "text/plain", "Mismatched device identifier, refresh the page and try again.");
-    return;
-  }
-
   bool hasAirKey = json["air-key"].is<JsonArray>();
   bool hasWifiAp = !json["wifi-ap"].isNull();
   uint8_t airKey[16] = {};
@@ -283,18 +277,12 @@ static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
   {
     JsonArray bytes = json["air-key"];
     if (bytes.size() != 16)
-    {
-      request->send(400, "text/plain", "Air key must be 16 bytes");
-      return;
-    }
+      return "Air key must be 16 bytes";
     uint8_t index = 0;
     for (JsonVariantConst item : bytes)
     {
       if (!item.is<uint8_t>())
-      {
-        request->send(400, "text/plain", "Air key must be 16 bytes");
-        return;
-      }
+        return "Air key must be 16 bytes";
       airKey[index++] = item.as<uint8_t>();
     }
   }
@@ -303,24 +291,28 @@ static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
     wifiAp = json["wifi-ap"] | "";
     const size_t length = strlen(wifiAp);
     if (length != 0 && (length < 8 || length > 32))
-    {
-      request->send(400, "text/plain", "Wi-Fi password must be 8 to 32 characters");
-      return;
-    }
+      return "Wi-Fi password must be 8 to 32 characters";
     if (hasAirKey && length == 16 && memcmp(wifiAp, airKey, 16) == 0)
-    {
-      request->send(400, "text/plain", "Wi-Fi password matches the air key");
-      return;
-    }
+      return "Wi-Fi password matches the air key";
   }
   if (hasAirKey && !AirSecret_SetKey(airKey))
-  {
-    request->send(400, "text/plain", "Air key matches the Wi-Fi password");
+    return "Air key matches the Wi-Fi password";
+  if (hasWifiAp && !AirSecret_SetWifi(wifiAp))
+    return "Wi-Fi password matches the air key";
+  return nullptr;
+}
+
+static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
+{
+  if (!json["flash-discriminator"].is<uint32_t>() ||
+      firmwareOptions.flash_discriminator != json["flash-discriminator"].as<uint32_t>()) {
+    request->send(409, "text/plain", "Mismatched device identifier, refresh the page and try again.");
     return;
   }
-  if (hasWifiAp && !AirSecret_SetWifi(wifiAp))
+
+  if (const char *error = applyAirSecret(json))
   {
-    request->send(400, "text/plain", "Wi-Fi password matches the air key");
+    request->send(400, "text/plain", error);
     return;
   }
 
@@ -779,6 +771,11 @@ static void UpdateConfiguration(AsyncWebServerRequest *request, JsonVariant &jso
   if (json["vbind"].is<uint8_t>())
     config.SetBindStorage((rx_config_bindstorage_t)json["vbind"].as<uint8_t>());
   JsonUidToConfig(json);
+  if (const char *error = applyAirSecret(json))
+  {
+    request->send(400, "text/plain", error);
+    return;
+  }
 
   JsonArray pwm = json["pwm"].as<JsonArray>();
   for(uint32_t channel = 0 ; channel < pwm.size() ; channel++)

@@ -6,6 +6,8 @@ import {calcMD5} from "../utils/md5.js"
 @customElement('binding-panel')
 class BindingPanel extends LitElement {
     @query('#phrase') accessor phrase
+    @query('#airkey') accessor airkey
+    @query('#wifipass') accessor wifipass
 
     @state() accessor bindType = 0
     @state() accessor uidData = {}
@@ -60,6 +62,16 @@ class BindingPanel extends LitElement {
                                 <input type="password" autocomplete="new-password" id="phrase" placeholder="Binding Phrase"
                                        @input="${this._updateBindingPhrase}"/>
                                 <label for="phrase">Binding Phrase</label>
+                            </div>
+                            <div class="mui-textfield">
+                                <input type="password" autocomplete="new-password" id="airkey" placeholder="32 hex"
+                                       @input="${() => this.requestUpdate()}"/>
+                                <label for="airkey">Air key</label>
+                            </div>
+                            <div class="mui-textfield">
+                                <input type="password" autocomplete="new-password" id="wifipass" placeholder="8–32"
+                                       @input="${() => this.requestUpdate()}"/>
+                                <label for="wifipass">Wi-Fi password</label>
                             </div>
                         </div>
                         <span class="badge" id="uid-type"
@@ -139,7 +151,21 @@ class BindingPanel extends LitElement {
         e.preventDefault()
 
         const text = this.bindType === 1 ? '' : this.phrase.value.trim()
+        const airText = this.airkey ? this.airkey.value.trim() : ''
+        const wifiText = this.wifipass ? this.wifipass.value.trim() : ''
+        if (airText && !/^[0-9a-fA-F]{32}$/.test(airText))
+            return
+        if (wifiText && (wifiText.length < 8 || wifiText.length > 32))
+            return
         const changes = text ? {uid: this._uidBytesFromText(text)} : {}
+        if (airText) {
+            const airKey = []
+            for (let i = 0; i < 32; i += 2)
+                airKey.push(parseInt(airText.substr(i, 2), 16))
+            changes['air-key'] = airKey
+        }
+        if (wifiText)
+            changes['wifi-ap'] = wifiText
         const saved = (status) => {
             this.originalUIDType = status
             elrsState.settings.uidtype = status
@@ -157,7 +183,9 @@ class BindingPanel extends LitElement {
     }
 
     checkChanged() {
-        return this.bindType !== elrsState.config.vbind || this.uidData.uidtype === 'Modified'
+        const air = this.airkey && this.airkey.value.trim()
+        const wifi = this.wifipass && this.wifipass.value.trim()
+        return this.bindType !== elrsState.config.vbind || this.uidData.uidtype === 'Modified' || !!air || !!wifi
     }
 
 }
