@@ -108,7 +108,11 @@ local function drawLink()
     end
   end
   text(1, 55, rate or "RFMD ---")
-  if rows > 0 then text(72, 55, "+/- Temp") end
+  if rows > 0 then
+    -- Leave a pixel after the 14-character BW406 label on a 128px LCD.
+    local compact = rate == rates[44]
+    text(compact and 86 or 72, 55, compact and "+/-Temp" or "+/- Temp")
+  end
 end
 
 local function drawPacked()
