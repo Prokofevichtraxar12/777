@@ -1,4 +1,4 @@
-"""Offline diagnostics including a fragmented, read-only Betaflight exchange."""
+"""Offline diagnostics including a fragmented, read-only FC exchange."""
 
 from functools import reduce
 import json

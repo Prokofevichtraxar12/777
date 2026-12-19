@@ -45,7 +45,7 @@ class BenchPage(ctk.CTkScrollableFrame):
 
         panel = card(self)
         panel.pack(fill="x", pady=(0, 12))
-        h1(panel, "VERIFY  /  Betaflight по USB").pack(anchor="w", padx=16, pady=(12, 2))
+        h1(panel, "VERIFY  /  полётный контроллер по USB").pack(anchor="w", padx=16, pady=(12, 2))
         muted(panel, "Снимите винты. Газ внизу, ARM выключен. Только чтение MSP. "
                      "«Снять данные» — без движения. Для теста выберите выше свободный AUX, "
                      "проверьте миксы и отключите исполнительные устройства. Не меняйте модель TX.",
@@ -154,7 +154,7 @@ class BenchPage(ctk.CTkScrollableFrame):
         if "rc_loss_ms" in p and "margin_ms" in p:
             warning = p["margin_ms"] < 0
             loss = (f"RC с одной потерей: {p['rc_loss_ms']} мс · запас до порога "
-                    f"Betaflight 2026.12.2 (150 мс): {p['margin_ms']:+} мс. "
+                    f"FC 2026.12.2 (150 мс): {p['margin_ms']:+} мс. "
                     + ("Внимание: порог превышен! " if warning else ""))
         self.summary.configure(text=(
             f"{mode} · SF{p['sf']} · в сценарии: RC до {p['rc_ms']} мс, {aux} до {p['aux_ms']} мс, "

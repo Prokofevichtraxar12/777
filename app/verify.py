@@ -1,4 +1,4 @@
-"""Betaflight VERIFY: interpret observations, never write to a controller."""
+"""VERIFY: interpret flight controller observations, never write to it."""
 
 from struct import iter_unpack
 
@@ -54,7 +54,7 @@ def analyze(reader, cfg, channel, *, snapshot=False):
         version = f"{2000 + major if major >= 25 else major}.{minor}.{patch}"
     btfl = info.get(FC_VARIANT) == b"BTFL"
     if not btfl:
-        unknown.append("не подтверждён Betaflight")
+        unknown.append("полётный контроллер не подтверждён")
     supported = btfl and api and 40 <= api[2] <= 49
 
     # MSP_RC reports logical channels; config_gen assigns over-the-air channels.
@@ -85,7 +85,7 @@ def analyze(reader, cfg, channel, *, snapshot=False):
         extra = None
 
     def check_range(ch, name, low, high):
-        # Betaflight tests [start, end); use the declared discrete positions,
+        # The FC tests [start, end); use the declared discrete positions,
         # never infer the selected OTA mode from a single MSP_RC reading.
         if ch > 12:
             conflicts.append(f"{name}: CH{ch} не передаётся как независимый AUX.")
@@ -174,7 +174,7 @@ def describe(audit):
     if audit["conflicts"]:
         lines.append("Конфликт: " + " ".join(audit["conflicts"]) + " Сверьте «Связь» и Modes.")
     if audit["unknown"]:
-        lines.append("Неизвестно: " + ", ".join(audit["unknown"]) + ". Проверьте вручную в Betaflight.")
+        lines.append("Неизвестно: " + ", ".join(audit["unknown"]) + ". Проверьте вручную в конфигураторе FC.")
     if not audit["conflicts"] and not audit["unknown"]:
         scope = f" и тестом CH{audit['test_channel']}" if audit["test_channel"] else ""
         lines.append(f"В прочитанных назначениях пересечений с профилем{scope} не найдено.")

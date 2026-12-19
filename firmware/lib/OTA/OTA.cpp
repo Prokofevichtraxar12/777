@@ -138,7 +138,7 @@ static uint32_t ICACHE_RAM_ATTR Decimate11to10_Div2(uint32_t ch11bit)
  * @brief: Pack 4x 11-bit channel array into 4x 10 bit channel struct
  * @desc: Values are packed little-endianish such that bits A987654321 -> 87654321, 000000A9
  *        which is compatible with the 10-bit CRSF subset RC frame structure (0x17) in
- *        Betaflight, but depends on which decimate function is used if it is legacy or CRSFv3 10-bit
+ *        the FC, but depends on which decimate function is used if it is legacy or CRSFv3 10-bit
  *        destChannels4x10 must be zeroed before this call, the channels are ORed into it
  ***/
 static void ICACHE_RAM_ATTR PackUInt11ToChannels4x10(uint32_t const * const src, OTA_Channels_4x10 * const destChannels4x10, Decimate11to10_fn decimate)
