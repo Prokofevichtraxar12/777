@@ -291,9 +291,10 @@ class LinkPage(ctk.CTkScrollableFrame):
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(guard, "После подключения RX: ExpressLRS → Packet Rate → 7, 14 или 24 Гц до ARM. "
-                     "При ARM выбор заблокирован. При 7 Гц интервал слотов — 143 мс, "
-                     "команды могут приходить реже. Проверьте failsafe без винтов.",
+        muted(guard, "После подключения RX: ExpressLRS → Packet Rate → 24 Гц (SF10), 14 Гц (SF11) "
+                     "или 7 Гц (SF12). До ARM дождитесь повторной синхронизации. При ARM выбор заблокирован. "
+                     "Телеметрия занимает отдельные слоты. На 7 Гц пауза между командами может превышать "
+                     "286 мс. Проверьте failsafe без винтов.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
         self.disc_var = tk.IntVar(value=cfg.get("disconnect_sec", 0))
         row = labeled_spin(guard, "DISCONNECT: таймаут потери связи, сек "
