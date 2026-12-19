@@ -141,7 +141,14 @@ class BenchTests(unittest.TestCase):
               patch("backend.list_ports", return_value=["COM5"]),
               patch("bench_page.serial.Serial", return_value=port) as open_port):
             app = milstudio.MilStudio()
-            self.addCleanup(app.destroy)
+
+            def close_window():
+                # Don't leave Tk callbacks for the next desktop test's event loop.
+                for timer in app.tk.call("after", "info"):
+                    app.tk.call("after", "cancel", timer)
+                app.destroy()
+
+            self.addCleanup(close_window)
             app._show("bench")
             page = app.pages["bench"]
             app.cfg.update(failsafe_enabled=True, failsafe_channel=7)

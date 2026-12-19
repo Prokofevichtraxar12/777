@@ -67,6 +67,7 @@ inline void redact(JsonDocument &options)
 {
     options.remove("uid");
     options.remove("uid-obf");
+    options.remove("uid-salt");
     options.remove("wifi-password");
 }
 

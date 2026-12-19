@@ -123,10 +123,38 @@ static void checkBands(unsigned mode)
     assert(FHSSgetNextFreq() == FHSSgetInitialFreq());
 }
 
+static void checkBandReseed(unsigned mode)
+{
+    uint8_t before[FHSS_SEQUENCE_LEN];
+    memcpy(before, FHSSchannelRemap, primaryBandCount);
+    const uint32_t mask = rx::activeMask;
+    // Reverse the order of data hops while keeping the SYNC positions.
+    unsigned left = 0, right = primaryBandCount / 2 - 1;
+    while (left < right)
+    {
+        if (FHSSsequence[left] == sync_channel)
+            ++left;
+        else if (FHSSsequence[right] == sync_channel)
+            --right;
+        else
+            std::swap(FHSSsequence[left++], FHSSsequence[right--]);
+    }
+    rx::AutoTune_SequenceChanged();
+    tx::AutoTune_SequenceChanged();
+    assert(rx::activeMask == mask && memcmp(before, FHSSchannelRemap, primaryBandCount));
+    checkBands(mode);
+    seedGrid();
+    rx::AutoTune_SequenceChanged();
+    tx::AutoTune_SequenceChanged();
+    assert(!memcmp(before, FHSSchannelRemap, primaryBandCount));
+    checkBands(mode);
+}
+
 int main()
 {
     reset(4, false);
     checkBands(1);
+    checkBandReseed(1);
     ChannelData[6] = CRSF_CHANNEL_VALUE_UNSET;
     rx::AutoTune_RxUpdate(nowMs);
     assert(!rx::candidate);
@@ -161,6 +189,7 @@ int main()
         rx::AutoTune_MaybeApply(16);
         tx::AutoTune_MaybeApply(16);
         checkBands(mode);
+        checkBandReseed(mode);
     }
     ChannelData[6] = CRSF_CHANNEL_VALUE_2000;
     nowMs += AUTOTUNE_MIN_DWELL_MS;
@@ -216,6 +245,29 @@ static void checkMaps()
             assert(actual == sync_channel || actual < 42 || actual >= 57);
     }
     assert(FHSSmapChannel(sync_channel) == sync_channel);
+}
+
+static void testSessionReseed()
+{
+    reset();
+    const uint32_t mask = rx::poolMask & ~1U;
+    rx::installMap(mask);
+    tx::installMap(mask);
+    // A new session shuffles physical hops, not the active exclusions.
+    unsigned probe = 0;
+    while (probe < primaryBandCount && !FHSSprobeSlot[probe])
+        ++probe;
+    assert(probe < primaryBandCount);
+    std::swap(FHSSsequence[probe], FHSSsequence[0]);
+    rx::AutoTune_SequenceChanged();
+    tx::AutoTune_SequenceChanged();
+    assert(!FHSSprobeSlot[probe] && rx::activeMask == mask);
+    checkMaps();
+    seedGrid();
+    rx::AutoTune_SequenceChanged();
+    tx::AutoTune_SequenceChanged();
+    assert(FHSSprobeSlot[probe]);
+    checkMaps();
 }
 
 // Follow the hop table at the real samples-per-hop cadence. Do not credit
@@ -1033,6 +1085,7 @@ int main()
     testFullDomain();
 #endif
     testQuality();
+    testSessionReseed();
     testModeSwitches();
     testBaseRange();
     for (auto denom : {2, 4, 8, 16})

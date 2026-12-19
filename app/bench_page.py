@@ -36,7 +36,7 @@ class BenchPage(ctk.CTkScrollableFrame):
         for values in ([f"{hz} Гц" for hz in RATES], ["Wide", "Hybrid"],
                        ["1:4", "1:2", "1:8", "1:16"], ["CH7", "CH6", "CH8", "CH9", "CH10", "CH11", "CH12"]):
             box = ctk.CTkOptionMenu(row, values=values, width=101, fg_color=theme.BG_INPUT,
-                                    button_color=theme.ACCENT_DIM, command=self.refresh)
+                                    text_color=theme.TEXT, button_color=theme.ACCENT_DIM, command=self.refresh)
             box.pack(side="left", padx=(0, 6))
             self.selectors.append(box)
         ghost_button(row, "Проверить .znfw", self._verify, width=140).pack(side="right")
@@ -103,7 +103,8 @@ class BenchPage(ctk.CTkScrollableFrame):
             self.message.configure(text="Выбор изменился. Запустите новый тест.", text_color=theme.TEXT_MUTED)
             for i, field in enumerate(self.channels):
                 field.configure(text=f"{CHANNELS[i]}  —", text_color=theme.TEXT)
-        self.title.configure(text="  →  ".join(DEVICES[name]["name"] for name in pair))
+        self.title.configure(text="  →  ".join(DEVICES[name]["name"] for name in pair)
+                             if all(pair) else "Цифровой двойник")
         if _value is None:
             self._ports()
             self.replay()

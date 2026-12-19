@@ -76,6 +76,8 @@ static uint8_t chSubBand[FHSS_SEQUENCE_LEN];
 static bool inPool[FHSS_SEQUENCE_LEN];
 static bool inBase[FHSS_SEQUENCE_LEN];
 
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged();
+
 static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
 {
     poolMask = 0;
@@ -124,7 +126,14 @@ static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
     }
     preferredPlan = useBase && __builtin_popcount(overlap) >= AUTOTUNE_MIN_SUBBANDS
                   ? AUTOTUNE_BASE | overlap : poolMask;
+#if !defined(CUSTOM_FREQ2)
+    AutoTune_SequenceChanged();
+#endif
+}
 
+#if !defined(CUSTOM_FREQ2)
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged()
+{
     // Pick one original hop per eligible bin in the shared seeded sequence.
     // Alternate halves to spread probes, including on the expanded slow grid.
     memset(FHSSprobeSlot, 0, sizeof(FHSSprobeSlot));
@@ -141,17 +150,17 @@ static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
     }
 }
 
-#if defined(CUSTOM_FREQ2)
+#else
 // Single radio: one plan per position, indexed by the shared FHSS pointer.
-// Build once outside the ISR. Neither missed frames nor SYNC advance a
+// Rebuild only on sequence changes. Neither missed frames nor SYNC advance a
 // local band counter. Keep SYNC at its original frequency in every plan.
 static constexpr uint16_t secondBand[] = {CUSTOM_FREQ2};
 static constexpr unsigned bandChannel = secondBand[3] / 10;
 static uint8_t switchPlans[3][FHSS_SEQUENCE_LEN];
 
-static void buildSwitchPlans()
+static void ICACHE_RAM_ATTR buildSwitchPlans()
 {
-    uint8_t centres[2][FHSS_SEQUENCE_LEN];
+    uint8_t centres[2][FHSS_SEQUENCE_LEN / 2];
     unsigned count[2] = {};
     for (unsigned i = 0; i < primaryBandCount / 2U; ++i)
     {
@@ -161,7 +170,8 @@ static void buildSwitchPlans()
         const unsigned band = inBase[ch] ? 0 : 1;
         centres[band][count[band]++] = ch;
     }
-    unsigned n = 0;
+    // Independent cursors avoid division in the session transition ISR.
+    unsigned locked[2] = {}, alternating[2] = {}, next = 0;
     for (unsigned i = 0; i < primaryBandCount; ++i)
     {
         if (FHSSsequence[i] == sync_channel || !count[0] || !count[1])
@@ -170,10 +180,16 @@ static void buildSwitchPlans()
                 plan[i] = FHSSsequence[i];
             continue;
         }
-        switchPlans[0][i] = centres[0][n % count[0]];
-        switchPlans[1][i] = centres[n & 1][(n / 2) % count[n & 1]];
-        switchPlans[2][i] = centres[1][n % count[1]];
-        ++n;
+        for (unsigned band = 0; band < 2; ++band)
+        {
+            switchPlans[2 * band][i] = centres[band][locked[band]];
+            if (++locked[band] == count[band])
+                locked[band] = 0;
+        }
+        switchPlans[1][i] = centres[next][alternating[next]];
+        if (++alternating[next] == count[next])
+            alternating[next] = 0;
+        next ^= 1;
     }
 }
 
@@ -184,7 +200,15 @@ static void ICACHE_RAM_ATTR installMap(uint32_t mask)
     memcpy(FHSSchannelRemap, switchPlans[plan], primaryBandCount);
     activeMask = mask;
 }
-#else
+
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged()
+{
+    buildSwitchPlans();
+    installMap(activeMask);
+}
+#endif
+
+#if !defined(CUSTOM_FREQ2)
 static inline bool ICACHE_RAM_ATTR allowedChannel(uint32_t mask, unsigned ch)
 {
     if (mask == AUTOTUNE_BASE)
@@ -360,8 +384,8 @@ void AutoTune_Init()
 #endif
     activeVersion = 0;
 #if defined(CUSTOM_FREQ2)
-    buildSwitchPlans();
-    installMap(poolMask);
+    activeMask = poolMask;
+    AutoTune_SequenceChanged();
 #else
     installMap(autoTuneConfig.channel > 16 ? preferredPlan : AUTOTUNE_BASE);
 #endif

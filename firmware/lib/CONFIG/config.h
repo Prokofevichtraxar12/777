@@ -17,7 +17,7 @@
 #define RX_CONFIG_MAGIC     (0b10U << 30)
 
 #define TX_CONFIG_VERSION   8U
-#define RX_CONFIG_VERSION   11U
+#define RX_CONFIG_VERSION   12U
 
 class BindphraseConfigurable
 {
@@ -261,8 +261,8 @@ typedef union {
 
 typedef struct __attribute__((packed)) {
     uint32_t    version;
-    uint8_t     uid[UID_LEN];
-    uint8_t     unused_padding;
+    uint8_t     uid[UID_LEN];       // stored masked under a chip-unique key, see RxConfig::Commit()
+    uint8_t     unused_padding;     // since v12: tag byte used to detect a config cloned to a different chip
     uint8_t     serial1Protocol:4,  // secondary serial protocol
                 serial1Protocol_unused:4;
     uint32_t    flash_discriminator;
@@ -360,6 +360,7 @@ public:
 private:
     void CheckUpdateFlashedUid(bool skipDescrimCheck);
     void UpgradeUid(uint8_t *onLoanUid, uint8_t *boundUid);
+    void UpgradeEepromV11();
     void UpgradeEepromV4();
     void UpgradeEepromV5();
     void UpgradeEepromV6();

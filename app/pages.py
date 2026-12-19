@@ -9,7 +9,7 @@ import customtkinter as ctk
 
 import theme
 from config_gen import BIND_RATES, GRID_MIN, GRID_MAX
-from devices import DEVICES, DEVICE_ORDER, RECEIVERS, TRANSMITTERS
+from devices import DEVICES, DEVICE_ORDER
 from backend import list_ports
 
 
@@ -32,41 +32,63 @@ def muted(parent, text, **kw):
 
 
 def accent_button(parent, text, command, **kw):
+    kw.setdefault("height", 40)
     return ctk.CTkButton(parent, text=text, command=command,
                          fg_color=theme.ACCENT, hover_color=theme.ACCENT_HOVER,
-                         text_color="#14171D", font=theme.FONT_H2,
+                         text_color="white", font=theme.FONT_H2,
                          corner_radius=8, **kw)
 
 
 def ghost_button(parent, text, command, **kw):
+    kw.setdefault("height", 38)
     return ctk.CTkButton(parent, text=text, command=command,
-                         fg_color=theme.BG_CARD_HOVER, hover_color=theme.BORDER,
+                         fg_color=theme.BG_CARD, hover_color=theme.BG_CARD_HOVER,
+                         border_color=theme.BORDER, border_width=1,
                          text_color=theme.TEXT, font=theme.FONT_BODY,
                          corner_radius=8, **kw)
 
 
 def entry(parent, **kw):
     return ctk.CTkEntry(parent, fg_color=theme.BG_INPUT, border_color=theme.BORDER,
-                        text_color=theme.TEXT, font=theme.FONT_BODY, **kw)
+                        border_width=1, height=38, text_color=theme.TEXT,
+                        font=theme.FONT_BODY, **kw)
+
+
+def combo(parent, **kw):
+    return ctk.CTkComboBox(parent, fg_color=theme.BG_CARD, border_color=theme.BORDER,
+                           border_width=1, height=38, text_color=theme.TEXT,
+                           font=theme.FONT_BODY, button_color=theme.BG_APP,
+                           button_hover_color=theme.ACCENT_DIM, **kw)
+
+
+def title(parent, text):
+    return ctk.CTkLabel(parent, text=text, font=theme.FONT_TITLE, text_color=theme.TEXT)
+
+
+def number(parent, var, low, high, width=8, step=1):
+    return tk.Spinbox(parent, from_=low, to=high, textvariable=var, width=width,
+                      increment=step, justify="center",
+                      bg=theme.BG_INPUT, fg=theme.TEXT, buttonbackground=theme.BG_CARD,
+                      insertbackground=theme.TEXT, relief="solid", bd=0, highlightthickness=1,
+                      highlightbackground=theme.BORDER, highlightcolor=theme.ACCENT,
+                      font=(theme.FONT_FAMILY, -14))
 
 
 def labeled_spin(parent, label, var, from_, to):
     row = ctk.CTkFrame(parent, fg_color="transparent")
-    ctk.CTkLabel(row, text=label, font=theme.FONT_BODY,
-                 text_color=theme.TEXT_MUTED).pack(side="left")
-    spin = tk.Spinbox(row, from_=from_, to=to, textvariable=var, width=6,
-                      bg=theme.BG_INPUT, fg=theme.TEXT, buttonbackground=theme.BG_CARD,
-                      insertbackground=theme.TEXT, relief="flat",
-                      font=(theme.FONT_FAMILY, 12))
-    spin.pack(side="right", padx=(12, 0))
+    ctk.CTkLabel(row, text=label, font=theme.FONT_BODY, width=526, anchor="w",
+                 text_color=theme.TEXT_MUTED).pack(side="left", padx=(0, 12))
+    number(row, var, from_, to).pack(side="right", ipady=4)
     return row
 
 
 MASK = "••••••••"
 
 
-class DevicesPage(ctk.CTkScrollableFrame):
-    def __init__(self, master, app):
+class FlashPage(ctk.CTkScrollableFrame):
+    """Проверка перед записью. Настройки подключения общие с каталогом."""
+
+    def __init__(self, master, app, back):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         self.app = app
         self.port_vars = {}
@@ -77,44 +99,32 @@ class DevicesPage(ctk.CTkScrollableFrame):
         self.erase_vars = {}
         self.cards = {}
 
+        top = ctk.CTkFrame(self, fg_color="transparent")
+        top.pack(fill="x", pady=(0, theme.PAD))
+        ghost_button(top, "←  В каталог", back).pack(side="right")
+        title(top, "Проверка перед прошивкой").pack(side="left")
         pair = card(self)
         pair.pack(fill="x", pady=(0, theme.PAD))
         h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Выберите TX и RX. Профиль Micro TX — только для версии 2,4 ГГц 1 Вт. "
+        muted(pair, "Снимите винты. На TX12 обновляется внутренний модуль, не EdgeTX. "
+                    "Профиль Micro TX — только для версии 2,4 ГГц 1 Вт. "
                     "У двух Nano разные настройки питания и мощности. "
-                    "Выберите ключ и сохраните «Связь». Для .znfw нужны то же "
+                    "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
                     "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
                     "передаётся открытым HTTP. На плате шифрование не включается.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
-        controls = ctk.CTkFrame(pair, fg_color="transparent")
-        controls.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
-        controls.grid_columnconfigure(1, weight=1)
-        self.choices = {DEVICES[key]["name"]: key for key in DEVICE_ORDER}
-        self.tx_name = tk.StringVar(value=DEVICES[TRANSMITTERS[0]]["name"])
-        self.rx_name = tk.StringVar(value=DEVICES[RECEIVERS[0]]["name"])
-        for row, (label, keys, var) in enumerate((("TX", TRANSMITTERS, self.tx_name),
-                                                  ("RX", RECEIVERS, self.rx_name))):
-            muted(controls, label).grid(row=row, column=0, padx=(0, 8))
-            ctk.CTkSegmentedButton(
-                controls, values=[DEVICES[key]["name"] for key in keys], variable=var,
-                selected_color=theme.ACCENT, selected_hover_color=theme.ACCENT_HOVER,
-                text_color=theme.TEXT, command=self._show_pair,
-            ).grid(row=row, column=1, sticky="ew", pady=2)
-        accent_button(controls, "Собрать и прошить пару", self.flash_pair, height=40).grid(
-            row=0, column=2, rowspan=2, padx=(theme.PAD, 0))
+        accent_button(pair, "Собрать и прошить пару", self.flash_pair).pack(
+            anchor="w", padx=theme.PAD, pady=theme.PAD)
 
         for preset in DEVICE_ORDER:
             self._device_card(preset)
-        self._show_pair()
 
-    def selected_pair(self):
-        return self.choices[self.tx_name.get()], self.choices[self.rx_name.get()]
-
-    def _show_pair(self, _name=None):
+    def show_pair(self, pair):
         for frame in self.cards.values():
             frame.pack_forget()
-        for key in self.selected_pair():
+        for key in pair:
+            self._sync_method(key)
             self.cards[key].pack(fill="x", pady=(0, theme.PAD))
 
     def _device_card(self, preset):
@@ -140,26 +150,21 @@ class DevicesPage(ctk.CTkScrollableFrame):
                                      fg_color=theme.BG_INPUT,
                                      selected_color=theme.ACCENT,
                                      selected_hover_color=theme.ACCENT_HOVER,
-                                     unselected_color=theme.BG_INPUT,
-                                     text_color=theme.TEXT,
+                                     unselected_color=theme.TEXT_MUTED,
+                                     text_color="white",
                                      command=lambda _v, p=preset: self._sync_method(p))
         seg.pack(side="left")
 
         self.port_vars[preset] = tk.StringVar(value="")
-        port_box = ctk.CTkComboBox(row, values=list_ports(),
-                                   variable=self.port_vars[preset], width=160,
-                                   fg_color=theme.BG_INPUT,
-                                   border_color=theme.BORDER,
-                                   button_color=theme.BG_CARD_HOVER,
-                                   text_color=theme.TEXT,
-                                   dropdown_fg_color=theme.BG_CARD)
+        port_box = combo(row, values=list_ports(), variable=self.port_vars[preset],
+                         width=138)
         port_box.pack(side="left", padx=8)
         self.port_boxes[preset] = port_box
-        ghost_button(row, "Обновить", lambda p=preset: self._refresh_ports(p),
+        ghost_button(row, "Обновить", lambda p=preset: self.refresh_ports(p),
                      width=90).pack(side="left")
 
         self.addr_vars[preset] = tk.StringVar(value="10.0.0.1")
-        addr_entry = entry(row, textvariable=self.addr_vars[preset], width=130)
+        addr_entry = entry(row, textvariable=self.addr_vars[preset], width=115)
         muted(row, "IP:").pack(side="left", padx=(16, 4))
         addr_entry.pack(side="left")
         self.addr_entries[preset] = addr_entry
@@ -179,7 +184,7 @@ class DevicesPage(ctk.CTkScrollableFrame):
         ghost_button(btns, "Собрать и прошить",
                      lambda p=preset: self.app.build_and_flash(p, self),
                      width=170).pack(side="left")
-        muted(btns, dev["wifi_hint"]).pack(side="right")
+        muted(frame, dev["wifi_hint"]).pack(anchor="w", padx=theme.PAD, pady=(0, 12))
         self._sync_method(preset)
 
     def _sync_method(self, preset):
@@ -187,11 +192,12 @@ class DevicesPage(ctk.CTkScrollableFrame):
         state = "normal" if wifi else "disabled"
         self.addr_entries[preset].configure(state=state)
 
-    def _refresh_ports(self, preset):
+    def refresh_ports(self, preset):
         ports = list_ports()
         self.port_boxes[preset].configure(values=ports)
-        if ports and self.port_vars[preset].get() not in ports:
-            self.port_vars[preset].set(ports[0])
+        if self.port_vars[preset].get() not in ports:
+            self.port_vars[preset].set(ports[0] if len(ports) == 1 else "")
+        return ports
 
     def selected_port(self, preset):
         return self.port_vars[preset].get().strip()
@@ -214,10 +220,11 @@ class LinkPage(ctk.CTkScrollableFrame):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         self.app = app
         cfg = app.cfg
+        title(self, "Параметры связи").pack(anchor="w", pady=(0, theme.PAD))
 
         key_card = card(self)
         key_card.pack(fill="x", pady=(0, theme.PAD))
-        h1(key_card, "Ключ биндинга").pack(anchor="w", padx=theme.PAD,
+        h1(key_card, "Ключ привязки").pack(anchor="w", padx=theme.PAD,
                                            pady=(theme.PAD, 4))
         muted(key_card, "Фраза задаёт идентификатор пары ExpressLRS. Она не шифрует "
                         "радиоканал. Не используйте пароль от хранилища или других сервисов.",
@@ -225,22 +232,19 @@ class LinkPage(ctk.CTkScrollableFrame):
         row = ctk.CTkFrame(key_card, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
         self.key_var = tk.StringVar(value=cfg.get("binding_label", ""))
-        self.key_box = ctk.CTkComboBox(row, variable=self.key_var, width=260,
-                                       values=["— откройте хранилище —"],
-                                       fg_color=theme.BG_INPUT, border_color=theme.BORDER,
-                                       button_color=theme.BG_CARD_HOVER,
-                                       text_color=theme.TEXT,
-                                       dropdown_fg_color=theme.BG_CARD,
-                                       command=self._key_picked)
+        self.key_box = combo(row, variable=self.key_var, width=260,
+                             values=["— откройте хранилище —"], command=self._key_picked)
         self.key_box.pack(side="left")
         self.key_preview = muted(row, "")
         self.key_preview.pack(side="left", padx=12)
         ghost_button(row, "Обновить список", self.refresh_keys,
                      width=140).pack(side="right")
 
+        ghost_button(row, "Ключи", lambda: app._show("vault"), width=95).pack(
+            side="right", padx=8)
         cs_row = ctk.CTkFrame(key_card, fg_color="transparent")
         cs_row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
-        muted(cs_row, "Позывной владельца (водяной знак в прошивке, до 16 лат. символов):"
+        muted(cs_row, "Позывной владельца (водяной знак, до 16 латинских символов):"
               ).pack(side="left")
         self.callsign_var = tk.StringVar(value=cfg.get("callsign", ""))
         entry(cs_row, textvariable=self.callsign_var, width=180).pack(side="right")
@@ -325,7 +329,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         row.pack(fill="x", padx=theme.PAD, pady=6)
         muted(row, "Скорость привязки TX и RX, Гц (только Bind)").pack(side="left")
         self.bind_rate = ctk.CTkOptionMenu(row, values=[str(hz) for hz in BIND_RATES],
-                                           width=100, fg_color=theme.BG_INPUT,
+                                           width=100, fg_color=theme.BG_INPUT, text_color=theme.TEXT,
                                            button_color=theme.ACCENT_DIM)
         saved_bind = cfg.get("binding_rate", 50)
         self.bind_rate.set(str(saved_bind) if type(saved_bind) is int and saved_bind in BIND_RATES else "—")
@@ -393,18 +397,9 @@ class LinkPage(ctk.CTkScrollableFrame):
             self.fs_pairs.append((ch_var, val_var))
             pair = ctk.CTkFrame(fgrid, fg_color="transparent")
             muted(pair, "Канал %d (0 = выкл):" % (i + 1)).pack(side="left")
-            tk.Spinbox(pair, from_=0, to=16, textvariable=ch_var, width=4,
-                       bg=theme.BG_INPUT, fg=theme.TEXT, relief="flat",
-                       buttonbackground=theme.BG_CARD,
-                       insertbackground=theme.TEXT,
-                       font=(theme.FONT_FAMILY, 12)).pack(side="left", padx=4)
+            number(pair, ch_var, 0, 16, width=4).pack(side="left", padx=10, ipady=4)
             muted(pair, "значение:").pack(side="left")
-            tk.Spinbox(pair, from_=-900, to=2012, textvariable=val_var, width=7,
-                       bg=theme.BG_INPUT, fg=theme.TEXT, relief="flat",
-                       buttonbackground=theme.BG_CARD,
-                       increment=25,
-                       insertbackground=theme.TEXT,
-                       font=(theme.FONT_FAMILY, 12)).pack(side="left", padx=4)
+            number(pair, val_var, -900, 2012, step=25).pack(side="left", padx=10, ipady=4)
             pair.grid(row=2 + i, column=0, sticky="w", pady=2)
 
         tp = card(self)
@@ -430,11 +425,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             var = tk.IntVar(value=cfg.get("txpower_p%d" % (i + 1), 0))
             self.tp_vals.append(var)
             muted(prow, "П%d:" % (i + 1)).pack(side="left", padx=(8 if i else 0, 2))
-            tk.Spinbox(prow, from_=-10000, to=10000, textvariable=var, width=7,
-                       bg=theme.BG_INPUT, fg=theme.TEXT, relief="flat",
-                       buttonbackground=theme.BG_CARD, increment=50,
-                       insertbackground=theme.TEXT,
-                       font=(theme.FONT_FAMILY, 12)).pack(side="left")
+            number(prow, var, -10000, 10000, width=7, step=50).pack(side="left", ipady=4)
         prow.grid(row=1, column=0, sticky="w", pady=3)
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
@@ -442,7 +433,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.error_label = ctk.CTkLabel(bottom, text="", font=theme.FONT_SMALL,
                                         text_color=theme.DANGER, justify="left")
         self.error_label.pack(anchor="w", pady=(0, 6))
-        accent_button(bottom, "Записать super_defines.txt", self.save,
+        accent_button(bottom, "Сохранить параметры связи", self.save,
                       height=40).pack(anchor="w")
         self.refresh_keys()
 
@@ -500,8 +491,15 @@ class LinkPage(ctk.CTkScrollableFrame):
         return cfg
 
     def save(self):
-        self.error_label.configure(text="")
-        self.app.save_link_config(self.collect(), self.error_label)
+        self.error_label.configure(text="", text_color=theme.DANGER)
+        try:
+            values = self.collect()
+        except tk.TclError:
+            self.error_label.configure(text="Проверьте числовые поля.")
+            return
+        if self.app.save_link_config(values, self.error_label):
+            self.error_label.configure(text="Параметры записаны в super_defines.txt",
+                                       text_color=theme.SUCCESS)
 
 
 class VaultPage(ctk.CTkFrame):
@@ -527,22 +525,23 @@ class VaultPage(ctk.CTkFrame):
 
     def _locked_view(self):
         box = card(self._body)
-        box.pack(pady=40, padx=40, fill="x")
+        box.place(relx=.5, rely=.44, anchor="center")
         exists = self.app.vault.exists()
-        h1(box, "Хранилище ключей" if exists else "Создание хранилища").pack(
-            anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        ctk.CTkLabel(box, text="", image=theme.icon("lock", 28), fg_color=theme.ACCENT_DIM,
+                     width=50, height=50, corner_radius=14).pack(anchor="w", padx=28, pady=(28, 16))
+        title(box, "Хранилище ключей" if exists else "Создание хранилища").pack(
+            anchor="w", padx=28, pady=(0, 8))
         muted(box, "Хранилище защищено паролем, а не привязкой к ПК. "
                    "Новый пароль — от 12 символов. Автоблокировка через 5 минут бездействия.",
-              wraplength=640, justify="left").pack(anchor="w", padx=theme.PAD)
+              wraplength=600, justify="left").pack(anchor="w", padx=28)
         self._pass = entry(box, show="•", placeholder_text="Парольная фраза")
-        self._pass.pack(padx=theme.PAD, pady=theme.PAD, fill="x")
+        self._pass.pack(padx=28, pady=(22, 8), fill="x")
         self._pass.bind("<Return>", lambda _e: self._unlock())
         self._msg = ctk.CTkLabel(box, text="", text_color=theme.DANGER,
                                  font=theme.FONT_SMALL)
-        self._msg.pack(anchor="w", padx=theme.PAD)
+        self._msg.pack(anchor="w", padx=28)
         accent_button(box, "Открыть" if exists else "Создать",
-                      self._unlock, height=38).pack(padx=theme.PAD,
-                                                    pady=theme.PAD, anchor="w")
+                      self._unlock, height=42).pack(padx=28, pady=(4, 28), anchor="w")
 
     def _unlock(self):
         try:
@@ -585,7 +584,7 @@ class VaultPage(ctk.CTkFrame):
     def _open_view(self):
         top = ctk.CTkFrame(self._body, fg_color="transparent")
         top.pack(fill="x", pady=(0, theme.PAD))
-        h1(top, "Ключи биндинга").pack(side="left")
+        title(top, "Ключи привязки").pack(side="left")
         ghost_button(top, "Закрыть хранилище", self._lock).pack(side="right")
         ghost_button(top, "Сменить пароль", self._change_password).pack(side="right", padx=8)
         if self.app.vault.legacy:
@@ -688,15 +687,23 @@ class ProfilesPage(ctk.CTkScrollableFrame):
     def __init__(self, master, app):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         self.app = app
+        title(self, "Профили связи").pack(anchor="w", pady=(0, theme.PAD))
         for name, desc, values in self.PROFILES:
             frame = card(self)
             frame.pack(fill="x", pady=(0, theme.PAD))
-            h1(frame, name).pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-            muted(frame, desc, wraplength=720, justify="left").pack(
-                anchor="w", padx=theme.PAD)
+            ctk.CTkLabel(frame, text="", image=theme.icon("profile", 26), width=50,
+                         height=50, fg_color=theme.BG_CARD_HOVER, corner_radius=12
+                         ).pack(side="left", padx=theme.PAD)
             accent_button(frame, "Применить",
-                          lambda v=values: self._apply(v), width=160
-                          ).pack(anchor="w", padx=theme.PAD, pady=theme.PAD)
+                          lambda v=values: self._apply(v), width=135
+                          ).pack(side="right", padx=theme.PAD)
+            info = ctk.CTkFrame(frame, fg_color="transparent")
+            info.pack(fill="x", expand=True, pady=24)
+            h1(info, name).pack(anchor="w", pady=(0, 4))
+            description = muted(info, desc, wraplength=510, justify="left")
+            description.pack(anchor="w")
+            info.bind("<Configure>", lambda e, w=description: w.configure(
+                wraplength=min(740, max(340, e.width - 6))))
 
     def _apply(self, values):
         self.app.apply_profile(values)
@@ -707,9 +714,10 @@ class ConsolePage(ctk.CTkFrame):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", pady=(0, 8))
-        h1(top, "Консоль").pack(side="left")
+        title(top, "Консоль").pack(side="left")
         ghost_button(top, "Очистить", self.clear, width=110).pack(side="right")
-        self.text = ctk.CTkTextbox(self, fg_color=theme.BG_INPUT,
+        self.text = ctk.CTkTextbox(self, fg_color=theme.BG_CARD, border_width=1,
+                                   border_color=theme.BORDER, border_spacing=14,
                                    text_color=theme.TEXT, font=theme.FONT_MONO,
                                    corner_radius=theme.CORNER, wrap="none")
         self.text.pack(fill="both", expand=True)

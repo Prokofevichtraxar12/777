@@ -172,6 +172,12 @@ def render(cfg):
     lines = [HEADER]
     lines.append("-DZARNITSA_VAULT_BINDING\n")
     lines.append("-DBINDING_RATE=%d\n" % cfg.get("binding_rate", 50))
+    # Сеансовый слой FHSS/CRC: после коннекта пара пересевает хоппинг и CRC
+    # от случайного session nonce, при обрыве возвращается на UID-рендеву.
+    lines.append("-DZARNITSA_SESSION_LINK\n")
+    # Шифрование полезной нагрузки на сеансовом слое: AES-128-CTR от ключа
+    # из UID+session nonce, включается только при подтверждении обеих сторон.
+    lines.append("-DZARNITSA_AIR_CRYPTO\n")
 
     callsign = cfg.get("callsign", "").strip()
     if callsign:
