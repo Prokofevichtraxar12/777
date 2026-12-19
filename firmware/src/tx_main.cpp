@@ -42,6 +42,8 @@ void sendMAVLinkTelemetryToBackpack(uint8_t *) {}
 #include "TXUSBConnector.h"
 #if defined(ZARNITSA_SLOW_LINK)
 #include "zarnitsa_stats.h"
+#include "zarnitsa_trace.h"
+Zarnitsa::Trace Zarnitsa::trace;
 #if defined(ZN_SNAPSHOT)
 #include "zarnitsa_snapshot.h"
 static_assert(RATE_ZARNITSA_24HZ == 40 && RATE_ZARNITSA_44HZ == 43, "Check Snapshot SYNC layout");
@@ -651,6 +653,16 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
 #endif
 }
 
+#if defined(ZARNITSA_SLOW_LINK)
+static void ICACHE_RAM_ATTR traceSlot(Zarnitsa::TraceKind kind, uint32_t lastRc)
+{
+  if (InBindingMode || firmwareOptions.is_airport) return;
+  Zarnitsa::trace.record(millis(), OtaNonce, ExpressLRS_currAirRate_Modparams->interval,
+                         ExpressLRS_currTlmDenom, kind, FHSSgetCurrChannel(), -128,
+                         lastRc ? Zarnitsa::traceAge((micros() - lastRc) / 1000U) : UINT16_MAX);
+}
+#endif
+
 void ICACHE_RAM_ATTR SendRCdataToRF()
 {
   // Do not send a stale channels packet to the RX if one has not been received from the handset
@@ -672,6 +684,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     }
     else
     {
+#if defined(ZARNITSA_SLOW_LINK)
+      traceSlot(Zarnitsa::noInput, lastRcData);
+#endif
       return;
     }
   }
@@ -865,6 +880,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 
   if (transmittingRadio == SX12XX_Radio_NONE)
   {
+#if defined(ZARNITSA_SLOW_LINK)
+    traceSlot(Zarnitsa::lbt, lastRcData);
+#endif
     // No packet will be sent due to LBT.
     // Defer TXdoneCallback() to prepare for TLM when the IRQ is normally triggered.
     deferExecutionMicros(ExpressLRS_currAirRate_RFperfParams->TOA, Radio.TXdoneCallback);
@@ -884,6 +902,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 #if defined(ZARNITSA_SLOW_LINK)
     if (allowSpam && rateSync)
       rateInFlight = requested; // never commit an LBT-suppressed announcement
+    traceSlot(otaPkt.std.type == PACKET_TYPE_RCDATA ? Zarnitsa::rc :
+              otaPkt.std.type == PACKET_TYPE_SYNC ? Zarnitsa::sync :
+              otaPkt.std.type == PACKET_TYPE_DATA ? Zarnitsa::data : Zarnitsa::control, lastRcData);
 #endif
     Radio.TXnb((uint8_t*)&otaPkt, false, (uint8_t*)&otaPkt, transmittingRadio);
   }
@@ -922,6 +943,11 @@ void ICACHE_RAM_ATTR timerCallback()
     TelemetryRcvPhase = ttrpTransmitting; // consume any reserved downlink exactly once
 #endif
     nonceAdvance();
+#if defined(ZARNITSA_SLOW_LINK)
+    // During a flash write don't access virtual handset methods or SPI.
+    Zarnitsa::trace.record(millis(), OtaNonce, ExpressLRS_currAirRate_Modparams->interval,
+                           ExpressLRS_currTlmDenom, Zarnitsa::saving, 255, -128, UINT16_MAX);
+#endif
     return;
   }
 
@@ -957,6 +983,9 @@ void ICACHE_RAM_ATTR timerCallback()
   // Skip transmitting on this slot
   if (TelemetryRcvPhase == ttrpPreReceiveGap)
   {
+#if defined(ZARNITSA_SLOW_LINK)
+    traceSlot(Zarnitsa::telemetry, handset->GetRCdataLastRecv());
+#endif
     TelemetryRcvPhase = ttrpExpectingTelem;
 #if defined(Regulatory_Domain_EU_CE_2400)
     // Use downlink LQ for LBT success ratio instead for EU/CE reg domain

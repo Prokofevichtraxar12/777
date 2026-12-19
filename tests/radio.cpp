@@ -11,6 +11,8 @@
 #include "../firmware/lib/CONFIG/volatile_binding.h"
 #define RADIO_SNR_SCALE 4 // SX1280.h is not included in the native driver stub
 #include "zarnitsa_profiles.h"
+#include "zarnitsa_trace.h"
+#include <string>
 #endif
 
 static uint32_t nowMs;
@@ -754,9 +756,31 @@ static void testBenchChannels()
     OtaResetChannelDataComplete();
 }
 
+static std::string streamTrace(const Zarnitsa::Trace &log, size_t chunk)
+{
+    Zarnitsa::TraceStream stream(log, "RX");
+    std::string json;
+    uint8_t out[1024];
+    while (auto size = stream(out, chunk, json.size()))
+    {
+        assert(size <= chunk && json.size() < 16000);
+        json.append(reinterpret_cast<char *>(out), size);
+    }
+    return json;
+}
+
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    Trace log = {};
+    assert(streamTrace(log, 1).find("\"events\":[]}") != std::string::npos);
+    for (unsigned i = 0; i <= 256; ++i)
+        log.record(i, uint8_t(i), periodUs(14), 4, rc, 0, -128, traceAge(i));
+    const auto json = streamTrace(log, 1024);
+    assert(json == streamTrace(log, 1) && json == streamTrace(log, 47));
+    assert(json.find("\"total\":257,\"events\":[[1,1,14,4,1,0,-128,1],") != std::string::npos);
+    assert(json.find(",[256,0,14,4,1,0,-128,256]]}") != std::string::npos);
+    assert(traceAge(UINT32_MAX) == 65534 && traceAge(1U - UINT32_MAX) == 2);
     for (unsigned hz : {7, 14, 24, 44})
     {
         const unsigned mixer = mixerPeriod(periodUs(hz), 5000);
