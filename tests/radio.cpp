@@ -22,6 +22,12 @@ constexpr fhss_config_t domain = {"ISM2G4", FREQ_HZ_TO_REG_VAL(2400400000),
                                   FREQ_HZ_TO_REG_VAL(2479400000), 80, 2440000000};
 #endif
 const fhss_config_t *FHSSconfig = &domain;
+const fhss_config_t *FHSSconfigDualBand = nullptr;
+int32_t FreqCorrection;
+uint32_t freq_spread_DualBand;
+uint_fast8_t sync_channel_DualBand;
+uint16_t secondaryBandCount;
+uint8_t FHSSsequence_DualBand[FHSS_SEQUENCE_LEN];
 uint32_t freq_spread = (domain.freq_stop - domain.freq_start) * FREQ_SPREAD_SCALE / (domain.freq_count - 1);
 uint_fast8_t sync_channel = domain.freq_count / 2;
 volatile uint8_t FHSSptr;
@@ -328,6 +334,18 @@ static void testFullDomain()
     assert(rx::poolMask == AUTOTUNE_MASK_FULL && rx::poolMask == tx::poolMask);
     rx::installMap(rx::poolMask);
     tx::installMap(tx::poolMask);
+    // Check the real tuning words passed to the driver, including wrap
+    // at the last hop. The SX1280 command carries only 24 frequency bits.
+    const auto sync = FHSSgetInitialFreq();
+    assert(sync < (1UL << 24));
+    assert(uint32_t(sync * FREQ_STEP) == rx::channelHz(sync_channel));
+    for (unsigned i = 0; i < primaryBandCount; ++i)
+    {
+        const auto reg = FHSSgetNextFreq();
+        assert(reg < (1UL << 24));
+        assert(uint32_t(reg * FREQ_STEP) == rx::channelHz(FHSSgetCurrChannel()));
+    }
+    assert(FHSSptr == 0);
     ChannelData[6] = CRSF_CHANNEL_VALUE_1000; // not controlled by CH7
     for (unsigned channel = 0; channel < domain.freq_count; ++channel)
     {
