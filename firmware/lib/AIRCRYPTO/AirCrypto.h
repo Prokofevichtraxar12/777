@@ -13,8 +13,8 @@
 // completes with the crypto flag agreed by both sides, every non-SYNC packet
 // payload is XORed with an AES-128-CTR keystream:
 //
-//   key  = AES-128-ECB(Kuid, sessionNonce || "ZARNITSA-AIR")
-//          where Kuid = UID[0..5] || UID[0..5] || UID[0..3]
+//   key  = AES-128-ECB(airKey, sessionNonce || "ZARNITSA-AIR")
+//          airKey is 16 bytes stored on the chip. The hop UID is not an input.
 //   IV   = cryptoSlot (32-bit LE) || ivEpoch (8-bit), zero-padded.
 //          cryptoSlot = 0 at the session apply slot and tracks every OtaNonce
 //          delta on both sides; ivEpoch bumps on every backwards delta (rate
@@ -28,11 +28,9 @@
 // rendezvous and negotiates a fresh session (the board is never bricked by
 // a crypto mismatch; WiFi/UART recovery is untouched).
 //
-// Threat model: the key derives from the 48-bit bind UID, so this closes the
-// link to passive observers without the UID. An attacker who recovers the
-// full UID (flash dump, wideband FHSS analysis) derives every session key.
-// SYNC packets stay plaintext (they are the nonce/counter resync beacon), so
-// UID[4..5] in SYNC still link a pair across sessions.
+// The hop UID still selects the FHSS sequence and is partly visible in SYNC.
+// It does not derive the session key. With no air key stored, SessionStart
+// stays inactive and the receiver does not forward channels.
 
 #include "OTA.h"
 
@@ -43,6 +41,8 @@
 // may still send in the apply tick would reuse IV 0; alternateFirstIv marks
 // that single packet with a reserved IV byte instead (the peer drops it: it
 // has not applied yet, so the IV choice only matters for recorded traffic).
+void ICACHE_RAM_ATTR AirCrypto_SetKey(const uint8_t airKey[16]);
+bool ICACHE_RAM_ATTR AirCrypto_HasKey();
 void ICACHE_RAM_ATTR AirCrypto_SessionStart(uint32_t sessionNonce, uint8_t atNonce, bool alternateFirstIv);
 void ICACHE_RAM_ATTR AirCrypto_SessionStop();
 
@@ -61,7 +61,7 @@ bool ICACHE_RAM_ATTR AirCrypto_IsActive();
 uint16_t ICACHE_RAM_ATTR OtaCrcSlotValidator();
 
 // Pure helpers, exposed for unit tests
-void ICACHE_RAM_ATTR AirCrypto_DeriveKey(const uint8_t uid[6], uint32_t sessionNonce, uint8_t keyOut[16]);
+void ICACHE_RAM_ATTR AirCrypto_DeriveKey(const uint8_t airKey[16], uint32_t sessionNonce, uint8_t keyOut[16]);
 void ICACHE_RAM_ATTR AirCrypto_Aes128EncryptBlock(const uint8_t keySchedule[176], const uint8_t in[16], uint8_t out[16]);
 void ICACHE_RAM_ATTR AirCrypto_KeySchedule(const uint8_t key[16], uint8_t scheduleOut[176]);
 

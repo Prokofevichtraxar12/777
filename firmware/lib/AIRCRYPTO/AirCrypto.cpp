@@ -37,6 +37,8 @@ static uint8_t sbox[256] = {
 static uint8_t rcon[10] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36 };
 
 static uint8_t roundKeys[176];
+static uint8_t airKey[16];
+static bool keyReady;
 
 static uint32_t cryptoSlot;   // slots since the session apply, tracks OtaNonce deltas
 static uint8_t lastNonce;     // OtaNonce anchor for delta tracking
@@ -111,31 +113,57 @@ void ICACHE_RAM_ATTR AirCrypto_Aes128EncryptBlock(const uint8_t keySchedule[176]
     memcpy(out, state, 16);
 }
 
-void ICACHE_RAM_ATTR AirCrypto_DeriveKey(const uint8_t uid[6], uint32_t sessionNonce, uint8_t keyOut[16])
+void ICACHE_RAM_ATTR AirCrypto_SetKey(const uint8_t key[16])
 {
-    uint8_t kuid[16];
-    memcpy(kuid, uid, 6);
-    memcpy(kuid + 6, uid, 6);
-    memcpy(kuid + 12, uid, 4);
+    AirCrypto_SessionStop();
+    keyReady = false;
+    memset(airKey, 0, sizeof(airKey));
+    if (!key)
+    {
+        return;
+    }
+    for (int i = 0; i < 16; i++)
+    {
+        if (key[i] != 0)
+        {
+            keyReady = true;
+            break;
+        }
+    }
+    if (keyReady)
+    {
+        memcpy(airKey, key, sizeof(airKey));
+    }
+}
 
-    // "ZARNITSA-AIR" is exactly 12 bytes
+bool ICACHE_RAM_ATTR AirCrypto_HasKey()
+{
+    return keyReady;
+}
+
+void ICACHE_RAM_ATTR AirCrypto_DeriveKey(const uint8_t material[16], uint32_t sessionNonce, uint8_t keyOut[16])
+{
+    // "ZARNITSA-AIR" is exactly 12 bytes. The hop UID is not mixed in.
     uint8_t block[16] = {
         (uint8_t)sessionNonce, (uint8_t)(sessionNonce >> 8),
         (uint8_t)(sessionNonce >> 16), (uint8_t)(sessionNonce >> 24),
         'Z', 'A', 'R', 'N', 'I', 'T', 'S', 'A', '-', 'A', 'I', 'R'
     };
 
-    uint8_t kuidSchedule[176];
-    AirCrypto_KeySchedule(kuid, kuidSchedule);
-    AirCrypto_Aes128EncryptBlock(kuidSchedule, block, keyOut);
-    memset(kuid, 0, sizeof(kuid));
-    memset(kuidSchedule, 0, sizeof(kuidSchedule));
+    uint8_t schedule[176];
+    AirCrypto_KeySchedule(material, schedule);
+    AirCrypto_Aes128EncryptBlock(schedule, block, keyOut);
+    memset(schedule, 0, sizeof(schedule));
 }
 
 void ICACHE_RAM_ATTR AirCrypto_SessionStart(uint32_t sessionNonce, uint8_t atNonce, bool alternateFirstIv)
 {
+    if (!keyReady)
+    {
+        return;
+    }
     uint8_t key[16];
-    AirCrypto_DeriveKey(UID, sessionNonce, key);
+    AirCrypto_DeriveKey(airKey, sessionNonce, key);
     AirCrypto_KeySchedule(key, roundKeys);
     memset(key, 0, sizeof(key));
     cryptoSlot = 0;

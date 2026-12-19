@@ -226,6 +226,8 @@ class FirmwareTest(unittest.TestCase):
             opts = json.loads(image[offset:offset + 512].rstrip(b"\0"))
             self.assertNotIn("zarnitsa-mask", opts)
             self.assertTrue(opts["uid-obf"])
+            self.assertNotIn("air-key", opts)
+            self.assertNotIn(b"air-key", image)
             self.assertEqual(bytes(u ^ m for u, m in zip(opts["uid"], MASK)), UID)
 
     def test_nano_profiles_cannot_be_interchanged(self):

@@ -69,6 +69,8 @@ inline void redact(JsonDocument &options)
     options.remove("uid-obf");
     options.remove("uid-salt");
     options.remove("wifi-password");
+    options.remove("air-key");
+    options.remove("wifi-ap");
 }
 
 // Preserve an omitted or empty field. Explicit 4–6 byte values are right-aligned,

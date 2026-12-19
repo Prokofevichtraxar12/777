@@ -31,6 +31,8 @@
 #include "hwTimer.h"
 #include "logging.h"
 #include "options.h"
+#include "AirSecret.h"
+#include <string.h>
 #if defined(ZARNITSA_SLOW_LINK)
 #include "zarnitsa_trace.h"
 #endif
@@ -265,11 +267,52 @@ static bool persistOptions(const JsonDocument &options)
     && serializeJson(options, encoded) == length && storePrivateOptions(encoded);
 }
 
+static const char *applyAirSecret(JsonVariant &json)
+{
+  bool hasAirKey = json["air-key"].is<JsonArray>();
+  bool hasWifiAp = !json["wifi-ap"].isNull();
+  uint8_t airKey[16] = {};
+  const char *wifiAp = nullptr;
+  if (hasAirKey)
+  {
+    JsonArray bytes = json["air-key"];
+    if (bytes.size() != 16)
+      return "Air key must be 16 bytes";
+    uint8_t index = 0;
+    for (JsonVariantConst item : bytes)
+    {
+      if (!item.is<uint8_t>())
+        return "Air key must be 16 bytes";
+      airKey[index++] = item.as<uint8_t>();
+    }
+  }
+  if (hasWifiAp)
+  {
+    wifiAp = json["wifi-ap"] | "";
+    const size_t length = strlen(wifiAp);
+    if (length != 0 && (length < 8 || length > 32))
+      return "Wi-Fi password must be 8 to 32 characters";
+    if (hasAirKey && length == 16 && memcmp(wifiAp, airKey, 16) == 0)
+      return "Wi-Fi password matches the air key";
+  }
+  if (hasAirKey && !AirSecret_SetKey(airKey))
+    return "Air key matches the Wi-Fi password";
+  if (hasWifiAp && !AirSecret_SetWifi(wifiAp))
+    return "Wi-Fi password matches the air key";
+  return nullptr;
+}
+
 static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
 {
   if (!json["flash-discriminator"].is<uint32_t>() ||
       firmwareOptions.flash_discriminator != json["flash-discriminator"].as<uint32_t>()) {
     request->send(409, "text/plain", "Mismatched device identifier, refresh the page and try again.");
+    return;
+  }
+
+  if (const char *error = applyAirSecret(json))
+  {
+    request->send(400, "text/plain", error);
     return;
   }
 
@@ -728,6 +771,11 @@ static void UpdateConfiguration(AsyncWebServerRequest *request, JsonVariant &jso
   if (json["vbind"].is<uint8_t>())
     config.SetBindStorage((rx_config_bindstorage_t)json["vbind"].as<uint8_t>());
   JsonUidToConfig(json);
+  if (const char *error = applyAirSecret(json))
+  {
+    request->send(400, "text/plain", error);
+    return;
+  }
 
   JsonArray pwm = json["pwm"].as<JsonArray>();
   for(uint32_t channel = 0 ; channel < pwm.size() ; channel++)
@@ -1358,7 +1406,10 @@ static void HandleWebUpdate()
         WiFi.setTxPower(WIFI_POWER_19_5dBm);
         #endif
         WiFi.softAPConfig(ipAddress, ipAddress, netMsk);
-        WiFi.softAP(wifi_ap_ssid, wifi_ap_password);
+        if (wifi_ap_password[0])
+            WiFi.softAP(wifi_ap_ssid, wifi_ap_password);
+        else
+            WiFi.softAP(wifi_ap_ssid);
         startServices();
         break;
       case WIFI_STA:

@@ -15,12 +15,17 @@ bool InBindingMode = false;
 uint32_t sessionlink_test_entropy = 0xDEADBEEF;
 
 static const uint8_t testUid[6] = { 0, 0, 0x11, 0x22, 0x33, 0x44 };
+static const uint8_t testAir[16] = {
+    0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe,
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef
+};
 
 static void radioApplyNoop(uint32_t, uint16_t) {}
 
 void setUp(void)
 {
     memcpy(UID, testUid, sizeof(testUid));
+    AirCrypto_SetKey(testAir);
     connectionState = disconnected;
     InBindingMode = false;
     firmwareOptions.is_airport = false;
@@ -50,19 +55,38 @@ void test_aes128_fips197(void)
     TEST_ASSERT_EQUAL_UINT8_ARRAY(expect, out, 16);
 }
 
-// Independently computed (pycryptodome) KDF vector for the test UID
+// AES-ECB(testAir, nonce || "ZARNITSA-AIR"). The hop UID is not an input.
 void test_derive_key_vector(void)
 {
-    const uint8_t expect[16] = { 0x2a, 0xac, 0xb5, 0x06, 0x57, 0xf5, 0xea, 0x06,
-                                 0xa0, 0x23, 0x85, 0x03, 0x4d, 0xb3, 0x87, 0xec };
+    const uint8_t expect[16] = { 0x64, 0x4d, 0x4c, 0xbe, 0x1d, 0x89, 0x2e, 0xad,
+                                 0x12, 0xf1, 0xf0, 0xf5, 0x99, 0xe8, 0x9d, 0x53 };
     uint8_t key[16];
-    AirCrypto_DeriveKey(testUid, 0x12345678, key);
+    AirCrypto_DeriveKey(testAir, 0x12345678, key);
     TEST_ASSERT_EQUAL_UINT8_ARRAY(expect, key, 16);
 
-    // A different session nonce must give an unrelated key
     uint8_t other[16];
-    AirCrypto_DeriveKey(testUid, 0x12345679, other);
+    AirCrypto_DeriveKey(testAir, 0x12345679, other);
     TEST_ASSERT_NOT_EQUAL(0, memcmp(key, other, 16));
+
+    uint8_t changed[16];
+    memcpy(changed, testAir, sizeof(changed));
+    changed[0] ^= 0x01;
+    AirCrypto_DeriveKey(changed, 0x12345678, other);
+    TEST_ASSERT_NOT_EQUAL(0, memcmp(key, other, 16));
+
+    UID[2] ^= 0xff;
+    AirCrypto_DeriveKey(testAir, 0x12345678, other);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY(key, other, 16);
+    UID[2] ^= 0xff;
+}
+
+void test_empty_air_key_does_not_start(void)
+{
+    const uint8_t empty[16] = {};
+    AirCrypto_SetKey(empty);
+    AirCrypto_SessionStart(0x12345678, 10, false);
+    TEST_ASSERT_FALSE(AirCrypto_IsActive());
+    TEST_ASSERT_FALSE(AirCrypto_HasKey());
 }
 
 void test_session_start_activates_and_stop_clears(void)
@@ -77,8 +101,8 @@ void test_session_start_activates_and_stop_clears(void)
 // The CTR keystream must match the independently computed block for slot 42
 void test_crypt_packet_uses_slot_counter(void)
 {
-    const uint8_t expectStream[16] = { 0xba, 0xd2, 0x22, 0xdc, 0xe1, 0x32, 0xa6, 0xbb,
-                                       0x98, 0xcf, 0x5e, 0xc4, 0x30, 0x83, 0xc2, 0xd3 };
+    const uint8_t expectStream[16] = { 0x23, 0xa5, 0x6a, 0x9f, 0xf0, 0xce, 0xcd, 0x96,
+                                       0x15, 0xe6, 0xd4, 0x7b, 0x3c, 0x96, 0x44, 0x36 };
     AirCrypto_SessionStart(0x12345678, 0, false);
     for (uint8_t n = 1; n <= 42; n++)
         AirCrypto_NonceSync(n); // cryptoSlot = 42
@@ -385,6 +409,7 @@ int main(int argc, char **argv)
     UNITY_BEGIN();
     RUN_TEST(test_aes128_fips197);
     RUN_TEST(test_derive_key_vector);
+    RUN_TEST(test_empty_air_key_does_not_start);
     RUN_TEST(test_session_start_activates_and_stop_clears);
     RUN_TEST(test_crypt_packet_uses_slot_counter);
     RUN_TEST(test_crypt_packet_full_res_length);
