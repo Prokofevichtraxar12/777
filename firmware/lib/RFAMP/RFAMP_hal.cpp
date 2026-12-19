@@ -93,6 +93,10 @@ void RFAMP_hal::init()
 
 void ICACHE_RAM_ATTR RFAMP_hal::TXenable(SX12XX_Radio_Number_t radioNumber)
 {
+#if defined(ZN_SINGLE_TX)
+    // Only the first PA exists, whether CCA returned Radio_1 or Radio_All.
+    radioNumber = SX12XX_Radio_1;
+#endif
 #if defined(PLATFORM_ESP32_C3)
     if (radioNumber == SX12XX_Radio_All)
     {

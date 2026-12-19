@@ -36,6 +36,7 @@ static struct {
 
 int main()
 {
+    assert(ZarnitsaBindMod.radio_type == RadioBandMod::LORA_2G4);
     FHSSrandomiseFHSSsequence(123);
     FHSStelemetryBaseActive = true;
     FHSStelemetryChannel[sync_channel] = 12;
@@ -43,6 +44,7 @@ int main()
     for (uint8_t i = 0; i < RATE_MAX; ++i)
     {
         auto *mode = get_elrs_airRateConfig(i);
+        assert(mode->radio_type == RadioBandMod::LORA_2G4);
         uint8_t decoded;
         assert(enumRatetoIndex(mode->enum_rate, decoded) && decoded == i);
         assert(get_elrs_HandsetRate_max(i, 5000) == i);
@@ -70,7 +72,8 @@ int main()
         assert(LbtChannelIsClear(SX12XX_Radio_1) == SX12XX_Radio_NONE);
         assert(nowUs - start == delays[i]);
         sample = cutoff - 1;
-        assert(LbtChannelIsClear(SX12XX_Radio_1) == SX12XX_Radio_1);
+        assert(LbtChannelIsClear(SX12XX_Radio_All) == SX12XX_Radio_1);
+        assert(LbtChannelIsClear(SX12XX_Radio_NONE) == SX12XX_Radio_NONE);
         assert(nowUs - start == delays[i]);
     }
     puts("Five RF modes: handset limits, CE listen time and bandwidth-dependent thresholds passed");

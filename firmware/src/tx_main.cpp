@@ -1899,7 +1899,7 @@ static void checkSendLinkStatsToHandset(uint32_t now)
   }
 }
 
-#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X) && !defined(ZARNITSA_SLOW_LINK)
 // Follow a session reseed on the radio: in FLRC modes the hardware sync word
 // and CRC seed are derived from the active layer seed, so they must be
 // reprogrammed whenever the layer switches. LoRa modes have neither.
@@ -1928,7 +1928,7 @@ void setup()
 #if defined(AUTO_TUNE)
     AutoTune_Init();
 #endif
-#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X)
+#if defined(ZARNITSA_SESSION_LINK) && defined(RADIO_SX128X) && !defined(ZARNITSA_SLOW_LINK)
     SessionLink_SetRadioApplyCallback(&sessionLinkRadioApply);
 #endif
 #if defined(RELAY)

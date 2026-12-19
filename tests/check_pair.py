@@ -67,7 +67,8 @@ def check(board, image, private=False, grid=96):
     layout = json.loads((HW / role / targets["layout_file"]).read_text(encoding="utf-8"))
     layout.update(targets.get("overlay", {}))
     if role == "TX":
-        assert layout.get("radio_nss_2", -1) == -1, "Single-radio build needs a single SX1280 layout"
+        for pin in ("radio_nss_2", "radio_busy_2", "radio_dio1_2", "power_txen_2", "power_rxen_2"):
+            assert layout.get(pin, -1) == -1, f"Single-radio build cannot use {pin}"
     assert json.loads(image[end + 656:end + 2704].rstrip(b"\0")) == layout
     if "logo_file" in targets:
         logo = (HW / "logo" / targets["logo_file"]).read_bytes()

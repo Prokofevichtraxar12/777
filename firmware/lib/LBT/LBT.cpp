@@ -168,19 +168,8 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
     return radioNumber;
   }
 
-  // Read rssi after waiting the minimum RSSI valid delay.
-  // If this function is called long enough after RX enable,
-  // this will always be ok on first try as is the case for TX.
-
-  // TODO: Better way than busypolling this for RX?
-  // this loop should only run for RX, where listen before talk RX is started right after FHSS hop
-  // so there is no dead-time to run RX before telemetry TX is supposed to happen.
-  // if flipping the logic, so telemetry TX happens right before FHSS hop, then TX-side ends up with polling here instead?
-  // Maybe it could be skipped if there was only TX of telemetry happening when FHSShop does not happen.
-  // Then RX for LBT could stay enabled from last received packet, and RSSI would be valid instantly.
-  // But for now, FHSShops and telemetry rates does not divide evenly, so telemetry will some times happen
-  // right after FHSS and we need wait here.
-
+  // RX can reply immediately after a hop. TX can also arrive here just
+  // after returning from a missed downlink on a different carrier.
   const uint32_t elapsed = micros() - rxStartTime;
   if(elapsed < validRSSIdelayUs)
   {
@@ -188,7 +177,6 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
   }
 
   int8_t rssiInst1 = -128;
-  int8_t rssiInst2 = -128;
   SX12XX_Radio_Number_t clearChannelsMask = SX12XX_Radio_NONE;
   int8_t rssiCutOff = PowerEnumToLBTLimit(POWERMGNT::currPower(), ExpressLRS_currAirRate_Modparams->radio_type);
 #if defined(ZARNITSA_SLOW_LINK)
@@ -216,6 +204,8 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
     }
   }
 
+#if !defined(ZN_SINGLE_TX)
+  int8_t rssiInst2 = -128;
   if (isDualRadio() && radioNumber & SX12XX_Radio_2)
   {
     rssiInst2 = Radio.GetRssiInst(SX12XX_Radio_2);
@@ -225,12 +215,7 @@ SX12XX_Radio_Number_t ICACHE_RAM_ATTR LbtChannelIsClear(SX12XX_Radio_Number_t ra
         clearChannelsMask |= SX12XX_Radio_2;
     }
   }
-
-  // Useful to debug if and how long the rssi wait is, and rssi threshold rssiCutOff
-  // if (clearChannelsMask != radioNumber)
-  // {
-  //   DBGLN("wait: %d, cutoff: %d, rssi: %d %d %d, %s", validRSSIdelayUs - elapsed, rssiCutOff, rssiInst1, rssiInst2, clearChannelsMask, clearChannelsMask ? "clear" : "in use");
-  // }
+#endif
 
   if(clearChannelsMask)
   {
