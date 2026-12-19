@@ -20,7 +20,7 @@ from cryptography.exceptions import InvalidTag
 
 import config_gen
 from devices import TRANSMITTERS, RECEIVERS
-from diagnostics import radio_settings
+from diagnostics import build_expectation, radio_settings
 from vault import Vault, VaultLocked
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +37,9 @@ PHRASE = "synthetic-test-phrase"
 PASSWORD = "testing password only"
 UID = bytes.fromhex(config_gen.binding_id(PHRASE))
 MASK = [1, 2, 3, 4, 5, 6]
+EXPECTED = build_expectation({})
+SETTINGS, DIGEST = pair_check.unpack_expectation(EXPECTED)
+TABLES = pair_check.BIND[50] + pair_check.RATE_TABLE + pair_check.grid_table(96)
 
 
 def generic_image(board, tables=b"", bare_name=None, **options):
@@ -81,13 +84,11 @@ class FirmwareTest(unittest.TestCase):
         # board layouts, sealing and local preflight without invoking PlatformIO.
         build = cli["build"]
         run = cli["run"]
-        settings = radio_settings({})
-        tables = pair_check.BIND[50] + pair_check.RATE_TABLE + pair_check.grid_table(96)
         keys = {name: os.urandom(32) for name in PRESETS}
         for name, board in PRESETS.items():
             lua_name = "Test_1" if name in TRANSMITTERS else "Unified"
-            folder, path = self.prepare(name, tables=tables, bare_name=lua_name,
-                                        **{"zn-link": [4, 96, *settings, "abcdef"]})
+            folder, path = self.prepare(name, tables=TABLES, bare_name=lua_name,
+                                        **{"zn-link": [4, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
 
             def run_without_compiler(cmd, **kwargs):
                 if cmd[0] == "stub":
@@ -111,19 +112,21 @@ class FirmwareTest(unittest.TestCase):
             for tx in TRANSMITTERS:
                 for rx in RECEIVERS:
                     with self.subTest(tx=tx, rx=rx):
-                        pair_check.verify_pair(tx, rx, PRESETS, self.out, keys[tx] + keys[rx], settings)
+                        pair_check.verify_pair(tx, rx, PRESETS, self.out, keys[tx] + keys[rx],
+                                               (SETTINGS, DIGEST))
 
     def test_preflight_checks_both_containers_without_flash_or_plaintext(self):
         script = self.root / "flasher" / "milflasher.py"
         for name in ("milflasher.py", "private_firmware.py", "pair_check.py"):
             shutil.copy(FLASHER / name, script.parent)
-        settings = [17, 2100, 2700, 0, 0, 0, 0, 44, 0, 0, 0, 2]
+        cfg = dict(binding_rate=44, fast_mask=2)
+        settings, digest = pair_check.unpack_expectation(build_expectation(cfg))
         tables = pair_check.BIND[44] + pair_check.RATE_TABLE + pair_check.grid_table(96)
         keys = {"micro1w": self.key, "bf_nano": os.urandom(32)}
 
         def image(name, version="abcdef", data=tables, bind=44, fast=2, revision=4):
             link = [revision, 96, *settings[:7], bind, *settings[8:11], fast, version]
-            folder, path = self.prepare(name, tables=data, **{"zn-link": link})
+            folder, path = self.prepare(name, tables=data, **{"zn-link": link, "zn-config": digest})
             private.seal(path, PRESETS[name], folder, keys[name], UID)
 
         def verify(code, material):
@@ -134,13 +137,17 @@ class FirmwareTest(unittest.TestCase):
             self.assertEqual(result.stdout + result.stderr, b"")
             self.assertFalse(list(self.out.glob("*.bin")))
 
-        material = b"".join(keys.values()) + struct.pack("<12H", *settings)
+        material = b"".join(keys.values()) + build_expectation(cfg)
         image("micro1w")
         verify(3, material)  # missing receiver
         image("bf_nano")
         verify(0, material)
         verify(3, os.urandom(32) + material[32:])
-        verify(4, material[:-1] + b"\1")  # changed saved config
+        for changes in (dict(callsign="Other"), dict(disconnect_sec=30), dict(relay_enabled=True),
+                        dict(txpower_enabled=True, txpower_p1=10, txpower_p2=25)):
+            changed = dict(cfg, **changes)
+            self.assertEqual(settings, radio_settings(changed))
+            verify(4, material[:64] + build_expectation(changed))
         image("bf_nano", fast=1)
         verify(4, material)
         image("bf_nano", version="older")
@@ -157,13 +164,14 @@ class FirmwareTest(unittest.TestCase):
 
     def test_seal_subprocess_and_images(self):
         script = self.root / "flasher" / "milflasher.py"
-        for name in ("milflasher.py", "private_firmware.py"):
+        for name in ("milflasher.py", "private_firmware.py", "pair_check.py"):
             shutil.copy(FLASHER / name, script.parent)
         for preset, board in PRESETS.items():
-            folder, path = self.prepare(preset)
+            folder, path = self.prepare(preset, tables=TABLES,
+                                        **{"zn-link": [4, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
             original = (folder / "firmware.bin").read_bytes()
             result = subprocess.run([sys.executable, str(script), "seal", preset],
-                                    input=self.key + UID, capture_output=True,
+                                    input=self.key + UID + EXPECTED, capture_output=True,
                                     env=dict(os.environ, PYTHONPATH=str(TOOLS)))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout + result.stderr, b"")
@@ -173,6 +181,11 @@ class FirmwareTest(unittest.TestCase):
             if os.name == "posix":
                 self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             encrypted = path.read_bytes()
+            result = subprocess.run([sys.executable, str(script), "seal", preset],
+                                    input=self.key + UID + build_expectation(dict(disconnect_sec=45)),
+                                    capture_output=True, env=dict(os.environ, PYTHONPATH=str(TOOLS)))
+            self.assertEqual(result.returncode, 4)
+            self.assertEqual(path.read_bytes(), encrypted)
             private.seal(path, board, folder, self.key, UID)
             start = len(private.MAGIC)
             self.assertNotEqual(encrypted[start:start + 12], path.read_bytes()[start:start + 12])
@@ -236,13 +249,39 @@ class FirmwareTest(unittest.TestCase):
         for material, data in cases:
             path.write_bytes(data)
             args = SimpleNamespace(action="flash-private", preset="tx12", wifi=False)
-            with (patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(material))),
+            with (patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(material + EXPECTED))),
                   patch.object(private, "_uart") as uart, patch.object(private, "_wifi") as wifi,
                   self.assertRaises(SystemExit) as error):
                 private.process(args, board, folder, self.out, cli["uart_args"])
             self.assertEqual(error.exception.code, 3)
             uart.assert_not_called()
             wifi.assert_not_called()
+
+    def test_standalone_write_checks_current_image_before_any_io(self):
+        board = PRESETS["tx12"]
+        for revision, digest, expected, code in (
+            (3, DIGEST, EXPECTED, 4), (4, None, EXPECTED, 4),
+            (4, DIGEST, build_expectation(dict(binding_rate=44)), 4),
+            (4, DIGEST, build_expectation(dict(relay_enabled=True)), 4),
+            (4, DIGEST, b"", 2), (4, DIGEST, EXPECTED, 0),
+        ):
+            folder, path = self.prepare("tx12", tables=TABLES,
+                                        **{"zn-link": [revision, 96, *SETTINGS, "abcdef"], "zn-config": digest})
+            private.seal(path, board, folder, self.key, UID)
+            for wireless in (False, True):
+                args = SimpleNamespace(action="flash-private", preset="tx12", wifi=wireless,
+                                       address="10.0.0.1")
+                with (self.subTest(revision=revision, code=code, wireless=wireless),
+                      patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(self.key + expected))),
+                      patch.object(private, "_uart") as uart, patch.object(private, "_wifi") as wifi):
+                    if code:
+                        with self.assertRaises(SystemExit) as error:
+                            private.process(args, board, folder, self.out, cli["uart_args"])
+                        self.assertEqual(error.exception.code, code)
+                    else:
+                        private.process(args, board, folder, self.out, cli["uart_args"])
+                    self.assertEqual(uart.call_count, int(not code and not wireless))
+                    self.assertEqual(wifi.call_count, int(not code and wireless))
 
     def test_reject_bad_generic_or_failed_commit(self):
         folder, path = self.prepare("tx12")

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "firmware/python"))
 import config_gen
-from diagnostics import radio_settings
+from diagnostics import build_expectation, radio_settings
 
 
 class BuildEnv(dict):
@@ -23,7 +23,7 @@ class BuildEnv(dict):
         return False
 
 
-def build_flags(profile, extra="", *, metadata=False, native=False, rx=False):
+def build_flags(profile, extra="", *, metadata=False, native=False, rx=False, options=False):
     """Run the real PlatformIO flag parser against the shipped defaults."""
     env = BuildEnv(PIOENV="Unified_ESP32_2400_TX_via_UART", BUILD_FLAGS=["-DZARNITSA_RATES"])
     if native:
@@ -33,11 +33,13 @@ def build_flags(profile, extra="", *, metadata=False, native=False, rx=False):
     with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
         os.symlink(ROOT / "firmware/user_defines.txt", "user_defines.txt")
         overrides = config_gen.render(profile) if profile is not None else ""
-        Path("super_defines.txt").write_text(overrides + extra, encoding="utf-8")
+        Path("super_defines.txt").write_text(overrides + extra, encoding="utf-8", newline="\n")
         with contextlib.redirect_stdout(io.StringIO()), patch("elrs_helpers.get_git_version",
                 return_value={"sha": "000000", "version": "test"}):
             runpy.run_path(str(ROOT / "firmware/python/build_flags.py"),
                            init_globals={"Import": lambda name: None, "env": env})
+    if options:
+        return env["OPTIONS_JSON"]
     return env["OPTIONS_JSON"]["zn-link"] if metadata else env["BUILD_FLAGS"]
 
 
@@ -83,6 +85,20 @@ class ConfigTest(unittest.TestCase):
             with self.subTest(profile=profile, grid=grid):
                 self.assertEqual(build_flags(profile, extra, metadata=True),
                                  [4, grid, *radio_settings(profile or {}), "000000"])
+
+    def test_generic_build_tracks_the_public_profile_for_both_roles(self):
+        cfg = dict(self.profile, relay_enabled=True, txpower_enabled=True, txpower_p1=10, txpower_p2=-25)
+        expected = build_expectation(cfg)
+        self.assertEqual(expected, build_expectation(dict(cfg, binding_label="new", binding_phrase="different")))
+        with patch.dict(os.environ, ZARNITSA_GENERIC_BUILD="1"):
+            for rx in (False, True):
+                opts = build_flags(cfg, rx=rx, options=True)
+                self.assertEqual(opts["zn-config"], expected[-32:].hex())
+                self.assertNotIn("zn-config", build_flags(None, rx=rx, options=True))
+                windows = config_gen.render(cfg).replace("\n", "\r\n")
+                self.assertEqual(opts["zn-config"], build_flags(None, windows, rx=rx, options=True)["zn-config"])
+                self.assertNotEqual(opts["zn-config"], build_flags(cfg, "-DTX_POWER=\"8,10,25\"",
+                                                                   rx=rx, options=True)["zn-config"])
 
     def test_pair_binding_rate_independent_of_autotune(self):
         for hz in (7, 14, 24, 44, 50):

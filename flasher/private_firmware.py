@@ -15,6 +15,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from UnifiedConfiguration import findFirmwareEnd
+from pair_check import EXPECTATION, profile, unpack_expectation
 
 MAGIC = b"ZNFW\x01"
 MAX_SIZE = 8 * 1024 * 1024
@@ -60,12 +61,14 @@ def _aad(board):
     return MAGIC + board["target"].encode()
 
 
-def seal(path, board, build_dir, key, uid):
+def seal(path, board, build_dir, key, uid, expected=None):
     parts = []
     for name in _names(board):
         data = _read(build_dir / name)
         if name == "firmware.bin":
             data = _personalize(data, board, uid)
+            if expected is not None:
+                profile(board, data, expected)
         parts.extend((struct.pack(">I", len(data)), data))
     nonce = os.urandom(12)
     ciphertext = AESGCM(key).encrypt(nonce, b"".join(parts), _aad(board))
@@ -157,16 +160,27 @@ def _wifi(address, board, image):
 def process(args, board, build_dir, out_dir, uart_args):
     path = Path(out_dir) / (args.preset + ".znfw")
     sealing = args.action == "seal"
-    material = sys.stdin.buffer.read(39)
-    if len(material) != (38 if sealing else 32):
+    prefix = 38 if sealing else 32
+    material = sys.stdin.buffer.read(prefix + EXPECTATION.size + 1)
+    if len(material) != prefix + EXPECTATION.size:
         raise SystemExit(2)
+    expected = unpack_expectation(material[prefix:])
     if sealing:
-        seal(path, board, Path(build_dir), material[:32], material[32:])
+        try:
+            seal(path, board, Path(build_dir), material[:32], material[32:38], expected)
+        except (ValueError, TypeError, KeyError, struct.error):
+            raise SystemExit(4) from None
         return
     try:
-        files = unseal(path, board, material)
-    except (InvalidTag, OSError, ValueError):
+        files = unseal(path, board, material[:32])
+    except (InvalidTag, OSError, ValueError, struct.error):
         raise SystemExit(3) from None
+    # Validate the actual bytes we are about to send, including on standalone
+    # writes and when a file has changed since a successful pair preflight.
+    try:
+        profile(board, files["firmware.bin"], expected)
+    except (ValueError, TypeError, KeyError, struct.error):
+        raise SystemExit(4) from None
     if args.wifi:
         _wifi(args.address, board, files["firmware.bin"])
     else:

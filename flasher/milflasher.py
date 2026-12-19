@@ -256,16 +256,15 @@ def main():
         from pathlib import Path
         from cryptography.exceptions import InvalidTag
         sys.path.insert(0, os.path.join(FIRMWARE_DIR, 'python'))
-        from pair_check import verify_pair
+        from pair_check import EXPECTATION, unpack_expectation, verify_pair
         if not args.receiver:
             parser.error('укажите --receiver')
-        settings = struct.Struct("<12H")
-        material = sys.stdin.buffer.read(64 + settings.size + 1)
-        if len(material) != 64 + settings.size:
+        material = sys.stdin.buffer.read(64 + EXPECTATION.size + 1)
+        if len(material) != 64 + EXPECTATION.size:
             raise SystemExit(2)
         try:
             verify_pair(args.preset, args.receiver, PRESETS, Path(OUT_DIR),
-                        material[:64], list(settings.unpack(material[64:])))
+                        material[:64], unpack_expectation(material[64:]))
         except (OSError, InvalidTag):
             raise SystemExit(3) from None
         except (ValueError, TypeError, KeyError, struct.error):

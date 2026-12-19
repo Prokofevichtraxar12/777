@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import backend
 import config_gen
+from diagnostics import build_expectation
 from vault import Vault, VaultError, VaultLocked
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -298,10 +299,11 @@ class OfflineTest(unittest.TestCase):
             for _ in range(7):
                 app._step_done(True, "ok")
             self.assertEqual([call.args for call in app.runner.seal.call_args_list], [
-                (p, self.vault.firmware_key(label, p), bytes.fromhex(config_gen.binding_id(phrase)))
+                (p, self.vault.firmware_key(label, p), bytes.fromhex(config_gen.binding_id(phrase)),
+                 build_expectation(app.cfg))
                 for p in ("tx12", "sb_nano")])
             app.runner.flash_wifi.assert_called_once_with(
-                "sb_nano", self.vault.firmware_key(label, "sb_nano"), "10.0.0.1")
+                "sb_nano", self.vault.firmware_key(label, "sb_nano"), "10.0.0.1", build_expectation(app.cfg))
             with patch("pages.messagebox.askyesno", return_value=False):
                 page._delete(1)
             self.assertEqual(len(app.vault.keys()), 2)
@@ -378,14 +380,15 @@ class OfflineTest(unittest.TestCase):
             app.runner.build.assert_called_once_with("tx12")
             app._step_done(True, "built")
             app.runner.seal.assert_called_once_with("tx12", app.vault.firmware_key("example", "tx12"),
-                                                    bytes.fromhex(config_gen.binding_id(PHRASE)))
+                                                    bytes.fromhex(config_gen.binding_id(PHRASE)),
+                                                    build_expectation(app.cfg))
             app._step_done(True, "sealed")
             app.runner.build.assert_called_with("bf_nano")
             app._step_done(True, "built")
             app._step_done(True, "sealed")
             app.runner.verify_pair.assert_called_once_with(
                 "tx12", "bf_nano", app.vault.firmware_key("example", "tx12") +
-                app.vault.firmware_key("example", "bf_nano"), [17, 2100, 2700, 0, 0, 0, 0, 44, 0, 0, 0, 2])
+                app.vault.firmware_key("example", "bf_nano"), build_expectation(app.cfg))
             app.runner.flash_uart.assert_not_called()
             app._step_done(False, "incompatible")
             self.assertFalse(app._queue)
@@ -394,7 +397,7 @@ class OfflineTest(unittest.TestCase):
             for _ in range(5):
                 app._step_done(True, "ok")
             app.runner.flash_uart.assert_called_once_with(
-                "tx12", app.vault.firmware_key("example", "tx12"), "COM8", False)
+                "tx12", app.vault.firmware_key("example", "tx12"), "COM8", False, build_expectation(app.cfg))
             app.vault.add_key("second", "a second phrase")
             app._step_done(True, "flashed")
             self.assertFalse(app._queue)

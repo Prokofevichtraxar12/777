@@ -13,6 +13,14 @@ GRIDS = {
     80: (2400400000, 2479400000, 2440000000),
 }
 
+# Internal desktop IPC. These public inputs are independent of the vault.
+EXPECTATION = struct.Struct("<12H32s")
+
+
+def unpack_expectation(data):
+    *settings, digest = EXPECTATION.unpack(data)
+    return settings, digest.hex()
+
 
 def modulation(index, rate, sf, preamble, period):
     # Xtensa expresslrs_mod_settings_s: BW800, LI 4/8, Std 1:4, hop every two slots.
@@ -36,10 +44,12 @@ def grid_table(count):
                        last * (1 << 18) // 52000000, count, center)
 
 
-def profile(board, image):
+def profile(board, image, expected=None):
     end = findFirmwareEnd(io.BytesIO(image))
     product = image[end:end + 128].rstrip(b"\0")
     options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
+    if not isinstance(options, dict):
+        raise ValueError("Invalid firmware options")
     link = options.get("zn-link")
     if (product != board["description"].encode() or options.get("is-airport")
             or not isinstance(link, list) or len(link) != 15
@@ -48,6 +58,10 @@ def profile(board, image):
             or not 0 <= link[13] <= 127 or bin(link[13]).count("1") > 4
             or not isinstance(link[-1], str) or not link[-1]):
         raise ValueError("Unknown board or radio profile")
+    if expected is not None:
+        settings, digest = expected
+        if link[2:-1] != settings or options.get("zn-config") != digest:
+            raise ValueError("Image does not match the saved desktop profile")
     if any(link[10:13]) and (link[2] != 17 or link[3:5] != link[7:9] or link[5:7] != link[10:12]
                              or link[12] not in (0, 60, 70, 80, 90, 100, 110, 120)):
         raise ValueError("Invalid SWITCH profile")
@@ -70,8 +84,8 @@ def verify_pair(tx, rx, presets, directory, keys, expected):
     profiles = []
     for name, key in ((tx, keys[:32]), (rx, keys[32:])):
         files = unseal(directory / (name + ".znfw"), presets[name], key)
-        profiles.append(profile(presets[name], files["firmware.bin"]))
+        profiles.append(profile(presets[name], files["firmware.bin"], expected))
     # Same vault record is enforced by each board-specific authenticated
     # container. Do not compare masked IDs: the mask differs on every build.
-    if profiles[0] != profiles[1] or profiles[0][2:-1] != expected:
+    if profiles[0] != profiles[1]:
         raise ValueError("Radio profiles differ")

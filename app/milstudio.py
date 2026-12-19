@@ -24,7 +24,7 @@ import theme
 import backend
 import config_gen
 import icon_gen
-from diagnostics import BlackBox, radio_settings, twin
+from diagnostics import BlackBox, build_expectation, twin
 from bench_page import BenchPage
 from vault import Vault
 from catalog import DevicesPage
@@ -349,19 +349,17 @@ class MilStudio(ctk.CTk):
             return
         label = self.cfg["binding_label"]
         revision = self.vault.revision
-        if len(presets) == 2:
-            try:
-                settings = radio_settings(self.cfg)
-                if any(not 0 <= n <= 65535 for n in settings):
-                    raise ValueError("Проверьте сохранённые настройки частот.")
+        try:
+            settings = build_expectation(self.cfg)
+            if len(presets) == 2:
                 for hz in config_gen.RATES:
                     for mode in ("Wide", "Hybrid"):
                         for ratio in (2, 4, 8, 16):
                             twin(presets, self.cfg, hz=hz, mode=mode, ratio=ratio)
                 self.log("Модель пары: 7–44 Гц, CH1–12, Wide и Hybrid, 1:2–1:16 — проверено")
-            except (ValueError, TypeError) as exc:
-                self.log("!! Стенд: " + str(exc))
-                return
+        except (ValueError, TypeError) as exc:
+            self.log("!! Стенд: " + str(exc))
+            return
         if build or len(presets) == 2:
             try:
                 cases = self.blackbox.replay()
@@ -375,7 +373,7 @@ class MilStudio(ctk.CTk):
                 steps.append(lambda p=preset: self.runner.build(p))
                 steps.append(lambda p=preset: self.runner.seal(
                     p, self.vault.firmware_key(label, p),
-                    bytes.fromhex(config_gen.binding_id(self.vault_phrase(label)))))
+                    bytes.fromhex(config_gen.binding_id(self.vault_phrase(label))), settings))
         # Finish BOTH builds and authenticate both images before either write.
         # A failed second build must not leave the first module updated.
         if len(presets) == 2:
@@ -396,7 +394,7 @@ class MilStudio(ctk.CTk):
                     return
                 endpoint = ("WiFi", address)
                 steps.append(lambda p=preset, ip=address:
-                             self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip))
+                             self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip, settings))
             else:
                 port = page.selected_port(preset)
                 if not port:
@@ -404,7 +402,7 @@ class MilStudio(ctk.CTk):
                     return
                 endpoint = ("UART", os.path.normcase(port))
                 steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
-                             self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase))
+                             self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase, settings))
             if endpoint in endpoints:
                 self.log("!! Для пары нужны разные порты или IP. При одном подключении прошивайте платы по одной.")
                 return

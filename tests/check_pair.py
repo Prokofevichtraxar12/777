@@ -1,5 +1,6 @@
 """Check actual target layouts and optionally seal a generic build in a temporary directory."""
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -106,9 +107,14 @@ def check_builds(args, tmp, test_uid, keys):
         profiles[preset] = opts["zn-link"]
     assert all(value == profiles["tx12"] for value in profiles.values())
     if args.seal:
+        config = ROOT / "firmware/super_defines.txt"
+        text = config.read_text(encoding="utf-8") if config.is_file() else ""
+        digest = (hashlib.sha256(text.encode()).hexdigest()
+                  if "-DZARNITSA_VAULT_BINDING" in text.splitlines() else None)
         for tx in ("tx12", "micro1w"):
             for rx in ("sb_nano", "bf_nano"):
-                pair_check.verify_pair(tx, rx, milflasher.PRESETS, tmp, keys[tx] + keys[rx], profiles[tx][2:-1])
+                pair_check.verify_pair(tx, rx, milflasher.PRESETS, tmp, keys[tx] + keys[rx],
+                                       (profiles[tx][2:-1], digest))
                 print(f"{tx} + {rx}: paired image check OK")
 
 

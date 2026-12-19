@@ -1,11 +1,13 @@
 """Bench diagnostics. No vault access, serial commands, or firmware writes."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
+import struct
 import tempfile
 
-from config_gen import BIND_RATES, RATES, fast_mask, radio_plan
+from config_gen import BIND_RATES, RATES, fast_mask, radio_plan, render
 from devices import RECEIVERS, TRANSMITTERS
 
 
@@ -20,6 +22,15 @@ def radio_settings(cfg):
         raise ValueError("Неверная скорость привязки TX и RX.")
     plan, base, second = radio_plan(cfg)
     return [*plan, *base, bind, *second, fast_mask(cfg)]
+
+
+def build_expectation(cfg):
+    """Wire settings and the complete public desktop profile, never the key."""
+    settings = radio_settings(cfg)
+    if any(not 0 <= n <= 65535 for n in settings):
+        raise ValueError("Проверьте сохранённые настройки частот.")
+    digest = hashlib.sha256(render(cfg).encode("utf-8")).digest()
+    return struct.pack("<12H32s", *settings, digest)
 
 
 def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):

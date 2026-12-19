@@ -6,7 +6,6 @@
 
 import os
 import shutil
-import struct
 import subprocess
 import sys
 import threading
@@ -78,23 +77,23 @@ class Runner:
     def build(self, preset):
         return self.run(["build", preset, "--generic"], "Сборка без ключа: %s" % preset)
 
-    def seal(self, preset, key, uid):
-        return self.run(["seal", preset], "Шифрование %s.znfw" % preset, material=key + uid)
+    def seal(self, preset, key, uid, expected):
+        return self.run(["seal", preset], "Шифрование %s.znfw" % preset, material=key + uid + expected)
 
     def verify_pair(self, tx, rx, keys, settings):
         return self.run(["verify-pair", tx, "--receiver", rx],
                         "Проверка контейнеров, сетки, Bind и таблиц SF: %s + %s" % (tx, rx),
-                        material=keys + struct.pack("<12H", *settings))
+                        material=keys + settings)
 
-    def flash_uart(self, preset, key, port, erase=False):
+    def flash_uart(self, preset, key, port, erase, expected):
         argv = ["flash-private", preset, "--port", port]
         if erase:
             argv.append("--erase")
-        return self.run(argv, "Прошивка %s по UART" % preset, material=key)
+        return self.run(argv, "Прошивка %s по UART" % preset, material=key + expected)
 
-    def flash_wifi(self, preset, key, address):
+    def flash_wifi(self, preset, key, address, expected):
         argv = ["flash-private", preset, "--wifi", "--address", address]
-        return self.run(argv, "Прошивка %s по WiFi" % preset, material=key)
+        return self.run(argv, "Прошивка %s по WiFi" % preset, material=key + expected)
 
     def _worker(self, cmd, summary, material):
         ok = False
@@ -109,9 +108,9 @@ class Runner:
                 if self._proc.returncode == 3:
                     self.on_line("!! Нет подходящего образа. Проверьте пару, плату и "
                                  "хранилище или соберите заново.")
-                elif self._proc.returncode == 4 and "verify-pair" in cmd:
-                    self.on_line("!! Профили несовместимы или устарели. Сохраните «Связь» "
-                                 "и пересоберите обе платы. Запись не начата.")
+                elif self._proc.returncode == 4:
+                    self.on_line("!! Образ не соответствует профилю или устарел. Сохраните «Связь» "
+                                 "и пересоберите обе платы. Эта операция не записала образ.")
                 elif self._proc.returncode:
                     self.on_line("!! Проверьте зависимости flasher/requirements.txt, "
                                  "сборку и подключение платы.")

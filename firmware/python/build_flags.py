@@ -249,22 +249,22 @@ def parse_flags(path):
     global build_flags
     global json_flags
     try:
-        with open(path, "r") as _f:
-            for define in _f:
-                define = define.strip()
-                if not define.startswith("#"):
-                    check_generic_flag(define)
-                process_build_flag(define)
-                process_json_flag(define)
-
-    except IOError:
-        print("File '%s' does not exist" % path)
-
-def process_flags(path):
-    global build_flags
-    if not os.path.isfile(path):
-        return
-    parse_flags(path)
+        with open(path, encoding="utf-8") as source:
+            text = source.read()
+    except FileNotFoundError:
+        if path == "super_defines.txt":
+            return
+        raise
+    for line in text.splitlines():
+        define = line.strip()
+        if not define.startswith("#"):
+            check_generic_flag(define)
+        process_build_flag(define)
+        process_json_flag(define)
+    if generic and path == "super_defines.txt" and "-DZARNITSA_VAULT_BINDING" in build_flags:
+        # Fingerprint the same public input we actually parsed, before filtering
+        # role-specific controls. Universal newlines match the desktop renderer.
+        json_flags["zn-config"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 def condense_flags():
     global build_flags
@@ -300,11 +300,11 @@ json_flags['wifi-on-interval'] = -1
 
 for flag in build_flags:
     check_generic_flag(flag)
-process_flags("user_defines.txt")
+parse_flags("user_defines.txt")
 if target_name != "NATIVE":
     # Native suites define their own radio; a saved desktop SWITCH profile
     # requires an SX1280 board target and must not leak into host tests.
-    process_flags("super_defines.txt")
+    parse_flags("super_defines.txt")
 if "-DZARNITSA_VAULT_BINDING" in build_flags:
     build_flags.remove("-DZARNITSA_VAULT_BINDING")
     if not generic:
