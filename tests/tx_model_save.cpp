@@ -169,5 +169,22 @@ int main()
     assert(!saved.at(keyA) && !saved.at(keyB) && !config.IsModified());
 #if defined(ZARNITSA_SLOW_LINK)
     assert(saved.at("model3") == 0x12345678);
+
+    // All 16 values of the stored nibble: unsupported legacy values read
+    // as Std, but submitting them must not overwrite an explicit choice.
+    for (uint8_t value = 0; value < 16; ++value)
+    {
+        a.tlm = value;
+        saved[keyA] = Model_to_U32(&a);
+        TxConfig loaded;
+        loaded.Load();
+        loaded.SetModelId(3);
+        const bool supported = value == 0 || (value >= 5 && value <= 8);
+        assert(TxConfig::IsTlmSupported(value) == supported);
+        assert(loaded.GetTlm() == (supported ? value : TLM_RATIO_STD));
+        loaded.SetTlm(TLM_RATIO_1_8);
+        loaded.SetTlm(value);
+        assert(loaded.GetTlm() == (supported ? value : TLM_RATIO_1_8));
+    }
 #endif
 }

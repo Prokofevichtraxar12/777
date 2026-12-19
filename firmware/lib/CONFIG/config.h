@@ -146,15 +146,19 @@ public:
 #endif
     }
 #if defined(ZARNITSA_SLOW_LINK)
-    static constexpr bool IsTlmSupported(uint8_t tlm) {
+    static constexpr bool IsManualTlm(uint8_t tlm) {
         // Session, rate readiness and map changes all require feedback.
-        return tlm == TLM_RATIO_STD || (tlm >= TLM_RATIO_1_16 && tlm <= TLM_RATIO_1_2);
+        return tlm >= TLM_RATIO_1_16 && tlm <= TLM_RATIO_1_2;
+    }
+    static constexpr bool IsTlmSupported(uint8_t tlm) {
+        return tlm == TLM_RATIO_STD || IsManualTlm(tlm);
     }
 #endif
     uint8_t GetTlm() const {
         const uint8_t tlm = m_model->tlm;
 #if defined(ZARNITSA_SLOW_LINK)
-        if (!IsTlmSupported(tlm))
+        // One range check keeps the unreachable Race/Off branches out of IRAM.
+        if (!IsManualTlm(tlm))
             return TLM_RATIO_STD;
 #endif
         return tlm;
