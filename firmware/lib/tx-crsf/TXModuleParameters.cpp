@@ -11,6 +11,10 @@
 #include "helpers.h"
 #include "deferred.h"
 #include "msptypes.h"
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+#include "AirCrypto.h"
+#include "SessionLink.h"
+#endif
 
 #define STR_LUA_ALLAUX         "AUX1;AUX2;AUX3;AUX4;AUX5;AUX6;AUX7;AUX8;AUX9;AUX10"
 
@@ -31,7 +35,7 @@
     "D50Hz(-112dBm);25Hz(-123dBm);50Hz(-120dBm);100Hz(-117dBm);100Hz Full(-112dBm);200Hz(-112dBm);200Hz Full(-111dBm);250Hz(-111dBm);" \
     "K1000 Full(-101dBm)"
 #elif defined(ZARNITSA_SLOW_LINK)
-#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz"
+#define STR_LUA_PACKETRATES "7Hz;14Hz;24Hz;44Hz"
 #elif defined(RADIO_SX128X)
 #define STR_LUA_PACKETRATES \
     "50Hz(-115dBm);100Hz Full(-112dBm);150Hz(-112dBm);250Hz(-108dBm);333Hz Full(-105dBm);500Hz(-105dBm);" \
@@ -58,7 +62,7 @@ static char vtxFolderDynamicName[] = "VTX Admin (OFF:C:1 Aux11 )";
 static char modelMatchUnit[] = " (ID: 00)";
 static char tlmBandwidth[] = " (xxxxxbps)";
 static constexpr char folderNameSeparator[2] = {' ',':'};
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+#if defined(ZARNITSA_SLOW_LINK)
 static constexpr char tlmRatios[] = "Std;;;;;1:16;1:8;1:4;1:2";
 #else
 static constexpr char tlmRatios[] = "Std;Off;1:128;1:64;1:32;1:16;1:8;1:4;1:2;Race";
@@ -172,7 +176,11 @@ static selectionParameter luaModelMatch = {
 };
 
 static commandParameter luaBind = {
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+    {"Restore Pair", CRSF_COMMAND},
+#else
     {"Bind", CRSF_COMMAND},
+#endif
     lcsIdle, // step
     STR_EMPTYSPACE
 };
@@ -181,6 +189,14 @@ static stringParameter luaELRSversion = {
     {version_domain, CRSF_INFO},
     commit
 };
+
+#if defined(ZARNITSA_SLOW_LINK)
+static stringParameter luaBindRate = {{"Bind rate", CRSF_INFO}, STR_EMPTYSPACE};
+static char bindRateLabel[10];
+#if defined(ZARNITSA_AIR_CRYPTO)
+static stringParameter luaAirStatus = {{"TX crypto", CRSF_INFO}, "Open"};
+#endif
+#endif
 
 //---------------------------- WiFi -----------------------------
 static folderParameter luaWiFiFolder = {
@@ -338,6 +354,10 @@ void TXModuleEndpoint::supressCriticalErrors()
 void TXModuleEndpoint::devicePingCalled()
 {
     supressCriticalErrors();
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+    // A handshake can finish after the connection event. Refresh on menu open.
+    setStringValue(&luaAirStatus, AirCrypto_IsActive() ? "AES-CTR" : "Open");
+#endif
 }
 
 void TXModuleEndpoint::setWarningFlag(const warningFlags flag, const bool value)
@@ -359,28 +379,47 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
     "",                   //status1, reserved for future use
     "Model Mismatch",     //warning3, model mismatch
     "[ ! Armed ! ]",      //warning2, AUX1 high / armed
-    "",           //warning1, reserved for future use
+    "Connect RX first",     //warning1, rate selection needs a matching RX
     "Not while connected",  //critical warning3, trying to change a protected value while connected
     "Baud rate too low",  //critical warning2, changing packet rate and baud rate too low
     ""   //critical warning1, reserved for future use
   };
   auto warningInfo = "";
 
+  setWarningFlag(LUA_FLAG_MODEL_MATCH, connectionState == connected && connectionHasModelMatch == false);
+  setWarningFlag(LUA_FLAG_CONNECTED, connectionState == connected);
+  setWarningFlag(LUA_FLAG_ISARMED, isArmed);
+#if defined(ZARNITSA_SLOW_LINK)
+  const bool readyForRate = RateLinkReady();
+  if (readyForRate || isArmed)
+    setWarningFlag(LUA_FLAG_WARNING1, !isArmed && (operatorRate.pending() || operatorRate.expired()));
+  else if (connectionState == connected && !connectionHasModelMatch)
+    setWarningFlag(LUA_FLAG_WARNING1, false); // do not mask Model Mismatch
+#endif
   for (int i = 7; i >= 0; i--)
   {
       if (luaWarningFlags & (1 << i))
       {
           warningInfo = messages[i];
+#if defined(ZARNITSA_SLOW_LINK)
+          if (i == LUA_FLAG_WARNING1)
+          {
+            if (readyForRate)
+              warningInfo = operatorRate.expired() ? "Rate unchanged" : "Rate: wait RX";
+#if defined(ZARNITSA_AIR_CRYPTO) && defined(ZARNITSA_SESSION_LINK)
+            else if (connectionState == connected && !SessionLink_IsActive())
+              warningInfo = "Wait session";
+#endif
+            else if (connectionState == connected && connectionHasModelMatch)
+              warningInfo = "Check RC input";
+          }
+#endif
           break;
       }
   }
   const uint8_t payloadSize = sizeof(elrsStatusParameter) + strlen(warningInfo) + 1;
   uint8_t buffer[sizeof(crsf_ext_header_t) + payloadSize + 1];
   const auto params = (elrsStatusParameter *)&buffer[sizeof(crsf_ext_header_t)];
-
-  setWarningFlag(LUA_FLAG_MODEL_MATCH, connectionState == connected && connectionHasModelMatch == false);
-  setWarningFlag(LUA_FLAG_CONNECTED, connectionState == connected);
-  setWarningFlag(LUA_FLAG_ISARMED, isArmed);
 
   params->pktsBad = CRSFHandset::BadPktsCountResult;
   params->pktsGood = htobe16(CRSFHandset::GoodPktsCountResult);
@@ -475,6 +514,13 @@ static void setBleJoystickMode()
 void TXModuleEndpoint::handleWifiBle(propertiesCommon *item, uint8_t arg)
 {
   commandParameter *cmd = (commandParameter *)item;
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed && (arg == lcsClick || arg == lcsConfirmed))
+  {
+    sendCommandResponse(cmd, lcsIdle, "Disarm first");
+    return;
+  }
+#endif
   void (*setTargetState)();
   connectionState_e targetState;
   const char *textConfirm;
@@ -530,9 +576,25 @@ void TXModuleEndpoint::handleSimpleSendCmd(propertiesCommon *item, uint8_t arg)
   if (arg < lcsCancel)
   {
     lastLcsPoll = millis();
+#if defined(ZARNITSA_SLOW_LINK)
+    if (isArmed && (item == &luaBind.common || item == &luaRxWebUpdate.common))
+    {
+      sendCommandResponse((commandParameter *)item, lcsIdle, "Disarm first");
+      return;
+    }
+#endif
     if ((void *)item == (void *)&luaBind)
     {
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+      if (!firmwareOptions.hasUID)
+      {
+        sendCommandResponse(&luaBind, lcsIdle, "Use desktop app");
+        return;
+      }
+      msg = "Restoring...";
+#else
       msg = "Binding...";
+#endif
       EnterBindingModeSafely();
     }
     else if ((void *)item == (void *)&luaVtxSend)
@@ -652,6 +714,14 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
   if (actualRate == ExpressLRS_currAirRate_Modparams->index)
     return;
 
+#if defined(ZARNITSA_SLOW_LINK)
+  // These rates use the same OTA format and antenna mode, but different SF.
+  // Do not stage a model write or a deferred callback that can outlive ARM.
+  const bool linked = RateLinkReady();
+  setWarningFlag(LUA_FLAG_WARNING1, !linked);
+  setWarningFlag(LUA_FLAG_ERROR_BAUDRATE, actualRate != idx);
+  operatorRate.select(actualRate, linked, isArmed, OtaNonce);
+#else
   const auto newModParams = get_elrs_airRateConfig(actualRate);
   uint8_t newSwitchMode = adjustSwitchModeForAirRate((OtaSwitchMode_e)config.GetSwitchMode(), newModParams->PayloadLength);
   // Force Gemini when using dual band modes.
@@ -669,7 +739,7 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
     // would cause a race condition with the syncspam needing to get out
     // before the rate change
     deferExecutionMillis(10, [actualRate, newSwitchMode, newAntennaMode]() {
-#if defined(LOCK_RATE_WHEN_ARMED) || defined(ZARNITSA_SLOW_LINK)
+#if defined(LOCK_RATE_WHEN_ARMED)
       if (isArmed)
         return;
 #endif
@@ -683,10 +753,15 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
   } else {
     setWarningFlag(LUA_FLAG_ERROR_CONNECTED, true);
   }
+#endif
 }
 
 void TXModuleEndpoint::SetSwitchMode(uint8_t idx)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return;
+#endif
   // Only allow changing switch mode when disconnected since we need to guarantee
   // the pack and unpack functions are matched
   bool isDisconnected = connectionState == disconnected;
@@ -697,7 +772,7 @@ void TXModuleEndpoint::SetSwitchMode(uint8_t idx)
   if (isDisconnected && !isMavlinkMode)
   {
     config.SetSwitchMode(idx);
-    OtaUpdateSerializers((OtaSwitchMode_e)idx, ExpressLRS_currAirRate_Modparams->PayloadLength);
+    OtaUpdateSerializers((OtaSwitchMode_e)config.GetSwitchMode(), ExpressLRS_currAirRate_Modparams->PayloadLength);
   }
   else if (!isMavlinkMode) // No need to display warning as no switch change can be made while in Mavlink mode.
   {
@@ -714,6 +789,10 @@ void TXModuleEndpoint::SetAntennaMode(uint8_t idx)
 
 void TXModuleEndpoint::SetTlmRatio(uint8_t idx)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return;
+#endif
   const auto eRatio = (expresslrs_tlm_ratio_e)idx;
   if (eRatio <= TLM_RATIO_DISARMED)
   {
@@ -763,8 +842,11 @@ static void recalculatePacketRateOptions(int minInterval)
     luastrPacketRates[0] = 0;
     for (int i=0 ; i < RATE_MAX ; i++)
     {
-        uint8_t rate = i;
-        rate = RATE_MAX - 1 - rate;
+#if defined(ZARNITSA_SLOW_LINK)
+        const uint8_t rate = Zarnitsa::reverseRate(i);
+#else
+        const uint8_t rate = RATE_MAX - 1 - i;
+#endif
         const auto rateModParams = get_elrs_airRateConfig(rate);
         bool rateAllowed = (rateModParams->interval * rateModParams->numOfSends) >= minInterval;
 
@@ -787,11 +869,10 @@ static void recalculatePacketRateOptions(int minInterval)
         }
     }
 
-    // trim off trailing semicolons (assumes luastrPacketRates has at least 1 non-semicolon)
-    for (auto lastPos = strlen(luastrPacketRates)-1; luastrPacketRates[lastPos] == ';'; lastPos--)
-    {
-        luastrPacketRates[lastPos] = '\0';
-    }
+    // A handset can filter out even the slowest rate.
+    size_t length = strlen(luastrPacketRates);
+    while (length && luastrPacketRates[length - 1] == ';')
+        luastrPacketRates[--length] = '\0';
 }
 
 void TXModuleEndpoint::registerParameters()
@@ -840,7 +921,11 @@ void TXModuleEndpoint::registerParameters()
     }
 #endif
     registerParameter(&luaAirRate, [this](propertiesCommon *item, uint8_t arg) {
+#if defined(ZARNITSA_SLOW_LINK)
+      uint8_t selectedRate = Zarnitsa::reverseRate(arg);
+#else
       uint8_t selectedRate = RATE_MAX - 1 - arg;
+#endif
       SetPacketRateIdx(selectedRate, true);
     });
     registerParameter(&luaTlmRate, [this](propertiesCommon *item, uint8_t arg) {
@@ -859,6 +944,10 @@ void TXModuleEndpoint::registerParameters()
       });
     }
     registerParameter(&luaLinkMode, [this](propertiesCommon *item, uint8_t arg) {
+#if defined(ZARNITSA_SLOW_LINK)
+      if (isArmed)
+        return;
+#endif
       // Only allow changing when disconnected since we need to guarantee
       // the switch pack and unpack functions are matched on the tx and rx.
       bool isDisconnected = connectionState == disconnected;
@@ -874,6 +963,10 @@ void TXModuleEndpoint::registerParameters()
     if (!firmwareOptions.is_airport)
     {
       registerParameter(&luaModelMatch, [this](propertiesCommon *item, uint8_t arg) {
+#if defined(ZARNITSA_SLOW_LINK)
+        if (isArmed)
+          return;
+#endif
         bool newModelMatch = arg;
         config.SetModelMatch(newModelMatch);
         if (connectionState == connected)
@@ -991,6 +1084,15 @@ void TXModuleEndpoint::registerParameters()
 
   if (HAS_RADIO) {
     registerParameter(&luaBind, sendCallback);
+#if defined(ZARNITSA_SLOW_LINK)
+    snprintf(bindRateLabel, sizeof(bindRateLabel), "%u Hz",
+             unsigned((1000000U + ZarnitsaBindMod.interval / 2) / ZarnitsaBindMod.interval));
+    setStringValue(&luaBindRate, bindRateLabel);
+    registerParameter(&luaBindRate);
+#if defined(ZARNITSA_AIR_CRYPTO)
+    registerParameter(&luaAirStatus);
+#endif
+#endif
   }
 
   registerParameter(&luaELRSversion);
@@ -1001,7 +1103,8 @@ void TXModuleEndpoint::updateParameters()
   bool isMavlinkMode = config.GetLinkMode() == TX_MAVLINK_MODE;
   uint8_t currentRate = adjustPacketRateForBaud(config.GetRate());
 #if defined(ZARNITSA_SLOW_LINK)
-  if (isArmed && ExpressLRS_currAirRate_Modparams)
+  // A live model selection can retain a different SF than its saved default.
+  if (ExpressLRS_currAirRate_Modparams && !InBindingMode)
     currentRate = ExpressLRS_currAirRate_Modparams->index;
 #endif
 #if defined(RADIO_LR1121)
@@ -1010,7 +1113,11 @@ void TXModuleEndpoint::updateParameters()
   setTextSelectionValue(&luaRFBand, currentRfBand);
 #endif
   recalculatePacketRateOptions(handset->getMinPacketInterval());
+#if defined(ZARNITSA_SLOW_LINK)
+  setTextSelectionValue(&luaAirRate, Zarnitsa::reverseRate(currentRate));
+#else
   setTextSelectionValue(&luaAirRate, RATE_MAX - 1 - currentRate);
+#endif
 
   setTextSelectionValue(&luaTlmRate, config.GetTlm());
   luaTlmRate.options = isMavlinkMode ? tlmRatiosMav : tlmRatios;

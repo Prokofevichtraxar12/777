@@ -36,7 +36,7 @@ typedef struct {
             newTlmRatio:3,
             geminiMode:1,
             otaProtocol:2,
-            free:1;
+            ratePoll:1; // reserved (zero) outside Zarnitsa; never changes ARM
     uint8_t UID4;
     uint8_t UID5;
 } PACKED OTA_Sync_s;
@@ -60,7 +60,7 @@ typedef struct {
 typedef struct {
     uint8_t version:4,      // mask version, incremented on every mask change
             kind:3,
-            fullDomain:1;   // explicit override even if all 24 bands touch the pool
+            base:1;         // zero mask: base only; nonzero: base intersected with pool
     uint8_t applyNonce;     // OtaNonce value at which both sides install the new map
     uint8_t mask[3];        // 24 sub-bands, LSB = sub-band 0
     uint8_t blocked;
@@ -189,15 +189,33 @@ typedef struct {
 
 enum OtaSwitchMode_e { smWideOr8ch = 0, smHybridOr16ch = 1, sm12ch = 2 };
 
+#if defined(ZARNITSA_SLOW_LINK)
+// All selectable modes use 8-byte frames and only one SYNC switch-mode bit.
+// A stored Full Res 12ch value (2) would pack Hybrid but advertise Wide.
+constexpr OtaSwitchMode_e ZarnitsaSwitchMode(uint8_t stored, bool mavlink)
+{
+    return mavlink || stored == smHybridOr16ch ? smHybridOr16ch : smWideOr8ch;
+}
+#endif
+
 extern uint8_t UID[UID_LEN];
 extern elrsLinkStatistics_t linkStats;
 extern bool isArmed;
+#if defined(ZARNITSA_SLOW_LINK) && !defined(UNIT_TEST)
+// Every working and bind profile is OTA4. Keeping both decoders in the
+// interrupt path overflows ESP32 IRAM in personalised SWITCH builds.
+constexpr bool OtaIsFullRes = false;
+#else
 extern bool OtaIsFullRes;
+#endif
 extern volatile uint8_t OtaNonce;
 extern uint16_t OtaCrcInitializer;
 extern OtaSwitchMode_e OtaSwitchModeCurrent;
 
 void OtaUpdateCrcInitFromUid();
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+void OtaSetRadioProfile(uint16_t *profile, uint8_t bytes);
+#endif
 uint32_t OtaGetUidSeed();
 void OtaUpdateSerializers(OtaSwitchMode_e const mode, uint8_t packetSize);
 bool OtaUidIsBound(const uint8_t uid[UID_LEN]);
@@ -225,6 +243,27 @@ typedef bool (*UnpackChannelData_t)(OTA_Packet_s const * const otaPktPtr, uint32
 extern UnpackChannelData_t OtaUnpackChannelData;
 void OtaResetChannelDataComplete();
 bool OtaIsChannelDataComplete(uint32_t const *channelData);
+#if defined(ZARNITSA_SLOW_LINK)
+// In 8-byte RC frames CH1..5 always arrive together. Each of the seven
+// remaining switches has its own clock, even if the value never changes.
+struct OtaChannelAges
+{
+    volatile uint32_t received[8] = {};
+    volatile uint8_t seen = 0;
+
+    void mark(uint32_t now, uint8_t aux)
+    {
+        received[0] = now;
+        seen |= 1;
+        if (aux < 7) // Wide index 7 is TX power, not an AUX sample
+        {
+            received[aux + 1] = now;
+            seen |= 1U << (aux + 1);
+        }
+    }
+};
+extern OtaChannelAges otaChannelAges;
+#endif
 #endif
 
 void OtaPackAirportData(OTA_Packet_s * const otaPktPtr, FIFO<AP_MAX_BUF_LEN> *inputBuffer);

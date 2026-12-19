@@ -9,6 +9,7 @@ from pages import h1, muted, title
 
 ALL = "Все производители"
 ROLES = {"tx": "Пульты", "rx": "Приёмники"}
+PHOTO_PRESETS = {"tx12", "sb_nano"}
 
 
 def frame(master):
@@ -25,7 +26,8 @@ class DevicesPage(ctk.CTkFrame):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         self.app = app
         self.devices = devices.catalog(app.repo_root)
-        self.selected = {d.role: d for d in self.devices if d.preset}
+        self.selected = {role: next(d for d in self.devices if d.role == role and d.preset)
+                         for role in ROLES}
         self.role = "tx"
         self.angle = 0
         self.browser = frame(self)
@@ -165,7 +167,7 @@ class DevicesPage(ctk.CTkFrame):
         ctk.CTkLabel(stage, text=badge, font=theme.FONT_SMALL, fg_color=theme.ACCENT_DIM,
                      text_color="#274D97", corner_radius=7, padx=11).place(x=16, y=16)
         self.angles = []
-        if d.preset and (theme.BRAND / f"{d.role}0.png").is_file():
+        if d.preset in PHOTO_PRESETS and (theme.BRAND / f"{d.role}0.png").is_file():
             ghost_button(stage, "", self._zoom, image=theme.icon("expand"), width=34,
                          height=32).place(relx=1, x=-16, y=16, anchor="ne")
             self.render.configure(cursor="hand2")
@@ -202,7 +204,7 @@ class DevicesPage(ctk.CTkFrame):
     def _render(self, device, width, height):
         size = min(384, int(min(width * .73, height - 52)))
         if size > 15:
-            image = theme.image(f"{device.role}{self.angle}", size) if device.preset else None
+            image = theme.image(f"{device.role}{self.angle}", size) if device.preset in PHOTO_PRESETS else None
             self.render.configure(image=image or theme.icon(device.role, min(size, 92)))
 
     def _rotate(self, index=None):
@@ -300,7 +302,7 @@ class DevicesPage(ctk.CTkFrame):
     def refresh(self):
         for role, d in self.selected.items():
             thumb, name = self.pair[role]
-            preview = theme.image(role + "1", 52) if d.preset else theme.icon(role, 29)
+            preview = theme.image(role + "1", 52) if d.preset in PHOTO_PRESETS else theme.icon(role, 29)
             thumb.configure(image=preview)
             model = f"{d.vendor} {d.model}" if role == "rx" else d.model
             name.configure(text=model if len(model) <= 21 else model[:19] + "…")
@@ -311,23 +313,29 @@ class DevicesPage(ctk.CTkFrame):
         labels = self.app.vault_key_labels()
         prompt = "Добавить ключ" if self.app.vault.is_open else "Открыть ключи"
         self.key.configure(values=labels or [prompt])
-        self.key.set(cfg.get("binding_label") if cfg.get("binding_label") in labels
-                     else "Выберите ключ" if labels else prompt)
+        selected = self.app.pages["link"].key_var.get() if labels else None
+        self.key.set(selected if selected in labels else "Выберите ключ" if labels else prompt)
         supported = all(d.preset for d in self.selected.values())
         self.next.configure(state="normal" if supported else "disabled",
                             fg_color=theme.ACCENT if supported else theme.BORDER)
         if not supported:
             self.note.configure(text="Нет профиля прошивки", text_color=theme.WARNING)
-        elif cfg.get("binding_label") not in labels:
+        elif selected not in labels:
             self.note.configure(text="Нужен ключ привязки", text_color=theme.WARNING)
+        elif cfg.get("binding_label") != selected:
+            self.note.configure(text="Сохраните выбор в «Связи»", text_color=theme.WARNING)
         else:
             self.note.configure(text="Профили устройств доступны", text_color=theme.SUCCESS)
 
+    def selected_pair(self):
+        return self.selected["tx"].preset, self.selected["rx"].preset
+
     def review(self):
-        if not all(d.preset for d in self.selected.values()):
+        pair = self.selected_pair()
+        if not all(pair):
             return
         self.browser.pack_forget()
-        self.flash.sync_methods()
+        self.flash.show_pair(pair)
         self.flash.pack(fill="both", expand=True)
 
     def show_catalog(self):

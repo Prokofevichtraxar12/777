@@ -5,9 +5,27 @@
 
 import hashlib
 import os
+import re
 import tempfile
 
 SUPER_DEFINES_NAME = "super_defines.txt"
+GRID_MIN = 2100
+GRID_MAX = 2700
+SYNC_BIN = 12
+RATES = {24: 10, 14: 11, 7: 12, 44: 9}
+BIND_RATES = (50, *RATES)
+TX_POWER_LIMIT = 32767  # TX_POWER parser accepts -INT16_MAX..INT16_MAX.
+LEGACY_FAILSAFE_WARNING = (
+    "Старый профиль запрашивает подмену каналов FAILSAFE. Она не поддерживается. "
+    "Проверьте failsafe полётного контроллера без винтов и сохраните «Связь»."
+)
+
+
+def _subbands(low, high, narrow):
+    # Match the compiled grid in kHz, including the gaps at its edges.
+    first, step, channels = (2400400, 1000, 100) if narrow else (2103125, 6250, 96)
+    return {ch * 24 // channels for ch in range(channels)
+            if low * 1000 <= first + step * ch < high * 1000}
 
 HEADER = (
     "### Зарница — сгенерировано автоматически, не редактируйте вручную.\n"
@@ -19,64 +37,129 @@ def super_defines_path(repo_root):
     return os.path.join(repo_root, "firmware", SUPER_DEFINES_NAME)
 
 
+def switch_assignments(cfg):
+    """Known active switches, not arbitrary RC outputs or flight-controller modes."""
+    used = {}
+    for label, enabled, key, default in (
+            ("CUSTOM_FREQ2" if cfg.get("dual_enabled") else "AUTO_TUNE",
+             cfg.get("autotune_enabled", True), "autotune_channel", 17),
+            ("RELAY", cfg.get("relay_enabled"), "relay_led_channel", 8),
+            ("TX_POWER", cfg.get("txpower_enabled"), "txpower_channel", 12)):
+        if enabled:
+            ch = int(cfg.get(key, default))
+            if 1 <= ch <= 16:
+                used.setdefault(ch, []).append(label)
+    return used
+
+
+def fast_mask(cfg):
+    mask = cfg.get("fast_mask", 0)
+    if type(mask) is not int or not 0 <= mask <= 127 or bin(mask).count("1") > 4:
+        raise ValueError("FAST_SWITCH: выберите до четырёх каналов CH6–12.")
+    return mask
+
+
+def radio_plan(cfg):
+    """Return effective AUTO_TUNE, base, and optional paired SWITCH settings."""
+    if not cfg.get("autotune_enabled", True):
+        return (0,) * 5, (0, 0), (0, 0, 0)
+    ch = min(int(cfg.get("autotune_channel", 17)), 17)
+    a = int(cfg.get("band1_min", GRID_MIN)), int(cfg.get("band1_max", GRID_MAX))
+    b = int(cfg.get("band2_min", 0)), int(cfg.get("band2_max", 0))
+    if cfg.get("dual_enabled"):
+        return (17, *a, *b), a, (*b, 0 if ch == 17 else ch * 10)
+    return (ch, *a, *b), (int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))), (0, 0, 0)
+
+
 def validate(cfg):
     errors = []
+    try:
+        fast_mask(cfg)
+    except ValueError as exc:
+        errors.append(str(exc))
+    if cfg.get("dual_enabled") and not cfg.get("autotune_enabled", True):
+        errors.append("CUSTOM_FREQ2: включите управление частотами.")
+    bind = cfg.get("binding_rate", 50)
+    if type(bind) is not int or bind not in BIND_RATES:
+        errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц")
+    for ch, labels in switch_assignments(cfg).items():
+        if not 6 <= ch <= 12 and ("AUTO_TUNE" in labels or "CUSTOM_FREQ2" in labels):
+            errors.append(f"CH{ch}: для {', '.join(labels)} нужен свободный AUX "
+                          "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
+        if len(labels) > 1:
+            errors.append(f"CH{ch}: конфликт {', '.join(labels)}. Выберите разные переключатели.")
     phrase = cfg.get("binding_phrase", "").strip()
     if not phrase:
         errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")
     callsign = cfg.get("callsign", "").strip()
-    if callsign and (len(callsign) > 16 or not callsign.isascii() or
-                     not callsign.isprintable() or '"' in callsign):
-        errors.append("Позывной: до 16 латинских символов")
+    if callsign and not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", callsign):
+        errors.append("Позывной: до 16 символов, латиница, цифры, _ и -")
+    if not 0 <= int(cfg.get("disconnect_sec", 0)) <= 600:
+        errors.append("DISCONNECT: таймаут должен быть 0..600 с")
     if cfg.get("autotune_enabled", True):
         ch = int(cfg.get("autotune_channel", 17))
         if not 0 <= ch <= 32:
             errors.append("AUTO_TUNE: канал должен быть 0..32 (17..32 = всегда авто)")
-        # SX1280: 80 centres from 2400.4 to 2479.4 MHz. Sync (index 40)
-        # remains available even if neither band includes it.
-        subbands = {40 * 24 // 80}
+        bands = []
         for band in (1, 2):
-            fmin = int(cfg.get("band%d_min" % band, 2400 if band == 1 else 0))
-            fmax = int(cfg.get("band%d_max" % band, 2480 if band == 1 else 0))
+            fmin = int(cfg.get("band%d_min" % band, GRID_MIN if band == 1 else 0))
+            fmax = int(cfg.get("band%d_max" % band, GRID_MAX if band == 1 else 0))
             if (fmin == 0 and fmax == 0):
                 if band == 1:
                     errors.append("AUTO_TUNE: основной поддиапазон обязателен")
                 continue
-            if not 2400 <= fmin < fmax <= 2480:
-                errors.append("AUTO_TUNE: поддиапазон %d вне 2400..2480 МГц "
-                              "или min >= max" % band)
+            if not GRID_MIN <= fmin < fmax <= GRID_MAX:
+                errors.append(f"AUTO_TUNE: поддиапазон {band} вне {GRID_MIN}..{GRID_MAX} МГц "
+                              "или min >= max")
                 continue
-            subbands.update(i * 24 // 80 for i in range(fmin - 2400, fmax - 2400))
+            bands.append((fmin, fmax))
+        low, high = int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))
+        narrow = all(2400 <= a < b <= 2500 for a, b in bands + [(low, high)] if a or b)
+        subbands = {SYNC_BIN}
+        for fmin, fmax in bands:
+            bins = _subbands(fmin, fmax, narrow)
+            if not bins:
+                errors.append(f"AUTO_TUNE: нет центров каналов в {fmin}–{fmax} МГц")
+            subbands.update(bins)
         if len(subbands) < 4:
             errors.append("AUTO_TUNE: выберите не менее 4 из 24 поддиапазонов вместе с SYNC")
+        if cfg.get("dual_enabled"):
+            if not ch:
+                errors.append("CUSTOM_FREQ2: выберите CH6–12 или 17 для постоянного чередования.")
+            if low or high:
+                errors.append("CUSTOM_FREQ2: задайте полосы 1 и 2, отдельную базу оставьте 0,0.")
+            if len(bands) != 2 or max(a for a, _ in bands) < min(b for _, b in bands):
+                errors.append("CUSTOM_FREQ2: нужны две непересекающиеся полосы.")
+            elif any(len({SYNC_BIN} | _subbands(a, b, narrow)) < 4 for a, b in bands):
+                errors.append("CUSTOM_FREQ2: каждой полосе нужны 4 поддиапазона вместе с SYNC.")
+        if low or high:
+            if not GRID_MIN <= low < high <= GRID_MAX:
+                errors.append(f"CUSTOM_FREQ: укажите границы в {GRID_MIN}..{GRID_MAX} МГц или 0,0")
+            elif len({SYNC_BIN} | _subbands(low, high, narrow)) < 4:
+                errors.append("CUSTOM_FREQ: нужно не менее 4 поддиапазонов вместе с SYNC")
     if cfg.get("relay_enabled"):
-        led_ch = int(cfg.get("relay_led_channel", 0))
-        if not 0 <= led_ch <= 16:
-            errors.append("RELAY: канал LED должен быть 0..16")
+        led_ch = int(cfg.get("relay_led_channel", 8))
+        if not 6 <= led_ch <= 12:
+            errors.append("RELAY: выберите канал LED CH6..CH12")
+        count, position = divmod(int(cfg.get("relay_led_pos", 31)), 10)
+        if not (1 <= count <= 9 and 1 <= position <= count):
+            errors.append("RELAY: неверная позиция LED (например, 31, 32 или 33 для трёх положений)")
+        if int(cfg.get("relay_led_mode", 0)) not in (0, 1):
+            errors.append("RELAY: инверсия должна быть 0 или 1")
     if cfg.get("failsafe_enabled"):
-        fs_ch = int(cfg.get("failsafe_channel", 0))
-        if not 1 <= fs_ch <= 16:
-            errors.append("FAILSAFE: канал управления должен быть 1..16")
-        for i in range(1, 5):
-            ch = int(cfg.get("fs_ch%d" % i, 0))
-            val = int(cfg.get("fs_val%d" % i, 0))
-            if ch == 0:
-                continue
-            if not 1 <= ch <= 16:
-                errors.append("FAILSAFE: пара %d — канал вне 1..16" % i)
-            if not (-900 <= val <= 900 or 988 <= val <= 2012):
-                errors.append("FAILSAFE: пара %d — значение вне -900..900/988..2012" % i)
+        errors.append(LEGACY_FAILSAFE_WARNING)
     if cfg.get("txpower_enabled"):
-        tp_ch = int(cfg.get("txpower_channel", 0))
-        if not 1 <= tp_ch <= 16:
-            errors.append("TX_POWER: канал управления должен быть 1..16")
+        tp_ch = int(cfg.get("txpower_channel", 12))
+        if not 6 <= tp_ch <= 16:
+            errors.append("TX_POWER: выберите канал управления CH6..CH16")
         values = [int(cfg.get("txpower_p%d" % i, 0)) for i in range(1, 7)]
-        used = 0
-        for i, v in enumerate(values):
-            if v != 0 and used == i:
-                used += 1
+        used = values.index(0) if 0 in values else len(values)
         if used < 2:
             errors.append("TX_POWER: нужно минимум два ненулевых значения подряд")
+        if any(values[used:]):
+            errors.append("TX_POWER: после первого нуля остальные позиции должны быть нулевыми")
+        if any(abs(value) > TX_POWER_LIMIT for value in values):
+            errors.append(f"TX_POWER: значение вне диапазона -{TX_POWER_LIMIT}..{TX_POWER_LIMIT} мВт")
     return errors
 
 
@@ -89,6 +172,7 @@ def binding_id(phrase):
 def render(cfg):
     lines = [HEADER]
     lines.append("-DZARNITSA_VAULT_BINDING\n")
+    lines.append("-DBINDING_RATE=%d\n" % cfg.get("binding_rate", 50))
     # Сеансовый слой FHSS/CRC: после коннекта пара пересевает хоппинг и CRC
     # от случайного session nonce, при обрыве возвращается на UID-рендеву.
     lines.append("-DZARNITSA_SESSION_LINK\n")
@@ -98,26 +182,29 @@ def render(cfg):
 
     callsign = cfg.get("callsign", "").strip()
     if callsign:
-        # Водяной знак владельца: имя устройства в прошивке (WiFi-сеть, LUA)
+        # Имя устройства в Lua; SSID точки доступа от него не зависит.
         lines.append('-DDEVICE_NAME="%s"\n' % callsign)
-
-    if cfg.get("autotune_enabled", True):
-        value = "%d,%d,%d,%d,%d" % (
-            int(cfg.get("autotune_channel", 17)),
-            int(cfg.get("band1_min", 2400)),
-            int(cfg.get("band1_max", 2480)),
-            int(cfg.get("band2_min", 0)),
-            int(cfg.get("band2_max", 0)),
-        )
-        lines.append('-DAUTO_TUNE="%s"\n' % value)
     else:
-        lines.append("!-DAUTO_TUNE\n")
+        lines.append("!-DDEVICE_NAME\n")
+
+    plan, (low, high), (low2, high2, code) = radio_plan(cfg)
+    if cfg.get("autotune_enabled", True):
+        value = ",".join(map(str, plan))
+        lines.append('-DAUTO_TUNE="%s"\n' % value)
+        lines.append(f'-DCUSTOM_FREQ="{low},{high},0"\n' if low or high else '!-DCUSTOM_FREQ\n')
+    else:
+        lines.append("!-DAUTO_TUNE\n!-DCUSTOM_FREQ\n")
+    lines.append(f'-DCUSTOM_FREQ2="{low2},{high2},0,{code}"\n' if low2 else '!-DCUSTOM_FREQ2\n')
+    mask = fast_mask(cfg)
+    lines.append(f"-DZN_FAST_MASK={mask}\n" if mask else "!-DZN_FAST_MASK\n")
 
     lines.append("-DLOCK_RATE_WHEN_ARMED\n")
 
     disconnect = int(cfg.get("disconnect_sec", 0))
     if disconnect > 0:
         lines.append("-DDISCONNECT_TIMEOUT_SEC=%d\n" % disconnect)
+    else:
+        lines.append("!-DDISCONNECT_TIMEOUT_SEC\n")
 
     if cfg.get("relay_enabled"):
         value = "0,0,0,%d,%d,%d" % (
@@ -126,19 +213,17 @@ def render(cfg):
             int(cfg.get("relay_led_mode", 0)),
         )
         lines.append('-DRELAY="%s"\n' % value)
+    else:
+        lines.append("!-DRELAY\n")
 
-    if cfg.get("failsafe_enabled"):
-        parts = [str(int(cfg.get("failsafe_channel", 12))),
-                 str(int(cfg.get("failsafe_delay_ms", 5000)))]
-        for i in range(1, 5):
-            parts.append(str(int(cfg.get("fs_ch%d" % i, 0))))
-            parts.append(str(int(cfg.get("fs_val%d" % i, 0))))
-        lines.append('-DFAILSAFE="%s"\n' % ",".join(parts))
+    lines.append("!-DFAILSAFE\n")
 
     if cfg.get("txpower_enabled"):
         parts = [str(int(cfg.get("txpower_channel", 12)))]
         parts += [str(int(cfg.get("txpower_p%d" % i, 0))) for i in range(1, 7)]
         lines.append('-DTX_POWER="%s"\n' % ",".join(parts))
+    else:
+        lines.append("!-DTX_POWER\n")
 
     return "".join(lines)
 
@@ -148,12 +233,19 @@ def write(repo_root, cfg):
     if errors:
         raise ValueError("\n".join(errors))
     path = super_defines_path(repo_root)
+    atomic_write(path, render(cfg))
+    return path
+
+
+def atomic_write(path, text):
+    """Never truncate the last saved configuration on an interrupted write."""
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(render(cfg))
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    return path

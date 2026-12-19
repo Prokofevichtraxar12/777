@@ -1,0 +1,232 @@
+-- Run from repo root with Lua 5.2+. Drive the real tool through the EdgeTX
+-- entry points and a CRSF byte queue, not direct access to its field tables.
+local mock = dofile("firmware/lua/mockup/elrsmock.lua")
+local bytes = mock.bytes
+local TX, RADIO, RX = 0xEE, 0xEA, 0xEC
+local ENTER, NEXT, PREV, EXIT = 1, 2, 3, 4
+local now, queue, screen, writes = 0, {}, {}, {}
+local pings, polls, reads, chunks, pops = 0, 0, 0, 0, 0
+local rate, ratio, power, pending = 2, 0, 1
+local busy, popup, protocol = false, nil, true
+
+local function fields()
+  -- TXModuleParameters.cpp order/encoding for the first two slow-link fields.
+  return {
+    bytes(0, 9, "Packet Rate", "7Hz;14Hz;24Hz;44Hz", rate, 0, 3, 0, ""),
+    bytes(0, 9, "Telem Ratio", "Std;;;;;1:16;1:8;1:4;1:2", ratio, 0, 8, 0, ""),
+    bytes(0, 11, "TX Power", 4, 255),
+    bytes(3, 9, "Max Power", "10;25;50", power, 0, 2, 0, "mW"),
+    bytes(0, 9, "Locked", ";Hybrid", 1, 0, 1, 0, ""),
+    bytes(0, 137, "Hidden", "A;B", 1, 0, 1, 0, ""),
+    bytes(0, 13, "Enable WiFi", 0, 200, ""),
+    bytes(0, 12, "Version", "1.0"),
+    bytes(0, 15, "Unknown"),
+    bytes(0, 3, "Offset", 255,254, 255,246, 0,10, 0,0, ""),
+  }
+end
+
+local function reply(cmd, data)
+  queue[#queue+1] = {cmd, data}
+end
+local function identify(id, count)
+  reply(0x29, bytes(RADIO, id, id == TX and "ZN TX" or "ZN RX",
+    0x45,0x4C,0x52,0x53, 0,0,0,0, 0,1,0,0, count,0))
+end
+local function push(cmd, data)
+  if not protocol then return nil end
+  assert(data[2] == RADIO)
+  local id, arg = data[3], data[4]
+  if cmd == 0x28 then
+    assert(data[1] == 0 and #data == 2)
+    pings = pings + 1
+    if pings == 1 then
+      reply(0x29, bytes(RADIO, TX, 65)) -- unterminated name
+      reply(0x29, bytes(RADIO, TX, "short"))
+      identify(RX, 1) -- arriving first must not stop TX discovery
+    else
+      identify(TX, #fields())
+    end
+  elseif cmd == 0x2C then
+    assert(#data == 4)
+    reads = reads + 1
+    if reads == 1 then
+      reply(0x2B, {RADIO, TX, id, 0, 0, 9, 65}) -- retry truncated field
+    elseif data[1] == RX then
+      reply(0x2B, mock.chunk(RX, id, bytes(0, 12, "Receiver", "OK"), arg, 56))
+    else
+      assert(data[1] == TX)
+      if arg > 0 then
+        chunks = chunks + 1
+        reply(0x2B, {RADIO, RX, id, 0, 0}) -- unrelated device, same ID
+        reply(0x2B, {RX, TX, id, 0, 0}) -- wrong destination
+      end
+      reply(0x2B, mock.chunk(TX, id, fields()[id], arg, 18))
+    end
+  elseif cmd == 0x2D then
+    assert(data[1] == TX)
+    if id == 0 then
+      assert(arg == 0)
+      polls = polls + 1
+      reply(0x2E, bytes(RADIO, TX, 1, 1, 44, pending and 17 or 1, pending and "Rate: wait RX" or ""))
+    else
+      if busy then return false end
+      writes[#writes+1] = data
+      if id == 1 then pending = arg
+      elseif id == 2 then ratio = arg
+      elseif id == 4 then power = arg
+      elseif id == 7 then
+        local state = ({[1]=3, [4]=2, [5]=0, [6]=0})[arg]
+        assert(state)
+        local info = state == 3 and "Enter WiFi Update?" or state == 2 and "WiFi Running..." or ""
+        reply(0x2B, mock.chunk(TX, id, bytes(0,13,"Enable WiFi",state,200,info), 0, 56))
+      else assert(id == 10, "unintended write") end
+    end
+  else error("unexpected CRSF command") end
+  return true
+end
+
+local api = {
+  type=type, math=math, string=string, ipairs=ipairs, pcall=pcall, tostring=tostring,
+  LCD_W=128, LCD_H=64, INVERS=1, BLINK=2, BOLD=4, RIGHT=8, SMLSIZE=16, GREY_DEFAULT=0,
+  EVT_VIRTUAL_ENTER=ENTER, EVT_VIRTUAL_NEXT=NEXT, EVT_VIRTUAL_PREV=PREV, EVT_VIRTUAL_EXIT=EXIT,
+  getVersion=function() return "2.11", "tx12-simu", 2, 11, 0, "EdgeTX" end,
+  getTime=function() return now end,
+  crossfireTelemetryPush=push,
+  crossfireTelemetryPop=function()
+    pops = pops + 1
+    local frame = table.remove(queue, 1)
+    if frame then return frame[1], frame[2] end
+  end,
+  popupConfirmation=function(title, message, event)
+    popup = title
+    if event == ENTER then return "OK" elseif event == EXIT then return "CANCEL" end
+  end,
+  lcd={
+    clear=function() screen = {} end,
+    drawFilledRectangle=function(x,y,w,h)
+      assert(x >= 0 and y >= 0 and x+w <= 128 and y+h <= 64)
+    end,
+    drawGauge=function(x,y,w,h,v,max) assert(v >= 0 and v <= max) end,
+    drawText=function(x,y,text,flags)
+      local width = #text * (flags >= 16 and 5 or 6)
+      if flags % 16 >= 8 then x = x - width end
+      assert(x >= 0 and x+width <= 128 and y >= 0 and y+8 <= 64, text)
+      screen[text] = flags
+    end,
+  }
+}
+local function start()
+  local tool = assert(loadfile("firmware/lua/elrs.lua", "t", api))()
+  tool.init()
+  return function(event, dt)
+    pops, popup = 0, nil
+    now = now + (dt or 5)
+    local result = tool.run(event or 0)
+    assert(pops <= 8)
+    return result
+  end
+end
+
+api.crossfireTelemetryPush = nil
+local tick = start()
+assert(tick() == 0 and screen["No CRSF API"] and tick(EXIT) ~= 0)
+api.crossfireTelemetryPush, protocol = push, false
+tick = start()
+assert(tick() == 0 and screen["CRSF not enabled"] and tick(EXIT) ~= 0)
+
+protocol = true
+tick = start()
+local function settle()
+  for i=1,30 do assert(tick() == 0) end
+end
+assert(tick() == 0 and screen["Waiting for TX..."])
+tick()
+tick(nil, 101)
+tick()
+tick(ENTER) -- no write or edit through the partial menu
+settle()
+assert(pings == 2 and polls > 0 and reads > #fields() and chunks > 0)
+assert(screen["Zarnitsa 1"] and screen["1/300 C"] and screen["Packet Rate"])
+assert(screen["24Hz"] == api.INVERS and not screen.Hidden and not screen.Unknown)
+tick(ENTER)
+tick(PREV)
+assert(screen["14Hz"] == api.INVERS + api.BLINK)
+tick(EXIT)
+settle()
+assert(#writes == 0 and screen["24Hz"])
+tick(ENTER)
+tick(NEXT)
+assert(screen["44Hz"])
+busy = true
+tick(ENTER)
+assert(#writes == 0 and screen["Not sent - retry"])
+busy = false
+tick(ENTER)
+assert(#writes == 1 and #writes[1] == 4 and writes[1][3] == 1 and writes[1][4] == 3)
+settle()
+assert(screen["24Hz"] and screen["Rate: wait RX"]) -- not yet committed
+rate, pending = pending, nil
+settle()
+assert(screen["44Hz"] and #writes == 1)
+tick(NEXT)
+tick(ENTER)
+tick(NEXT)
+assert(screen["1:16"])
+tick(ENTER)
+settle()
+assert(#writes == 2 and ratio == 5 and screen["1:16"])
+tick(NEXT)
+tick(ENTER)
+assert(screen["TX Power"] and screen["25mW"])
+tick(ENTER)
+tick(NEXT)
+tick(ENTER)
+settle()
+assert(#writes == 3 and power == 2 and screen["50mW"])
+tick(EXIT)
+tick(NEXT)
+tick(ENTER)
+assert(#writes == 3 and screen.Hybrid) -- one non-empty option: read-only
+tick(NEXT)
+tick(ENTER)
+tick()
+assert(popup == "Enter WiFi Update?")
+tick(EXIT)
+settle()
+assert(#writes == 5 and writes[5][4] == 5)
+tick(ENTER)
+tick()
+tick(ENTER)
+tick()
+assert(popup:match("WiFi Running") and writes[7][4] == 4)
+tick(nil, 201)
+settle()
+assert(#writes == 8 and writes[8][4] == 6)
+tick(NEXT)
+tick(NEXT)
+assert(screen["-2"])
+tick(ENTER)
+tick(PREV)
+tick(ENTER)
+assert(#writes == 9 and writes[9][4] == 255 and writes[9][5] == 253)
+settle()
+assert(screen["-2"]) -- module kept its old value
+tick(NEXT)
+tick(ENTER)
+assert(screen["[ZN RX]"])
+tick(ENTER)
+settle()
+assert(screen.Receiver and screen.OK)
+tick(EXIT)
+settle()
+assert(screen["Zarnitsa 1"] and screen["44Hz"])
+tick(ENTER)
+tick(PREV)
+queue = {}
+tick(ENTER, 301) -- expired local TX: discard the edit even on a save event
+assert(screen["Waiting for TX..."] and #writes == 9)
+settle()
+assert(screen["Zarnitsa 1"] and screen["44Hz"])
+tick(PREV)
+assert(screen["[EXIT]"] and tick(ENTER) ~= 0 and #writes == 9)
+print("elrs: TX12 discovery, chunks, status, settings, readback, folders, commands, RX and exit OK")

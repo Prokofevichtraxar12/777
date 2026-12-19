@@ -124,6 +124,11 @@ typedef struct {
                                         // FUTURE: Custom button actions
 } tx_config_t;
 
+#if defined(TX_POWER) && defined(TARGET_TX)
+extern uint8_t TxPower_Level(uint8_t fallback);
+extern bool TxPower_Dynamic(bool fallback);
+#endif
+
 class TxConfig : public BindphraseConfigurable
 {
 public:
@@ -141,17 +146,29 @@ public:
 #endif
     }
     uint8_t GetTlm() const {
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
-        // Old Off/Race and sparse telemetry settings cannot negotiate maps.
+#if defined(ZARNITSA_SLOW_LINK)
+        // Session, rate readiness and map changes all require feedback.
         if (m_model->tlm < TLM_RATIO_1_16 || m_model->tlm > TLM_RATIO_1_2)
             return TLM_RATIO_STD;
 #endif
         return m_model->tlm;
     }
+#if defined(TX_POWER) && defined(TARGET_TX)
+    uint8_t GetPower() const { return TxPower_Level(m_model->power); }
+    bool GetDynamicPower() const { return TxPower_Dynamic(m_model->dynamicPower); }
+#else
     uint8_t GetPower() const { return m_model->power; }
     bool GetDynamicPower() const { return m_model->dynamicPower; }
+#endif
     uint8_t GetBoostChannel() const { return m_model->boostChannel; }
-    uint8_t GetSwitchMode() const { return m_model->switchMode; }
+    uint8_t GetSwitchMode() const {
+#if defined(ZARNITSA_SLOW_LINK)
+        // Apply to both imported ELRS models and previously saved znmod entries.
+        return ZarnitsaSwitchMode(m_model->switchMode, GetLinkMode() == TX_MAVLINK_MODE);
+#else
+        return m_model->switchMode;
+#endif
+    }
     uint8_t GetAntennaMode() const { return m_model->txAntenna; }
     uint8_t GetLinkMode() const { return m_model->linkMode; }
     bool GetModelMatch() const { return m_model->modelMatch; }
@@ -229,14 +246,8 @@ extern TxConfig config;
 ///////////////////////////////////////////////////
 
 #if defined(TARGET_RX)
+#include "volatile_binding.h"
 constexpr uint8_t PWM_MAX_CHANNELS = 16;
-
-typedef enum : uint8_t {
-    BINDSTORAGE_PERSISTENT = 0,
-    BINDSTORAGE_VOLATILE = 1,
-    BINDSTORAGE_RETURNABLE = 2,
-    BINDSTORAGE_ADMINISTERED = 3,
-} rx_config_bindstorage_t;
 
 typedef union {
     struct {

@@ -208,16 +208,18 @@ void test_sessionlink_negotiates_crypto(void)
 
     OTA_AutoTune_s pkt;
     TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
-    TEST_ASSERT_EQUAL(1, pkt.fullDomain); // the TX offers encryption
+    TEST_ASSERT_EQUAL(1, pkt.base); // the TX offers encryption
 
     // The RX takes the offer and echoes it back
     SessionLink_RxReceive(&pkt);
     OTA_AutoTune_s echo;
     TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
-    TEST_ASSERT_EQUAL(1, echo.fullDomain);
+    TEST_ASSERT_EQUAL(1, echo.base);
 
     // The TX confirms and applies: encryption starts on both apply paths
     SessionLink_TxReceive(&echo);
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    SessionLink_TxPacketSent();
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(AirCrypto_IsActive());
 }
@@ -231,8 +233,11 @@ void test_sessionlink_plaintext_offer_gets_plaintext_session(void)
 
     OTA_AutoTune_s pkt;
     TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
-    pkt.fullDomain = 0; // an older RX ignores the bit and echoes 0
+    pkt.base = 0; // an older RX ignores the bit and echoes 0
     SessionLink_TxReceive(&pkt);
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    TEST_ASSERT_EQUAL(0, pkt.base);
+    SessionLink_TxPacketSent();
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(SessionLink_IsActive());
     TEST_ASSERT_FALSE(AirCrypto_IsActive());
@@ -251,6 +256,8 @@ void test_sessionlink_link_down_stops_crypto(void)
     OTA_AutoTune_s echo;
     TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
     SessionLink_TxReceive(&echo);
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    SessionLink_TxPacketSent();
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(AirCrypto_IsActive());
 
@@ -353,7 +360,7 @@ void test_sessionlink_crypto_capability_gate(void)
 
     OTA_AutoTune_s pkt;
     TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
-    TEST_ASSERT_EQUAL(1, pkt.fullDomain); // the TX still offers
+    TEST_ASSERT_EQUAL(1, pkt.base); // the TX still offers
 
     // The RX is a second device: wipe the TX-side statics this process shares
     SessionLink_OnLinkDown();
@@ -363,8 +370,9 @@ void test_sessionlink_crypto_capability_gate(void)
     SessionLink_RxReceive(&pkt);
     OTA_AutoTune_s echo;
     TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
-    TEST_ASSERT_EQUAL(0, echo.fullDomain); // but this RX cannot take it
-
+    TEST_ASSERT_EQUAL(0, echo.base); // but this RX cannot take it
+    echo.kind = SESSIONLINK_COMMIT_KIND;
+    SessionLink_RxReceive(&echo);
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(SessionLink_IsActive());
     TEST_ASSERT_FALSE(AirCrypto_IsActive());

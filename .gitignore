@@ -1,5 +1,11 @@
-# MILStudio: локальные настройки, зашифрованное хранилище, артефакты сборки
+# Зарница: локальные настройки, зашифрованное хранилище, артефакты сборки
+/.venv/
+/02.04.2026.pdf
+/de_tracker
+/de_tracker.config.local
+/de_tracker.config.module.json
 app/settings.json
+app/bench-cases.json
 app/vault.dat
 app/assets/
 app/build/

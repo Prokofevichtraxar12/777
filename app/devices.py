@@ -1,4 +1,4 @@
-"""Каталог аппаратуры. Наличие цели ExpressLRS не означает поддержку записи."""
+"""Каталог аппаратуры. Наличие платы в каталоге не означает поддержку записи."""
 
 import json
 from dataclasses import dataclass
@@ -13,7 +13,17 @@ DEVICES = {
         "role": "Передатчик (TX)",
         "chip": "ESP32 + SX1280",
         "description": "RadioMaster TX12 MK2 Internal 2.4GHz TX",
-        "wifi_hint": "Сеть ExpressLRS TX, пароль expresslrs",
+        "wifi_hint": "Сеть Zarnitsa TX, пароль expresslrs",
+    },
+    "micro1w": {
+        "name": "BETAFPV Micro TX 1W",
+        "target": ("betafpv", "tx_2400", "micro1w"),
+        "vendor": "BETAFPV",
+        "model": "Micro TX 1W",
+        "role": "Передатчик (TX)",
+        "chip": "ESP32 + SX1280",
+        "description": "BETAFPV 2.4GHz 1W Micro TX",
+        "wifi_hint": "Сеть Zarnitsa TX, пароль expresslrs",
     },
     "sb_nano": {
         "name": "SpeedyBee Nano 2.4GHz",
@@ -23,11 +33,23 @@ DEVICES = {
         "role": "Приёмник (RX)",
         "chip": "ESP8285 + SX1280",
         "description": "SpeedyBee Nano 2.4GHz RX",
-        "wifi_hint": "Сеть ExpressLRS RX, пароль expresslrs",
+        "wifi_hint": "Сеть Zarnitsa RX, пароль expresslrs",
+    },
+    "bf_nano": {
+        "name": "BETAFPV Nano 2.4GHz",
+        "target": ("betafpv", "rx_2400", "nano"),
+        "vendor": "BETAFPV",
+        "model": "Nano",
+        "role": "Приёмник (RX)",
+        "chip": "ESP8285 + SX1280",
+        "description": "BETAFPV 2.4GHz Nano RX",
+        "wifi_hint": "Сеть Zarnitsa RX, пароль expresslrs",
     },
 }
 
-DEVICE_ORDER = ["tx12", "sb_nano"]
+TRANSMITTERS = ("tx12", "micro1w")
+RECEIVERS = ("sb_nano", "bf_nano")
+DEVICE_ORDER = [*TRANSMITTERS, *RECEIVERS]
 BANDS = {"2400": "2,4 ГГц", "900": "900 МГц", "dual": "2,4 ГГц + 900 МГц"}
 
 
@@ -50,8 +72,10 @@ class Device:
 
 def catalog(repo_root):
     # Only explicit flasher presets can be selected for a firmware operation.
-    devices = [Device(d["target"], d["vendor"], d["model"], d["chip"], preset)
-               for preset, d in DEVICES.items()]
+    devices = []
+    for preset in DEVICE_ORDER:
+        d = DEVICES[preset]
+        devices.append(Device(d["target"], d["vendor"], d["model"], d["chip"], preset))
     supported = {d.target for d in devices}
     if not repo_root:
         return devices

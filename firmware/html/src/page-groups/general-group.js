@@ -2,6 +2,10 @@ import '../pages/binding-panel.js'
 import '../pages/wifi-panel.js'
 import '../pages/update-panel.js'
 
+// FEATURE:HAS_SX128X
+import '../pages/radio-options-panel.js'
+// /FEATURE:HAS_SX128X
+
 // FEATURE:IS_TX
 import '../pages/tx-options-panel.js'
 // FEATURE:NOT IS_8285

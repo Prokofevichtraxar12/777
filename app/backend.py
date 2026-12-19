@@ -15,7 +15,9 @@ REPO_MARKERS = ("firmware/user_defines.txt", "flasher/milflasher.py")
 
 def find_repo_root(start=None):
     """Идём вверх от start, пока не найдём корень репозитория с прошивкой."""
-    here = os.path.abspath(start or os.path.dirname(__file__))
+    # A one-file executable unpacks __file__ to a temporary directory.
+    entrypoint = sys.executable if getattr(sys, "frozen", False) else __file__
+    here = os.path.abspath(start or os.path.dirname(entrypoint))
     while True:
         if all(os.path.isfile(os.path.join(here, m)) for m in REPO_MARKERS):
             return here
@@ -75,18 +77,23 @@ class Runner:
     def build(self, preset):
         return self.run(["build", preset, "--generic"], "Сборка без ключа: %s" % preset)
 
-    def seal(self, preset, key, uid):
-        return self.run(["seal", preset], "Шифрование %s.znfw" % preset, material=key + uid)
+    def seal(self, preset, key, uid, expected):
+        return self.run(["seal", preset], "Шифрование %s.znfw" % preset, material=key + uid + expected)
 
-    def flash_uart(self, preset, key, port, erase=False):
+    def verify_pair(self, tx, rx, keys, settings):
+        return self.run(["verify-pair", tx, "--receiver", rx],
+                        "Проверка контейнеров, сетки, Bind и таблиц SF: %s + %s" % (tx, rx),
+                        material=keys + settings)
+
+    def flash_uart(self, preset, key, port, erase, expected):
         argv = ["flash-private", preset, "--port", port]
         if erase:
             argv.append("--erase")
-        return self.run(argv, "Прошивка %s по UART" % preset, material=key)
+        return self.run(argv, "Прошивка %s по UART" % preset, material=key + expected)
 
-    def flash_wifi(self, preset, key, address):
+    def flash_wifi(self, preset, key, address, expected):
         argv = ["flash-private", preset, "--wifi", "--address", address]
-        return self.run(argv, "Прошивка %s по WiFi" % preset, material=key)
+        return self.run(argv, "Прошивка %s по WiFi" % preset, material=key + expected)
 
     def _worker(self, cmd, summary, material):
         ok = False
@@ -101,6 +108,9 @@ class Runner:
                 if self._proc.returncode == 3:
                     self.on_line("!! Нет подходящего образа. Проверьте пару, плату и "
                                  "хранилище или соберите заново.")
+                elif self._proc.returncode == 4:
+                    self.on_line("!! Образ не соответствует профилю или устарел. Сохраните «Связь» "
+                                 "и пересоберите обе платы. Эта операция не записала образ.")
                 elif self._proc.returncode:
                     self.on_line("!! Проверьте зависимости flasher/requirements.txt, "
                                  "сборку и подключение платы.")

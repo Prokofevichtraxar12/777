@@ -1,15 +1,17 @@
-"""Страницы MILStudio: устройства, параметры связи, ключи, профили, консоль."""
+"""Страницы приложения «Зарница»: прошивка, параметры связи, ключи, профили, консоль."""
 
-import random
+import secrets
 import time
 import tkinter as tk
-from tkinter import simpledialog
+from tkinter import messagebox, simpledialog
 
 import customtkinter as ctk
 
 import theme
+from config_gen import BIND_RATES, GRID_MIN, GRID_MAX, TX_POWER_LIMIT
 from devices import DEVICES, DEVICE_ORDER
 from backend import list_ports
+from vault import VaultError
 
 
 def card(parent):
@@ -96,6 +98,7 @@ class FlashPage(ctk.CTkScrollableFrame):
         self.addr_vars = {}
         self.addr_entries = {}
         self.erase_vars = {}
+        self.cards = {}
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.pack(fill="x", pady=(0, theme.PAD))
@@ -103,25 +106,33 @@ class FlashPage(ctk.CTkScrollableFrame):
         title(top, "Проверка перед прошивкой").pack(side="left")
         pair = card(self)
         pair.pack(fill="x", pady=(0, theme.PAD))
-        h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
+        h1(pair, "Зарница 1 — прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Снимите винты. Обновляется внутренний модуль пульта, не EdgeTX."
-              ).pack(anchor="w", padx=theme.PAD)
-        muted(pair, "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
+        muted(pair, "Снимите винты. На TX12 обновляется только внутренний радиомодуль. "
+                    "Профиль Micro TX — только для версии 2,4 ГГц 1 Вт. "
+                    "У двух Nano разные настройки питания и мощности. "
+                    "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
                     "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
-                    "передаётся открытым HTTP. На плате шифрование не включается.",
+                    "передаётся открытым HTTP. Память платы не шифруется. "
+                    "Состояние шифрования радиоканала смотрите в Lua → TX crypto.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
-        accent_button(pair, "Собрать и прошить пару",
-                      self.flash_pair, height=40).pack(padx=theme.PAD,
-                                                       pady=theme.PAD, anchor="w")
+        accent_button(pair, "Собрать и прошить пару", self.flash_pair).pack(
+            anchor="w", padx=theme.PAD, pady=theme.PAD)
 
         for preset in DEVICE_ORDER:
             self._device_card(preset)
 
+    def show_pair(self, pair):
+        for frame in self.cards.values():
+            frame.pack_forget()
+        for key in pair:
+            self._sync_method(key)
+            self.cards[key].pack(fill="x", pady=(0, theme.PAD))
+
     def _device_card(self, preset):
         dev = DEVICES[preset]
         frame = card(self)
-        frame.pack(fill="x", pady=(0, theme.PAD))
+        self.cards[preset] = frame
 
         top = ctk.CTkFrame(frame, fg_color="transparent")
         top.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -190,10 +201,6 @@ class FlashPage(ctk.CTkScrollableFrame):
             self.port_vars[preset].set(ports[0] if len(ports) == 1 else "")
         return ports
 
-    def sync_methods(self):
-        for preset in DEVICE_ORDER:
-            self._sync_method(preset)
-
     def selected_port(self, preset):
         return self.port_vars[preset].get().strip()
 
@@ -211,18 +218,18 @@ class FlashPage(ctk.CTkScrollableFrame):
 
 
 class LinkPage(ctk.CTkScrollableFrame):
-    def __init__(self, master, app):
+    def __init__(self, master, app, draft=None):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         self.app = app
-        cfg = app.cfg
+        cfg = app.cfg if draft is None else draft
         title(self, "Параметры связи").pack(anchor="w", pady=(0, theme.PAD))
 
         key_card = card(self)
         key_card.pack(fill="x", pady=(0, theme.PAD))
         h1(key_card, "Ключ привязки").pack(anchor="w", padx=theme.PAD,
                                            pady=(theme.PAD, 4))
-        muted(key_card, "Фраза задаёт идентификатор пары ExpressLRS. Она не шифрует "
-                        "радиоканал. Не используйте пароль от хранилища или других сервисов.",
+        muted(key_card, "Для TX и RX выберите одну запись. Фраза задаёт идентификатор пары. "
+                        "Не используйте пароль от хранилища или других сервисов.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         row = ctk.CTkFrame(key_card, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -239,7 +246,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             side="right", padx=8)
         cs_row = ctk.CTkFrame(key_card, fg_color="transparent")
         cs_row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
-        muted(cs_row, "Позывной владельца (водяной знак, до 16 латинских символов):"
+        muted(cs_row, "Позывной в Lua (до 16 символов: латиница, цифры, _ и -):"
               ).pack(side="left")
         self.callsign_var = tk.StringVar(value=cfg.get("callsign", ""))
         entry(cs_row, textvariable=self.callsign_var, width=180).pack(side="right")
@@ -248,44 +255,98 @@ class LinkPage(ctk.CTkScrollableFrame):
         at.pack(fill="x", pady=(0, theme.PAD))
         head = ctk.CTkFrame(at, fg_color="transparent")
         head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
-        h1(head, "AUTO_TUNE — автоподбор рабочих частот").pack(side="left")
+        h1(head, "Управление частотами — AUTO_TUNE / SWITCH").pack(side="left")
         self.at_var = tk.BooleanVar(value=cfg.get("autotune_enabled", True))
         ctk.CTkSwitch(head, text="", variable=self.at_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(at, "17 — постоянный автоподбор по потерям и фоновому шуму. Для CH1–16: "
-                  "низ — заданные частоты, середина — автоподбор, верх — весь диапазон. "
-                  "Частота синхронизации 2440,4 МГц сохраняется всегда. Для смены карты "
+        muted(at, "17 — постоянный автоподбор по потерям и фоновому шуму. Для CH6–12: "
+                  "низ — CUSTOM_FREQ (0,0 — вся сетка), середина — RX меняет набор "
+                  "частот по качеству приёма, верх — обе заданные полосы целиком. "
+                  "SYNC всегда используется: 2403,125 МГц на широкой сетке или 2450,4 МГц, "
+                  "если все заданные интервалы внутри 2400–2500 МГц. Для смены карты "
                   "нужны подтверждение TX и телеметрия 1:2–1:16. Обновите обе платы вместе.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        muted(at, "По умолчанию и при отключении AUTO_TUNE — 2100–2700 МГц. "
+                  "За пределами паспортной полосы работа не проверена. Используйте "
+                  "экранированный стенд и соблюдайте местные ограничения на передачу.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(6, 0))
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 17))
-        labeled_spin(grid, "Канал CH1..CH16 (0 = только заданные частоты, 17+ = авто)",
-                     self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
-        self.b1min = tk.IntVar(value=cfg.get("band1_min", 2400))
-        self.b1max = tk.IntVar(value=cfg.get("band1_max", 2480))
+        labeled_spin(grid, "Канал CH6–12 (0 = база, 17+ = без переключателя)",
+                     self.at_ch, 0, 32).grid(row=0, column=0, sticky="ew", pady=3)
+        self.b1min = tk.IntVar(value=cfg.get("band1_min", GRID_MIN))
+        self.b1max = tk.IntVar(value=cfg.get("band1_max", GRID_MAX))
         self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
         self.b2max = tk.IntVar(value=cfg.get("band2_max", 0))
-        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, 2400, 2480
-                     ).grid(row=1, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, 2400, 2480
-                     ).grid(row=2, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, 2480
-                     ).grid(row=3, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2480
-                     ).grid(row=4, column=0, sticky="w", pady=3)
+        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, GRID_MIN, GRID_MAX
+                     ).grid(row=1, column=0, sticky="ew", pady=3)
+        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, GRID_MIN, GRID_MAX
+                     ).grid(row=2, column=0, sticky="ew", pady=3)
+        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, GRID_MAX
+                     ).grid(row=3, column=0, sticky="ew", pady=3)
+        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, GRID_MAX
+                     ).grid(row=4, column=0, sticky="ew", pady=3)
+        self.custom_min = tk.IntVar(value=cfg.get("custom_min", 0))
+        self.custom_max = tk.IntVar(value=cfg.get("custom_max", 0))
+        labeled_spin(grid, "CUSTOM_FREQ, min (МГц)", self.custom_min, 0, GRID_MAX
+                     ).grid(row=5, column=0, sticky="ew", pady=3)
+        labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, GRID_MAX
+                     ).grid(row=6, column=0, sticky="ew", pady=3)
+        self.dual_var = tk.BooleanVar(value=cfg.get("dual_enabled", False))
+        ctk.CTkSwitch(at, text="CUSTOM_FREQ2 — чередовать полосы вместо AUTO_TUNE",
+                      variable=self.dual_var, progress_color=theme.ACCENT).pack(anchor="w", padx=theme.PAD)
+        muted(at, "Задайте два непересекающихся поддиапазона выше. Первый станет CUSTOM_FREQ, "
+                  "второй — CUSTOM_FREQ2. Отдельная база — 0,0. CH6–12: низ — первая полоса, "
+                  "середина — чередование, верх — вторая. 17 — всегда чередовать. "
+                  "SYNC сохраняется. Не Gemini. Изменение полос через Wi-Fi в этом режиме отключено.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(6, theme.PAD))
+
+        fast = card(self)
+        fast.pack(fill="x", pady=(0, theme.PAD))
+        h1(fast, "FAST_SWITCH — приоритет AUX в Hybrid").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        muted(fast, "До четырёх каналов. При изменении положения они передаются раньше очереди. "
+                    "В Wide приоритета нет. Стики и ARM передаются в каждом RC-пакете.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        row = ctk.CTkFrame(fast, fg_color="transparent")
+        row.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.fast_vars = []
+        for bit in range(7):
+            var = tk.BooleanVar(value=bool(cfg.get("fast_mask", 0) & (1 << bit)))
+            self.fast_vars.append(var)
+            ctk.CTkCheckBox(row, text=f"CH{bit + 6}", variable=var, width=84,
+                            fg_color=theme.ACCENT).pack(side="left")
 
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(guard, "TX12 → ExpressLRS → Packet Rate: 7, 14 или 24 Гц до ARM. "
-                     "При ARM выбор заблокирован. При 7 Гц интервал слотов — 143 мс, "
-                     "команды могут приходить реже. Проверьте failsafe без винтов.",
+        muted(guard, "После подключения RX в меню Lua: Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11) "
+                     "или 7 Гц (SF12). При ARM выбор заблокирован. Wait session — дождитесь сеанса "
+                     "и повторите выбор. Rate: wait RX — ожидание подтверждения "
+                     "приёмника, не контроллера. Rate unchanged — скорость не изменилась, проверьте DISARM "
+                     "и телеметрию. Check RC input — проверьте каналы пульта. До ARM дождитесь повторной "
+                     "синхронизации и проверьте каналы на контроллере. На 7 Гц при 1:4 телеметрия и SYNC "
+                     "подряд дают паузу около 429 мс.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
+        row = ctk.CTkFrame(guard, fg_color="transparent")
+        row.pack(fill="x", padx=theme.PAD, pady=6)
+        muted(row, "Скорость привязки TX и RX, Гц (Restore Pair)").pack(side="left")
+        self.bind_rate = ctk.CTkOptionMenu(row, values=[str(hz) for hz in BIND_RATES],
+                                           width=100, fg_color=theme.BG_INPUT, text_color=theme.TEXT,
+                                           button_color=theme.ACCENT_DIM)
+        saved_bind = cfg.get("binding_rate", 50)
+        self.bind_rate.set(str(saved_bind) if type(saved_bind) is int and saved_bind in BIND_RATES else "—")
+        self.bind_rate.pack(side="left", padx=12)
+        muted(guard, "По умолчанию 50 Гц. При изменении пересоберите обе платы. "
+                     "На рабочий Packet Rate эта настройка не влияет.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         self.disc_var = tk.IntVar(value=cfg.get("disconnect_sec", 0))
         row = labeled_spin(guard, "DISCONNECT: таймаут потери связи, сек "
                                   "(0 = штатный, по пакетрейту)", self.disc_var, 0, 600)
-        row.pack(anchor="w", padx=theme.PAD, pady=(4, theme.PAD))
+        row.pack(anchor="w", padx=theme.PAD, pady=4)
+        muted(guard, "При потере связи действует штатный failsafe. Подмены каналов нет. "
+                     "Настройте failsafe полётного контроллера и проверьте его без винтов.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(0, theme.PAD))
 
         relay = card(self)
         relay.pack(fill="x", pady=(0, theme.PAD))
@@ -295,15 +356,15 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.relay_var = tk.BooleanVar(value=cfg.get("relay_enabled", False))
         ctk.CTkSwitch(head, text="", variable=self.relay_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(relay, "LED SpeedyBee Nano (GPIO16) загорается на выбранной позиции "
-                     "канала: маяк для поиска модели или индикатор режима. "
-                     "Пока RELAY активен, LED не показывает статус связи.",
+        muted(relay, "Выход LED на Nano (GPIO16) активен в выбранной позиции при наличии "
+                     "свежих данных управления. Код 11 — любая позиция. Инверсия меняет полярность "
+                     "выхода. При включённом RELAY штатная индикация связи отключена.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         rgrid = ctk.CTkFrame(relay, fg_color="transparent")
         rgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.relay_ch = tk.IntVar(value=cfg.get("relay_led_channel", 8))
         self.relay_pos = tk.IntVar(value=cfg.get("relay_led_pos", 31))
-        labeled_spin(rgrid, "Канал CH1..CH16", self.relay_ch, 1, 16
+        labeled_spin(rgrid, "Канал CH6..CH12", self.relay_ch, 6, 12
                      ).grid(row=0, column=0, sticky="w", pady=3)
         labeled_spin(rgrid, "Позиция (N*10+позиция, 31 = 3-поз., поз.1)",
                      self.relay_pos, 11, 99).grid(row=1, column=0, sticky="w", pady=3)
@@ -313,40 +374,6 @@ class LinkPage(ctk.CTkScrollableFrame):
                         text_color=theme.TEXT,
                         font=theme.FONT_BODY).grid(row=2, column=0, sticky="w", pady=3)
 
-        fs = card(self)
-        fs.pack(fill="x", pady=(0, theme.PAD))
-        head = ctk.CTkFrame(fs, fg_color="transparent")
-        head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
-        h1(head, "FAILSAFE — поведение при потере связи").pack(side="left")
-        self.fs_var = tk.BooleanVar(value=cfg.get("failsafe_enabled", False))
-        ctk.CTkSwitch(head, text="", variable=self.fs_var,
-                      progress_color=theme.ACCENT).pack(side="right")
-        muted(fs, "Две стадии: сначала удержание последних значений (hold), через "
-                  "задержку — подмена до 4 каналов (абсолют 988–2012 мкс или дельта "
-                  "±900). Канал управления: низ = фейлсейф выкл (работает фейлсейф "
-                  "полётника), середина = по потере связи, верх = принудительно "
-                  "(проверка на столе).",
-              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
-        fgrid = ctk.CTkFrame(fs, fg_color="transparent")
-        fgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
-        self.fs_ch = tk.IntVar(value=cfg.get("failsafe_channel", 12))
-        self.fs_delay = tk.IntVar(value=cfg.get("failsafe_delay_ms", 5000))
-        labeled_spin(fgrid, "Канал управления CH1..CH16", self.fs_ch, 1, 16
-                     ).grid(row=0, column=0, sticky="w", pady=3)
-        labeled_spin(fgrid, "Задержка hold, мс", self.fs_delay, 0, 60000
-                     ).grid(row=1, column=0, sticky="w", pady=3)
-        self.fs_pairs = []
-        for i in range(4):
-            ch_var = tk.IntVar(value=cfg.get("fs_ch%d" % (i + 1), 0))
-            val_var = tk.IntVar(value=cfg.get("fs_val%d" % (i + 1), 0))
-            self.fs_pairs.append((ch_var, val_var))
-            pair = ctk.CTkFrame(fgrid, fg_color="transparent")
-            muted(pair, "Канал %d (0 = выкл):" % (i + 1)).pack(side="left")
-            number(pair, ch_var, 0, 16, width=4).pack(side="left", padx=10, ipady=4)
-            muted(pair, "значение:").pack(side="left")
-            number(pair, val_var, -900, 2012, step=25).pack(side="left", padx=10, ipady=4)
-            pair.grid(row=2 + i, column=0, sticky="w", pady=2)
-
         tp = card(self)
         tp.pack(fill="x", pady=(0, theme.PAD))
         head = ctk.CTkFrame(tp, fg_color="transparent")
@@ -355,14 +382,15 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.tp_var = tk.BooleanVar(value=cfg.get("txpower_enabled", False))
         ctk.CTkSwitch(head, text="", variable=self.tp_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(tp, "До 6 позиций, мВт на позицию; число позиций = значения до "
-                  "первого нуля. Отрицательное = динамическая мощность с потолком "
-                  "(включите Dynamic Power в LUA; для фиксированных — выключите).",
+        muted(tp, "Задайте 2–6 позиций в мВт, остальные оставьте нулевыми. "
+                  "Положительное значение — ближайший фиксированный уровень. "
+                  "Отрицательное — динамическая мощность с потолком по модулю числа "
+                  "(округление вниз). Действуют минимум и максимум платы.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         tgrid = ctk.CTkFrame(tp, fg_color="transparent")
         tgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.tp_ch = tk.IntVar(value=cfg.get("txpower_channel", 12))
-        labeled_spin(tgrid, "Канал управления CH1..CH16", self.tp_ch, 1, 16
+        labeled_spin(tgrid, "Канал управления CH6..CH16", self.tp_ch, 6, 16
                      ).grid(row=0, column=0, sticky="w", pady=3)
         self.tp_vals = []
         prow = ctk.CTkFrame(tgrid, fg_color="transparent")
@@ -370,7 +398,7 @@ class LinkPage(ctk.CTkScrollableFrame):
             var = tk.IntVar(value=cfg.get("txpower_p%d" % (i + 1), 0))
             self.tp_vals.append(var)
             muted(prow, "П%d:" % (i + 1)).pack(side="left", padx=(8 if i else 0, 2))
-            number(prow, var, -10000, 10000, width=7, step=50).pack(side="left", ipady=4)
+            number(prow, var, -TX_POWER_LIMIT, TX_POWER_LIMIT, width=7, step=50).pack(side="left", ipady=4)
         prow.grid(row=1, column=0, sticky="w", pady=3)
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
@@ -406,26 +434,25 @@ class LinkPage(ctk.CTkScrollableFrame):
             "binding_phrase": self.app.vault_phrase(self.key_var.get()) or "",
             "callsign": self.callsign_var.get(),
             "autotune_enabled": self.at_var.get(),
+            "dual_enabled": self.dual_var.get(),
+            "fast_mask": sum(1 << i for i, var in enumerate(self.fast_vars) if var.get()),
             "autotune_channel": self.at_ch.get(),
             "band1_min": self.b1min.get(),
             "band1_max": self.b1max.get(),
             "band2_min": self.b2min.get(),
             "band2_max": self.b2max.get(),
+            "custom_min": self.custom_min.get(),
+            "custom_max": self.custom_max.get(),
             "lock_rate_armed": True,
+            "binding_rate": int(self.bind_rate.get()) if self.bind_rate.get() != "—" else None,
             "disconnect_sec": self.disc_var.get(),
             "relay_enabled": self.relay_var.get(),
             "relay_led_channel": self.relay_ch.get(),
             "relay_led_pos": self.relay_pos.get(),
             "relay_led_mode": 1 if self.relay_inv.get() else 0,
-            "failsafe_enabled": self.fs_var.get(),
-            "failsafe_channel": self.fs_ch.get(),
-            "failsafe_delay_ms": self.fs_delay.get(),
             "txpower_enabled": self.tp_var.get(),
             "txpower_channel": self.tp_ch.get(),
         }
-        for i, (ch_var, val_var) in enumerate(self.fs_pairs):
-            cfg["fs_ch%d" % (i + 1)] = ch_var.get()
-            cfg["fs_val%d" % (i + 1)] = val_var.get()
         for i, var in enumerate(self.tp_vals):
             cfg["txpower_p%d" % (i + 1)] = var.get()
         return cfg
@@ -509,6 +536,8 @@ class VaultPage(ctk.CTkFrame):
         return True
 
     def _change_password(self):
+        if self._busy():
+            return
         password = simpledialog.askstring("Зарница", "После смены пароля соберите .znfw заново.\n"
                                           "Новый пароль (от 12 символов):",
                                           show="•", parent=self)
@@ -534,16 +563,19 @@ class VaultPage(ctk.CTkFrame):
 
         add = card(self._body)
         add.pack(fill="x", pady=(0, theme.PAD))
-        h2(add, "Новый ключ").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        h2(add, "Новый ключ пары TX + RX").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        muted(add, "Пустые поля заполнятся автоматически. Название пары открыто, фраза хранится в vault.dat.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(0, 8))
         row = ctk.CTkFrame(add, fg_color="transparent")
-        row.pack(fill="x", padx=theme.PAD, pady=(0, theme.PAD))
-        self._label = entry(row, placeholder_text="Название (например «основная пара»)",
-                            width=220)
-        self._label.pack(side="left")
-        self._phrase = entry(row, placeholder_text="Фраза биндинга", show="•", width=180)
+        row.pack(fill="x", padx=theme.PAD)
+        self._generate_button = accent_button(row, "Сгенерировать ключ", self._generate, height=38)
+        self._generate_button.pack(side="right")
+        self._label = entry(row, placeholder_text="Название пары", width=160)
+        self._label.pack(side="left", expand=True, fill="x")
+        self._phrase = entry(row, placeholder_text="Своя фраза", show="•", width=150)
         self._phrase.pack(side="left", padx=8, expand=True, fill="x")
-        ghost_button(row, "Сгенерировать", self._generate, width=130).pack(side="left")
-        accent_button(row, "Добавить", self._add, width=110).pack(side="left", padx=8)
+        self._key_status = muted(add, "", wraplength=720, justify="left", anchor="w")
+        self._key_status.pack(fill="x", padx=theme.PAD, pady=(4, 8))
 
         self._list = ctk.CTkScrollableFrame(self._body, fg_color="transparent")
         self._list.pack(fill="both", expand=True)
@@ -577,24 +609,45 @@ class VaultPage(ctk.CTkFrame):
         btn.configure(text="Показать",
                       command=lambda: self._reveal(btn, label, index))
 
-    def _generate(self):
-        phrase = "-".join("%04d" % random.SystemRandom().randint(0, 9999)
-                          for _ in range(4))
-        self._phrase.delete(0, "end")
-        self._phrase.insert(0, phrase)
+    def _busy(self):
+        if not self.app.operation_pending:
+            return False
+        self._key_status.configure(text="Дождитесь завершения текущей операции.", text_color=theme.WARNING)
+        return True
 
-    def _add(self):
-        try:
-            self.app.vault.add_key(self._label.get().strip(),
-                                   self._phrase.get().strip())
-        except Exception as exc:
-            self.app.log("Хранилище: %s" % exc)
+    def _generate(self):
+        if self._busy():
             return
-        self.app.on_vault_opened()
+        try:
+            label = self._label.get().strip() or "Пара " + secrets.token_hex(3).upper()
+            phrase = self._phrase.get().strip() or secrets.token_urlsafe(16)
+            self.app.vault.add_key(label, phrase)
+        except VaultError as exc:
+            self._key_status.configure(text=str(exc), text_color=theme.DANGER)
+            return
+        except OSError:
+            self._key_status.configure(text="Не удалось записать vault.dat.", text_color=theme.DANGER)
+            return
+        self.app.on_vault_opened(select_label=label)
         self.refresh()
+        self._key_status.configure(text=f"Ключ «{label}» сохранён и выбран. Сохраните параметры в «Связи» "
+                                   "и сделайте резервную копию vault.dat.", text_color=theme.SUCCESS)
 
     def _delete(self, index):
-        self.app.vault.delete_key(index)
+        if self._busy():
+            return
+        revision = self.app.vault.revision
+        if not messagebox.askyesno("Удалить ключ пары?",
+                                   "Для доступа к прежним сборкам потребуется резервная копия vault.dat. "
+                                   "Удалить запись?", parent=self, default=messagebox.NO):
+            return
+        if revision is not self.app.vault.revision:  # Auto-lock while dialog was open.
+            return
+        try:
+            self.app.vault.delete_key(index)
+        except OSError:
+            self._key_status.configure(text="Не удалось записать vault.dat.", text_color=theme.DANGER)
+            return
         self.app.on_vault_opened()
         self.refresh()
 
@@ -604,18 +657,24 @@ class VaultPage(ctk.CTkFrame):
 
 class ProfilesPage(ctk.CTkScrollableFrame):
     PROFILES = [
-        ("Без автоподбора", "AUTO_TUNE выключен, штатный таймаут разрыва.",
-         {"autotune_enabled": False, "lock_rate_armed": True,
+        ("Без автоподбора", "AUTO_TUNE выключен, вся сетка 2100–2700 МГц, штатный таймаут разрыва.",
+         {"autotune_enabled": False, "dual_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Весь диапазон", "Постоянный AUTO_TUNE, 2400–2480 МГц. Телеметрия Std (1:4).",
-         {"autotune_enabled": True, "autotune_channel": 17,
-          "band1_min": 2400, "band1_max": 2480, "band2_min": 0, "band2_max": 0,
+        ("Весь диапазон", "Постоянный AUTO_TUNE, 2100–2700 МГц. Телеметрия Std (1:4).",
+         {"autotune_enabled": True, "dual_enabled": False, "autotune_channel": 17,
+          "band1_min": GRID_MIN, "band1_max": GRID_MAX, "band2_min": 0, "band2_max": 0,
+          "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
         ("Два участка", "CH7 в среднем положении — автоподбор в пределах двух "
-                         "участков 2400–2442 и 2457–2480 МГц. Телеметрия Std (1:4).",
-         {"autotune_enabled": True, "autotune_channel": 7,
-          "band1_min": 2400, "band1_max": 2442, "band2_min": 2457, "band2_max": 2480,
+                         "участков 2100–2350 и 2450–2700 МГц плюс SYNC 2403,125 МГц.",
+         {"autotune_enabled": True, "dual_enabled": False, "autotune_channel": 7,
+          "band1_min": GRID_MIN, "band1_max": 2350, "band2_min": 2450, "band2_max": GRID_MAX,
+          "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
+        ("SWITCH по CH7", "2400–2430 / 2455–2480 МГц и общий SYNC. В середине — по очереди.",
+         {"autotune_enabled": True, "dual_enabled": True, "autotune_channel": 7,
+          "band1_min": 2400, "band1_max": 2430, "band2_min": 2455, "band2_max": 2480,
+          "custom_min": 0, "custom_max": 0, "lock_rate_armed": True}),
     ]
 
     def __init__(self, master, app):

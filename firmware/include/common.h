@@ -115,6 +115,7 @@ typedef enum : uint8_t
     RATE_ZARNITSA_24HZ = 40,
     RATE_ZARNITSA_14HZ,
     RATE_ZARNITSA_7HZ,
+    RATE_ZARNITSA_44HZ,
 
     RATE_LORA_DUAL_100HZ_8CH = 100,
     RATE_LORA_DUAL_150HZ,
@@ -144,7 +145,7 @@ typedef struct expresslrs_rf_pref_params_s
 {
     uint8_t index;
     int16_t RXsensitivity;                // expected min RF sensitivity
-    uint16_t TOA;                         // time on air in microseconds
+    uint32_t TOA;                         // time on air in microseconds (SF11/12 exceed 65535)
     uint16_t DisconnectTimeoutMs;         // Time without a packet before receiver goes to disconnected (ms)
     uint16_t RxLockTimeoutMs;             // Max time to go from tentative -> connected state on receiver (ms)
     uint16_t SyncPktIntervalDisconnected; // how often to send the PACKET_TYPE_SYNC (ms) when there is no response from RX
@@ -291,9 +292,11 @@ extern LR1121Driver Radio;
 
 #elif defined(RADIO_SX128X)
 #if defined(ZARNITSA_SLOW_LINK)
-#define RATE_MAX 3
-// Same LoRa PHY; binding itself keeps the stock 20 ms period.
+#define RATE_MAX 4
+// The index is a placeholder; SetRFLinkRate selects the dedicated bind profile.
 #define RATE_BINDING RATE_ZARNITSA_24HZ
+extern expresslrs_mod_settings_s ZarnitsaBindMod;
+extern expresslrs_rf_pref_params_s ZarnitsaBindPerf;
 #else
 #define RATE_MAX 10     // 2xFLRC + 2xDVDA + 4xLoRa + 2xFullRes
 #define RATE_BINDING RATE_LORA_2G4_50HZ
@@ -328,17 +331,17 @@ extern connectionState_e connectionState;
 extern void SessionLink_OnLinkDown();
 extern void SessionLink_TxArmRequest();
 #endif
-inline void setConnectionState(connectionState_e newState) {
+inline void setConnectionState(connectionState_e newState, bool preserveSession = false) {
     connectionState = newState;
 #if defined(ZARNITSA_SESSION_LINK)
 #if defined(TARGET_RX)
     // Anything but connected means the RX must sit on the UID rendezvous layer
     if (newState != connected) { SessionLink_OnLinkDown(); }
 #else
-    // Arm on connect; any other state (incl. BLE joystick / WiFi / model
-    // switch detours) drops the session back to the UID rendezvous layer
+    // A short downlink-only timeout still publishes disconnected to the
+    // handset. Explicit radio mode changes always reset the session.
     if (newState == connected) { SessionLink_TxArmRequest(); }
-    else { SessionLink_OnLinkDown(); }
+    else if (newState != disconnected || !preserveSession) { SessionLink_OnLinkDown(); }
 #endif
 #endif
     devicesTriggerEvent(EVENT_CONNECTION_CHANGED);

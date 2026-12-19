@@ -6,6 +6,9 @@
 #include "FIFO.h"
 #include "helpers.h"
 #include "logging.h"
+#if defined(ZARNITSA_SLOW_LINK)
+#include "zarnitsa_stats_frame.h"
+#endif
 
 #if defined(PLATFORM_ESP32)
 #include <hal/uart_ll.h>
@@ -316,6 +319,26 @@ void CRSFHandset::handleOutput(const uint32_t receivedBytes)
     if (packageLengthRemaining == 0 && SerialOutFIFO.size() == 0)
     {
         sendSyncPacketToTX(); // calculate mixer sync packet if needed
+#if defined(ZARNITSA_SLOW_LINK)
+        // Lowest priority: only a completely idle window after mixer sync.
+        // Never queue, split, mirror or route this local frame over the air.
+        static uint32_t lastStatsMs;
+        const uint32_t now = millis();
+        Zarnitsa::PairStatsFrame frame;
+        if (now - lastStatsMs >= 1000U && !SerialOutFIFO.size() &&
+            (!halfDuplex || (sizeof(frame) <= maxPacketBytes && receivedBytes + sizeof(frame) <= maxPeriodBytes)) &&
+            Port.availableForWrite() >= int(sizeof(frame)) && Zarnitsa::readPairStats(frame))
+        {
+            if (halfDuplex)
+            {
+                transmitting = true;
+                duplex_set_TX();
+            }
+            Port.write(reinterpret_cast<const uint8_t *>(&frame), sizeof(frame));
+            lastStatsMs = now;
+            return;
+        }
+#endif
     }
 
     // if partial package remaining, or data in the output FIFO that needs to be written

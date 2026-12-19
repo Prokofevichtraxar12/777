@@ -46,10 +46,19 @@ const fhss_config_t domains[] = {
     {
     #if defined(Regulatory_Domain_EU_CE_2400)
         "CE_LBT",
+    #elif defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_ZN2500)
+        "ZN2500",
+    #elif defined(ZARNITSA_SLOW_LINK)
+        "ZN2700",
     #elif defined(Regulatory_Domain_ISM_2400)
         "ISM2G4",
     #endif
+    #if defined(ZARNITSA_SLOW_LINK)
+    FREQ_HZ_TO_REG_VAL(Zarnitsa::firstHz), FREQ_HZ_TO_REG_VAL(Zarnitsa::lastHz),
+    Zarnitsa::channels, Zarnitsa::centerHz}
+    #else
     FREQ_HZ_TO_REG_VAL(2400400000), FREQ_HZ_TO_REG_VAL(2479400000), 80, 2440000000}
+    #endif
 };
 #endif
 
@@ -83,6 +92,10 @@ bool FHSSuseDualBand = false;
 // AUTO_TUNE channel remapping table (identity when inactive)
 bool FHSSremapActive = false;
 uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
+#if defined(AUTO_TUNE)
+bool FHSSprobeActive = false;
+bool FHSSprobeSlot[FHSS_SEQUENCE_LEN];
+#endif
 
 uint16_t primaryBandCount;
 uint16_t secondaryBandCount;
@@ -102,16 +115,13 @@ void FHSSrandomiseFHSSsequence(const uint32_t seed)
     DBGLN("Primary Domain %s, %u channels, sync=%u",
         FHSSconfig->domain, FHSSconfig->freq_count, sync_channel);
 
-    FHSSrandomiseFHSSsequenceBuild(seed, FHSSconfig->freq_count, sync_channel, FHSSsequence);
-
 #if defined(ZARNITSA_SLOW_LINK)
-    // A stock 80-hop rendezvous would take almost 23 seconds at 7 Hz.
     static_assert(Zarnitsa::sequenceLength <= FHSS_SEQUENCE_LEN, "FHSS sequence too long");
-    if (FHSSconfig->freq_count == Zarnitsa::channels)
-    {
-        Zarnitsa::insertSyncHops(FHSSsequence);
-        primaryBandCount = Zarnitsa::sequenceLength;
-    }
+    FHSSptr = 0;
+    Zarnitsa::buildSequence(seed, FHSSsequence);
+    primaryBandCount = Zarnitsa::sequenceLength;
+#else
+    FHSSrandomiseFHSSsequenceBuild(seed, FHSSconfig->freq_count, sync_channel, FHSSsequence);
 #endif
 
 #if defined(RADIO_LR1121)

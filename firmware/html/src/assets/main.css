@@ -4,7 +4,7 @@
 html,
 body {
     height: 100%;
-    background-color: #eee;
+    background-color: #f3f6fa;
 }
 
 html,
@@ -64,8 +64,10 @@ button {
     height: var(--footer-height);
     margin-left: 0;
     transition: margin-left 0.2s;
-    background-color: #0288D1;
-    color: #fff;
+    background-color: #fff;
+    border-top: 1px solid #d8e0ec;
+    color: #596b85;
+    text-align: center;
     padding: 6px;
     position: fixed;
     width: 100%;
@@ -74,11 +76,6 @@ button {
 
 body.hide-sidedrawer #footer {
     width: 100% !important;
-}
-
-#footer a {
-    color: #fff;
-    text-decoration: underline;
 }
 
 @media (min-width: 48em) and (hover: hover) and (pointer: fine) {
@@ -121,7 +118,7 @@ body.hide-sidedrawer #footer {
 }
 
 .sidedrawer-toggle {
-    color: #fff;
+    color: #255cde;
     cursor: pointer;
     font-size: 20px;
     line-height: 20px;
@@ -130,7 +127,7 @@ body.hide-sidedrawer #footer {
 }
 
 .sidedrawer-toggle:hover {
-    color: #fff;
+    color: #194bbc;
     text-decoration: none;
 }
 

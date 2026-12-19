@@ -64,6 +64,13 @@ extern String& getHardware();
 extern void saveOptions();
 bool storePrivateOptions(const String &options);
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+#define ZARNITSA_RADIO_OPTIONS
+// Boot snapshot only: channel, two pool min/max pairs, base min/max (MHz).
+// False leaves the caller's seven values untouched.
+bool ZarnitsaGetRadioOverride(uint16_t *values);
+#endif
+
 #include "EspFlashStream.h"
 bool options_HasStringInFlash(EspFlashStream &strmFlash);
 void options_SetTrueDefaults();

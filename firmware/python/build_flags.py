@@ -9,6 +9,9 @@ import re
 import elrs_helpers
 
 build_flags = env.get('BUILD_FLAGS', [])
+radio_ranges = {}
+auto_channel = 0
+switch_code = fast_mask = 0
 json_flags = {}
 define = ""
 target_name = env.get('PIOENV', '').upper()
@@ -25,7 +28,7 @@ def check_generic_flag(flag):
 def print_error(error):
     time.sleep(1)
     sys.stdout.write("\n\n\033[47;31m%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n")
-    sys.stdout.write("\033[47;31m!!!             ExpressLRS Warning Below             !!!\n")
+    sys.stdout.write("\033[47;31m!!!              Zarnitsa build warning              !!!\n")
     sys.stdout.write("\033[47;31m%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n")
     sys.stdout.write("\033[47;30m  %s \n" % error)
     sys.stdout.write("\033[47;31m%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%\n\n\n")
@@ -97,8 +100,72 @@ def process_json_flag(define):
     if define == "-DLOCK_ON_FIRST_CONNECTION" and isRX:
         json_flags['lock-on-first-connection'] = True
 
+def check_radio_ranges():
+    if "CUSTOM_FREQ2" in radio_ranges:
+        if "-DZARNITSA_RATES" not in build_flags or auto_channel != 17 or "CUSTOM_FREQ" not in radio_ranges:
+            raise ValueError("CUSTOM_FREQ2 needs ZARNITSA_RATES, AUTO_TUNE=17 and CUSTOM_FREQ")
+        a, b = radio_ranges["CUSTOM_FREQ"][0], radio_ranges["CUSTOM_FREQ2"][0]
+        if max(a[0], b[0]) < min(a[1], b[1]):
+            raise ValueError("CUSTOM_FREQ and CUSTOM_FREQ2 must be disjoint")
+        # Reuse only the timed map exchange, never the adaptive pool.
+        if radio_ranges["AUTO_TUNE"] not in ([(2100, 2700), (0, 0)], [a, b]):
+            raise ValueError("CUSTOM_FREQ2: remove conflicting AUTO_TUNE ranges")
+        radio_ranges["AUTO_TUNE"] = [a, b]
+        build_flags[:] = [f for f in build_flags if not f.startswith("-DAUTO_TUNE=")]
+        build_flags.append("-DAUTO_TUNE=" + string_to_ascii(f"17,{a[0]},{a[1]},{b[0]},{b[1]}"))
+    if "-DZARNITSA_RATES" not in build_flags:
+        return
+    if auto_channel not in (0, 17) and not 6 <= auto_channel <= 12:
+        raise ValueError("AUTO_TUNE: use CH6..12, 0 or 17+")
+    # Match zarnitsa_link.h in kHz. Preserve the finer grid for existing
+    # narrow profiles; otherwise they could cover too few bins for AUTO_TUNE.
+    selected = [pair for ranges in radio_ranges.values() for pair in ranges if pair != (0, 0)]
+    if "-DRegulatory_Domain_EU_CE_2400" in build_flags:
+        first, step, channels = 2400400, 1000, 80
+    elif selected and all(2400 <= low < high <= 2500 for low, high in selected):
+        build_flags.append("-DZARNITSA_ZN2500")
+        first, step, channels = 2400400, 1000, 100
+    else:
+        first, step, channels = 2103125, 6250, 96
+    for name, ranges in radio_ranges.items():
+        bins = {12}  # permanent midpoint SYNC bin
+        for i, (low, high) in enumerate(ranges):
+            if i == 1 and low == high == 0:
+                continue
+            if not 2100 <= low < high <= 2700:
+                raise ValueError(f"{name}: expected 2100 <= min < max <= 2700 MHz")
+            band = {ch * 24 // channels for ch in range(channels)
+                    if low * 1000 <= first + step * ch < high * 1000}
+            if not band:
+                raise ValueError(f"{name}: no channel centres in {low}..{high} MHz")
+            bins.update(band)
+        if len(bins) < 4:
+            raise ValueError(f"{name}: need at least four sub-bands including SYNC")
+    # Public wire profile inside the authenticated image. No UID, label or
+    # WiFi settings. Bump revision on incompatible protocol/timing changes.
+    first_band, second_band = radio_ranges.get("AUTO_TUNE", [(0, 0), (0, 0)])
+    custom = radio_ranges.get("CUSTOM_FREQ", [(0, 0)])[0]
+    bind = [f for f in build_flags if re.match(r"-D\s*BINDING_RATE\b", f)]
+    if bind and (len(bind) != 1 or not re.fullmatch(r"-DBINDING_RATE=(7|14|24|44|50)", bind[0])):
+        raise ValueError("BINDING_RATE: expected one of 7,14,24,44,50 Hz")
+    bind_hz = int(bind[0].split("=")[1]) if bind else 50
+    custom2 = radio_ranges.get("CUSTOM_FREQ2", [(0, 0)])[0]
+    json_flags["zn-link"] = [4, channels, auto_channel, *first_band, *second_band, *custom,
+                             bind_hz, *custom2, switch_code, fast_mask, env.get("GIT_SHA")]
+
 def process_build_flag(define):
+    global auto_channel, switch_code, fast_mask
     if define.startswith("-D") or define.startswith("!-D"):
+        # Desktop overrides must replace a whole definition. Removing only
+        # "-DFOO" from "-DFOO=..." leaves a bare "=..." compiler argument.
+        option = re.fullmatch(r'(!?)-D(RELAY|FAILSAFE|TX_POWER|DISCONNECT_TIMEOUT_SEC|DEVICE_NAME|BINDING_RATE)(?:=.*)?', define)
+        if option:
+            name = "-D" + option[2]
+            build_flags[:] = [f for f in build_flags if f.partition("=")[0] != name]
+            if option[1]:
+                if option[2] == "DEVICE_NAME" and "DEVICE_NAME" in env:
+                    del env["DEVICE_NAME"]  # SCons Environment is not a dict
+                return
         # Only process_json_flag needs the phrase. Do not pass it or the
         # derived identifier to the compiler, build cache or console.
         if "MY_BINDING_PHRASE" in define:
@@ -111,16 +178,54 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DHOME_WIFI_PASSWORD=" + string_to_ascii(parts.group(2))
+        if re.match(r"!?-D\s*CUSTOM_FREQ2\b", define):
+            build_flags[:] = [f for f in build_flags if not f.startswith("-DCUSTOM_FREQ2=")]
+            if define == "!-DCUSTOM_FREQ2":
+                radio_ranges.pop("CUSTOM_FREQ2", None)
+                switch_code = 0
+                return
+            parts = re.fullmatch(r'-DCUSTOM_FREQ2="([0-9]+),([0-9]+),0,(0|[6-9]0|1[0-2]0)"', define)
+            if not parts:
+                raise ValueError('CUSTOM_FREQ2: expected "min,max,0,code" (0 or CH6..12 × 10); single radio only')
+            low, high, switch_code = map(int, parts.groups())
+            radio_ranges["CUSTOM_FREQ2"] = [(low, high)]
+            define = f"-DCUSTOM_FREQ2={low},{high},0,{switch_code}"
+        if re.match(r"!?-D\s*ZN_FAST_MASK\b", define):
+            build_flags[:] = [f for f in build_flags if not f.startswith("-DZN_FAST_MASK=")]
+            if define == "!-DZN_FAST_MASK":
+                fast_mask = 0
+                return
+            parts = re.fullmatch(r'-DZN_FAST_MASK=([0-9]+)', define)
+            if not parts or int(parts[1]) > 127 or bin(int(parts[1])).count("1") > 4:
+                raise ValueError("ZN_FAST_MASK: at most four bits for CH6..12")
+            fast_mask = int(parts[1])
+            define = f"-DZN_FAST_MASK={fast_mask}"
         if define == "!-DAUTO_TUNE" or define.startswith("-DAUTO_TUNE="):
             # A valueless !-D must remove the *whole* ASCII list, not just
             # the macro name. The last profile wins over user_defines.txt.
             build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DAUTO_TUNE"]
             if define == "!-DAUTO_TUNE":
+                auto_channel = 0
+                radio_ranges.pop("AUTO_TUNE", None)
                 return
             parts = re.fullmatch(r'-DAUTO_TUNE="(\d+(?:,\d+){4})"', define)
             if not parts:
                 raise ValueError('Expected -DAUTO_TUNE="ch,min1,max1,min2,max2"')
-            define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(1))
+            channel, low1, high1, low2, high2 = map(int, parts[1].split(","))
+            radio_ranges["AUTO_TUNE"] = [(low1, high1), (low2, high2)]
+            # Every value above 16 means always on, never wrap back to CH1..16.
+            auto_channel = min(channel, 17)
+            define = "-DAUTO_TUNE=" + string_to_ascii(f"{auto_channel},{low1},{high1},{low2},{high2}")
+        if define == "!-DCUSTOM_FREQ" or define.startswith("-DCUSTOM_FREQ="):
+            build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DCUSTOM_FREQ"]
+            if define == "!-DCUSTOM_FREQ":
+                radio_ranges.pop("CUSTOM_FREQ", None)
+                return
+            parts = re.fullmatch(r'-DCUSTOM_FREQ="([0-9]+),([0-9]+),0"', define)
+            if not parts or not 0 < int(parts[1]) < int(parts[2]) <= 4294:
+                raise ValueError('Expected -DCUSTOM_FREQ="min,max,0" in MHz')
+            radio_ranges["CUSTOM_FREQ"] = [(int(parts[1]), int(parts[2]))]
+            define = f"-DCUSTOM_FREQ={int(parts[1])},{int(parts[2])},0"
         if "RELAY=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
@@ -144,22 +249,22 @@ def parse_flags(path):
     global build_flags
     global json_flags
     try:
-        with open(path, "r") as _f:
-            for define in _f:
-                define = define.strip()
-                if not define.startswith("#"):
-                    check_generic_flag(define)
-                process_build_flag(define)
-                process_json_flag(define)
-
-    except IOError:
-        print("File '%s' does not exist" % path)
-
-def process_flags(path):
-    global build_flags
-    if not os.path.isfile(path):
-        return
-    parse_flags(path)
+        with open(path, encoding="utf-8") as source:
+            text = source.read()
+    except FileNotFoundError:
+        if path == "super_defines.txt":
+            return
+        raise
+    for line in text.splitlines():
+        define = line.strip()
+        if not define.startswith("#"):
+            check_generic_flag(define)
+        process_build_flag(define)
+        process_json_flag(define)
+    if generic and path == "super_defines.txt" and "-DZARNITSA_VAULT_BINDING" in build_flags:
+        # Fingerprint the same public input we actually parsed, before filtering
+        # role-specific controls. Universal newlines match the desktop renderer.
+        json_flags["zn-config"] = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 def condense_flags():
     global build_flags
@@ -172,7 +277,10 @@ def condense_flags():
 
 def version_to_env():
     ver = elrs_helpers.get_git_version()
-    env.Append(GIT_SHA = ver['sha'], GIT_VERSION= ver['version'])
+    # Branch names are not firmware versions. Keep the separate commit ID
+    # for matching images and diagnostics. Monochrome CRSF uses ASCII.
+    version = "Zarnitsa 1" if "-DZARNITSA_RATES" in build_flags else ver['version']
+    env.Append(GIT_SHA=ver['sha'], GIT_VERSION=version)
 
 def string_to_ascii(str):
     return ",".join(["%s" % ord(char) for char in str])
@@ -192,8 +300,11 @@ json_flags['wifi-on-interval'] = -1
 
 for flag in build_flags:
     check_generic_flag(flag)
-process_flags("user_defines.txt")
-process_flags("super_defines.txt") # allow secret super_defines to override user_defines
+parse_flags("user_defines.txt")
+if target_name != "NATIVE":
+    # Native suites define their own radio; a saved desktop SWITCH profile
+    # requires an SX1280 board target and must not leak into host tests.
+    parse_flags("super_defines.txt")
 if "-DZARNITSA_VAULT_BINDING" in build_flags:
     build_flags.remove("-DZARNITSA_VAULT_BINDING")
     if not generic:
@@ -206,6 +317,21 @@ build_flags.append("-DLATEST_COMMIT=" + get_git_sha())
 build_flags.append("-DLATEST_VERSION=" + get_version())
 build_flags.append("-DTARGET_NAME=" + re.sub("_VIA_.*", "", target_name))
 condense_flags()
+if "-DZARNITSA_RATES" in build_flags:
+    if generic:
+        # A clean checkout can build --generic without super_defines.txt.
+        # Such images are sealed by the same app and need the same wire mode.
+        for flag in ("-DZARNITSA_SESSION_LINK", "-DZARNITSA_AIR_CRYPTO"):
+            if flag not in build_flags:
+                build_flags.append(flag)
+    # Shared desktop config, but the GPIO assignment belongs only to the RX.
+    unused = "-DTX_POWER" if isRX else "-DRELAY"
+    build_flags[:] = [flag for flag in build_flags if flag.partition("=")[0] != unused]
+    if any(f.partition("=")[0] == "-DFAILSAFE" for f in build_flags):
+        raise ValueError("FAILSAFE overrides are unsupported. Configure and test the flight controller failsafe.")
+
+# Check the effective plan only after super_defines and domain overrides.
+check_radio_ranges()
 
 if '-DRADIO_SX127X=1' in build_flags or '-DRADIO_LR1121=1' in build_flags:
     # disallow setting 2400s for 900

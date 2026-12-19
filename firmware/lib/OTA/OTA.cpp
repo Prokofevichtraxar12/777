@@ -9,13 +9,27 @@
 #include "OTA.h"
 #include <cassert>
 
+#if (defined(TARGET_TX) || defined(UNIT_TEST)) && defined(ZARNITSA_SLOW_LINK) && defined(ZN_FAST_MASK) && ZN_FAST_MASK
+#if !defined(UNIT_TEST)
+// PlatformIO must see these library dependencies directly in the OTA unit.
+#include "device.h"
+#include "SX1280Driver.h"
+#endif
+#include "common.h"
+#define ZN_FAST_HYBRID
+static_assert(ZN_FAST_MASK > 0 && ZN_FAST_MASK <= 127 && __builtin_popcount(ZN_FAST_MASK) <= 4,
+              "ZN_FAST_MASK must select at most four of CH6..12");
+#endif
+
 static_assert(sizeof(OTA_Packet4_s) == OTA4_PACKET_SIZE, "OTA4 packet struct is invalid!");
 static_assert(sizeof(OTA_Packet8_s) == OTA8_PACKET_SIZE, "OTA8 packet struct is invalid!");
 
 uint8_t UID[UID_LEN] {};  // "bind phrase" ID
 elrsLinkStatistics_t linkStats {};
 bool isArmed = false;       // global arming status for other functions
+#if !defined(ZARNITSA_SLOW_LINK) || defined(UNIT_TEST)
 bool OtaIsFullRes;
+#endif
 volatile uint8_t OtaNonce;
 uint16_t OtaCrcInitializer;
 OtaSwitchMode_e OtaSwitchModeCurrent;
@@ -24,6 +38,21 @@ OtaSwitchMode_e OtaSwitchModeCurrent;
 static Crc2Byte ota_crc;
 ValidatePacketCrc_t OtaValidatePacketCrc;
 GeneratePacketCrc_t OtaGeneratePacketCrc;
+
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+// Configuration consistency check, not authentication. Binding itself
+// uses OTA_VERSION_ID; restore the tag on exit along with the normal UID.
+static uint16_t radioProfileTag;
+void OtaSetRadioProfile(uint16_t *profile, uint8_t bytes)
+{
+    Crc2Byte crc{};
+    crc.init(14, ELRS_CRC14_POLY);
+    radioProfileTag = crc.calc(reinterpret_cast<uint8_t *>(profile), bytes, 0);
+    if (!radioProfileTag)
+        radioProfileTag = 1;
+    OtaUpdateCrcInitFromUid();
+}
+#endif
 
 // Per-slot CRC validator for non-SYNC packets. The AIRCRYPTO library
 // overrides this weak default to bind its session slot counter into the
@@ -44,6 +73,12 @@ void OtaUpdateCrcInitFromUid()
     // shift OTA_VERSION_ID to the high byte to leave room for
     // xor-ing in the nonce in the GenerateCRC and ValidateCRC function
     OtaCrcInitializer ^= (uint16_t)OTA_VERSION_ID << 8;
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+    OtaCrcInitializer ^= radioProfileTag;
+#elif defined(ZARNITSA_SLOW_LINK)
+    // Even without AUTO_TUNE, never accept a stock-order SYNC as a v1 link.
+    OtaCrcInitializer ^= (uint16_t(Zarnitsa::wireRevision) << 8) | Zarnitsa::channels;
+#endif
 }
 
 uint32_t OtaGetUidSeed()
@@ -143,22 +178,72 @@ static void ICACHE_RAM_ATTR PackChannelDataHybridCommon(OTA_Packet4_s * const ot
 #endif /* !DEBUG_RCVR_LINKSTATS */
 }
 
-/**
- * Hybrid switches packet encoding for sending over the air
- *
- * Analog channels are reduced to 10 bits to allow for switch encoding
- * Switch[0] is sent on every packet.
- * A 3 bit switch index and 3-4 bit value is used to send the remaining switches
- * in a round-robin fashion.
- *
- * Inputs: channelData, stubbornAck
- * Outputs: OTA_Packet4_s, side-effects the sentSwitch value
- */
 // The next switch index to send, where 0=AUX2 and 6=AUX8
 static uint8_t Hybrid8NextSwitchIndex;
+
+static inline uint8_t ICACHE_RAM_ATTR Hybrid8SwitchToOta(const uint32_t *channelData, uint8_t index)
+{
+    const uint16_t ch = channelData[index + 5];
+    return index == 6 ? CRSF_to_N(ch, 16) : CRSF_to_SWITCH3b(ch);
+}
+
+#if defined(ZN_FAST_HYBRID)
+static struct
+{
+    volatile uint8_t warmup = 7;
+    uint8_t last[7] = {};
+    uint8_t cursor = 0;
+    uint16_t insertions = 0;
+    uint8_t count = 0;
+} fastHybrid;
+
+static void ICACHE_RAM_ATTR PrioritizeHybridChange(const uint32_t *channelData, uint8_t &index, uint8_t &value)
+{
+    // Keep the normal sweep during acquisition and for seven RC frames after
+    // link-up. With telemetry off the TX cannot observe a receiver joining.
+    const bool acquiring = ExpressLRS_currTlmDenom > 1 && connectionState != connected;
+    if (acquiring || fastHybrid.warmup)
+    {
+        fastHybrid.warmup = acquiring ? 7 : fastHybrid.warmup - 1;
+        fastHybrid.cursor = 0;
+    }
+    else if (fastHybrid.count < 4)
+    {
+        // Compare wire positions, not raw stick jitter. A second change before
+        // a turn replaces the first; never replay a queued, obsolete position.
+        uint8_t candidate = fastHybrid.cursor;
+        for (unsigned i = 0; i < 7; ++i)
+        {
+            if (ZN_FAST_MASK & (1U << candidate))
+            {
+                const uint8_t current = candidate == index ? value : Hybrid8SwitchToOta(channelData, candidate);
+                if (current != fastHybrid.last[candidate])
+                {
+                    index = candidate;
+                    value = current;
+                    fastHybrid.cursor = (candidate + 1) % 7;
+                    break;
+                }
+            }
+            candidate = (candidate + 1) % 7;
+        }
+    }
+
+    // Count extras in the preceding ten Hybrid RC frames. At most four in
+    // any eleven leaves seven ordinary turns, even with continuous movement.
+    const bool extra = index != Hybrid8NextSwitchIndex;
+    fastHybrid.count -= fastHybrid.insertions >> 9;
+    fastHybrid.count += extra;
+    fastHybrid.insertions = ((fastHybrid.insertions << 1) | extra) & 0x3ff;
+    fastHybrid.last[index] = value;
+}
+#endif
+
 #if defined(UNIT_TEST)
 void OtaSetHybrid8NextSwitchIndex(uint8_t idx) { Hybrid8NextSwitchIndex = idx; }
 #endif
+
+// Hybrid: sticks and ARM in every RC packet, plus one indexed AUX sample.
 void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, const uint32_t *channelData,
                                                 bool const stubbornAck)
 {
@@ -169,12 +254,10 @@ void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, 
     // If the two high bits are 0b11, the receiver knows it is the last switch and can use
     // that bit to store data
     uint8_t bitclearedSwitchIndex = Hybrid8NextSwitchIndex;
-    uint8_t value;
-    // AUX8 is High Resolution 16-pos (4-bit)
-    if (bitclearedSwitchIndex == 6)
-        value = CRSF_to_N(channelData[6 + 1 + 4], 16);
-    else
-        value = CRSF_to_SWITCH3b(channelData[bitclearedSwitchIndex + 1 + 4]);
+    uint8_t value = Hybrid8SwitchToOta(channelData, bitclearedSwitchIndex);
+#if defined(ZN_FAST_HYBRID)
+    PrioritizeHybridChange(channelData, bitclearedSwitchIndex, value);
+#endif
 
     ota4->rc.switches =
         stubbornAck << 6 |
@@ -183,8 +266,9 @@ void ICACHE_RAM_ATTR GenerateChannelDataHybrid8(OTA_Packet_s * const otaPktPtr, 
         // include the switch value
         value;
 
-    // update the sent value
-    Hybrid8NextSwitchIndex = (bitclearedSwitchIndex + 1) % 7;
+    // Insertions leave the ordinary turn pending.
+    if (bitclearedSwitchIndex == Hybrid8NextSwitchIndex)
+        Hybrid8NextSwitchIndex = (bitclearedSwitchIndex + 1) % 7;
 }
 
 /**
@@ -374,6 +458,10 @@ static void ICACHE_RAM_ATTR UnpackChannelDataHybridCommon(OTA_Packet4_s const * 
  * Output: channelData
  * Returns: stubbornAck bit
  */
+#if defined(ZARNITSA_SLOW_LINK)
+OtaChannelAges otaChannelAges;
+#endif
+
 bool ICACHE_RAM_ATTR UnpackChannelDataHybridSwitch8(OTA_Packet_s const * const otaPktPtr, uint32_t *channelData)
 {
     OTA_Packet4_s const * const ota4 = (OTA_Packet4_s const * const)otaPktPtr;
@@ -384,6 +472,9 @@ bool ICACHE_RAM_ATTR UnpackChannelDataHybridSwitch8(OTA_Packet_s const * const o
     // where x is the high bit of switch 7
     const uint8_t switchByte = ota4->rc.switches;
     uint8_t switchIndex = (switchByte & 0b111000) >> 3;
+#if defined(ZARNITSA_SLOW_LINK)
+    otaChannelAges.mark(millis(), switchIndex >= 6 ? 6 : switchIndex);
+#endif
     if (switchIndex >= 6)
     {
         // Because AUX1 (index 0) is the low latency switch, the low bit
@@ -419,6 +510,9 @@ bool ICACHE_RAM_ATTR UnpackChannelDataHybridWide(OTA_Packet_s const * const otaP
     // The round-robin switch, 6-7 bits with the switch index implied by the nonce
     const uint8_t switchByte = ota4->rc.switches;
     uint8_t switchIndex = HybridWideNonceToSwitchIndex(OtaNonce);
+#if defined(ZARNITSA_SLOW_LINK)
+    otaChannelAges.mark(millis(), switchIndex);
+#endif
     bool stubbornAck = (switchByte & 0b01000000) >> 6;
     if (switchIndex == 7)
     {
@@ -479,6 +573,9 @@ bool ICACHE_RAM_ATTR UnpackChannelData8ch(OTA_Packet_s const * const otaPktPtr, 
 void OtaResetChannelDataComplete()
 {
     OtaChannelDataComplete = false;
+#if defined(ZARNITSA_SLOW_LINK)
+    otaChannelAges.seen = 0;
+#endif
 }
 
 bool ICACHE_RAM_ATTR OtaIsChannelDataComplete(uint32_t const *channelData)
@@ -559,7 +656,9 @@ void ICACHE_RAM_ATTR GeneratePacketCrcStd(OTA_Packet_s * const otaPktPtr)
 
 void OtaUpdateSerializers(OtaSwitchMode_e const switchMode, uint8_t packetSize)
 {
+#if !defined(ZARNITSA_SLOW_LINK) || defined(UNIT_TEST)
     OtaIsFullRes = (packetSize == OTA8_PACKET_SIZE);
+#endif
 
     if (OtaIsFullRes)
     {
@@ -597,6 +696,9 @@ void OtaUpdateSerializers(OtaSwitchMode_e const switchMode, uint8_t packetSize)
         else
         {
             #if defined(TARGET_TX) || defined(UNIT_TEST)
+            #if defined(ZN_FAST_HYBRID)
+            fastHybrid.warmup = 7;
+            #endif
             OtaPackChannelData = &GenerateChannelDataHybrid8;
             #endif
             #if defined(TARGET_RX) || defined(UNIT_TEST)

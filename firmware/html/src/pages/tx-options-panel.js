@@ -78,6 +78,9 @@ class TxOptionsPanel extends LitElement {
                     ` : ''}
                 </form>
             </div>
+            <!-- FEATURE:HAS_SX128X -->
+            ${elrsState.settings['zn-radio'] ? html`<radio-options-panel></radio-options-panel>` : ''}
+            <!-- /FEATURE:HAS_SX128X -->
         `
     }
 

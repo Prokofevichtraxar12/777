@@ -10,6 +10,8 @@
 #include "logging.h"
 #if defined(TARGET_NATIVE)
 #include "SX1280_Regs.h"
+#elif defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
+#include "options.h"
 #endif
 
 autotune_config_t autoTuneConfig;
@@ -20,7 +22,7 @@ static uint32_t poolMask;
 static volatile uint32_t activeMask;
 static uint8_t activeVersion;   // 4-bit, matches OTA_AutoTune_s.version
 static uint32_t syncBit;
-static bool entireDomainInPool;
+static uint32_t preferredPlan; // healthy AUTO: base frequencies inside the pool
 static uint16_t channelCount; // keep hop callbacks independent of flash-resident FHSSconfig
 
 // Only the radio/timer callbacks handle transactions. The RX loop publishes
@@ -31,6 +33,8 @@ static bool confirmed;
 static uint8_t sendsLeft;
 
 #if defined(TARGET_RX)
+typedef enum { atModeOff, atModeAuto, atModeForced, atModeUnset } atMode_e;
+static volatile atMode_e candidateMode;
 // Per-sub-band link quality, EMA of packet success in percent
 static volatile uint8_t sbLqEma[AUTOTUNE_SUBBANDS];
 static volatile uint8_t sbSamples[AUTOTUNE_SUBBANDS];
@@ -48,6 +52,14 @@ static uint32_t lastRecoverMs;
 static uint8_t  tlmSlotsSinceSend;
 #elif defined(TARGET_TX)
 static uint8_t lastConfirmationNonce;
+#if defined(ZARNITSA_SLOW_LINK)
+static OTA_AutoTune_s lastReport;
+static uint32_t lastReportMs;
+static bool haveReport;
+#if defined(PLATFORM_ESP32)
+static portMUX_TYPE reportMux = portMUX_INITIALIZER_UNLOCKED;
+#endif
+#endif
 #endif
 
 static uint32_t channelHz(uint32_t ch)
@@ -62,17 +74,23 @@ static uint32_t channelHz(uint32_t ch)
 
 static uint8_t chSubBand[FHSS_SEQUENCE_LEN];
 static bool inPool[FHSS_SEQUENCE_LEN];
+static bool inBase[FHSS_SEQUENCE_LEN];
 
-static void buildSubBandTable()
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged();
+
+static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
 {
     poolMask = 0;
     channelCount = FHSSconfig->freq_count;
-    entireDomainInPool = true;
+    uint32_t baseMask = 0;
     for (uint32_t ch = 0; ch < channelCount; ch++)
     {
         chSubBand[ch] = (uint8_t)(ch * AUTOTUNE_SUBBANDS / channelCount);
         // Test the actual channel centre, not an overlapping sub-band.
         const uint32_t hz = channelHz(ch);
+        inBase[ch] = ch == sync_channel || (hz >= low * 1000000UL && hz <= high * 1000000UL);
+        if (inBase[ch])
+            baseMask |= 1UL << chSubBand[ch];
         inPool[ch] = ch == sync_channel;
         for (unsigned band = 0; band < 2; ++band)
         {
@@ -86,44 +104,137 @@ static void buildSubBandTable()
         {
             poolMask |= 1UL << chSubBand[ch];
         }
-        else
-        {
-            entireDomainInPool = false;
-        }
     }
     syncBit = 1UL << chSubBand[sync_channel];
     if (__builtin_popcount(poolMask) < AUTOTUNE_MIN_SUBBANDS)
     {
         // Invalid manual configuration: never collapse hopping onto sync.
-        entireDomainInPool = true;
         for (uint32_t ch = 0; ch < channelCount; ++ch)
         {
             inPool[ch] = true;
             poolMask |= 1UL << chSubBand[ch];
         }
     }
+    const bool useBase = __builtin_popcount(baseMask) >= AUTOTUNE_MIN_SUBBANDS;
+    uint32_t overlap = 0;
+    for (unsigned ch = 0; ch < channelCount; ++ch)
+    {
+        if (!useBase)
+            inBase[ch] = true; // no CUSTOM_FREQ: low uses the stock grid
+        if (inBase[ch] && inPool[ch])
+            overlap |= 1UL << chSubBand[ch];
+    }
+    preferredPlan = useBase && __builtin_popcount(overlap) >= AUTOTUNE_MIN_SUBBANDS
+                  ? AUTOTUNE_BASE | overlap : poolMask;
+#if !defined(CUSTOM_FREQ2)
+    AutoTune_SequenceChanged();
+#endif
+}
+
+#if !defined(CUSTOM_FREQ2)
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged()
+{
+    // Pick one original hop per eligible bin in the shared seeded sequence.
+    // Alternate halves to spread probes, including on the expanded slow grid.
+    memset(FHSSprobeSlot, 0, sizeof(FHSSprobeSlot));
+    uint32_t seen = syncBit; // the rendezvous bin is never excluded
+    for (unsigned i = 0; i < primaryBandCount; ++i)
+    {
+        const uint8_t ch = FHSSsequence[i];
+        const uint8_t sb = chSubBand[ch];
+        if (inPool[ch] && !(seen & (1UL << sb)) && (i >= primaryBandCount / 2U) == bool(sb & 1))
+        {
+            FHSSprobeSlot[i] = true;
+            seen |= 1UL << sb;
+        }
+    }
+}
+
+#else
+// Single radio: one plan per position, indexed by the shared FHSS pointer.
+// Rebuild only on sequence changes. Neither missed frames nor SYNC advance a
+// local band counter. Keep SYNC at its original frequency in every plan.
+static constexpr uint16_t secondBand[] = {CUSTOM_FREQ2};
+static constexpr unsigned bandChannel = secondBand[3] / 10;
+static uint8_t switchPlans[3][FHSS_SEQUENCE_LEN];
+
+static void ICACHE_RAM_ATTR buildSwitchPlans()
+{
+    uint8_t centres[2][FHSS_SEQUENCE_LEN / 2];
+    unsigned count[2] = {};
+    for (unsigned i = 0; i < primaryBandCount / 2U; ++i)
+    {
+        const uint8_t ch = FHSSsequence[i];
+        if (ch == sync_channel || !inPool[ch])
+            continue;
+        const unsigned band = inBase[ch] ? 0 : 1;
+        centres[band][count[band]++] = ch;
+    }
+    // Independent cursors avoid division in the session transition ISR.
+    unsigned locked[2] = {}, alternating[2] = {}, next = 0;
+    for (unsigned i = 0; i < primaryBandCount; ++i)
+    {
+        if (FHSSsequence[i] == sync_channel || !count[0] || !count[1])
+        {
+            for (auto &plan : switchPlans)
+                plan[i] = FHSSsequence[i];
+            continue;
+        }
+        for (unsigned band = 0; band < 2; ++band)
+        {
+            switchPlans[2 * band][i] = centres[band][locked[band]];
+            if (++locked[band] == count[band])
+                locked[band] = 0;
+        }
+        switchPlans[1][i] = centres[next][alternating[next]];
+        if (++alternating[next] == count[next])
+            alternating[next] = 0;
+        next ^= 1;
+    }
 }
 
 static void ICACHE_RAM_ATTR installMap(uint32_t mask)
 {
-    FHSSremapActive = mask != AUTOTUNE_FORCE_DOMAIN && (!entireDomainInPool || mask != poolMask);
+    const unsigned plan = mask == AUTOTUNE_BASE ? 0 : mask == poolMask ? 1 : 2;
+    FHSSremapActive = FHSSprobeActive = false;
+    memcpy(FHSSchannelRemap, switchPlans[plan], primaryBandCount);
+    activeMask = mask;
+}
+
+void ICACHE_RAM_ATTR AutoTune_SequenceChanged()
+{
+    buildSwitchPlans();
+    installMap(activeMask);
+}
+#endif
+
+#if !defined(CUSTOM_FREQ2)
+static inline bool ICACHE_RAM_ATTR allowedChannel(uint32_t mask, unsigned ch)
+{
+    if (mask == AUTOTUNE_BASE)
+        return inBase[ch];
+    return inPool[ch] && (!(mask & AUTOTUNE_BASE) || inBase[ch]) && (mask & (1UL << chSubBand[ch]));
+}
+
+static void ICACHE_RAM_ATTR installMap(uint32_t mask)
+{
+    FHSSprobeActive = mask != AUTOTUNE_BASE && mask != poolMask;
+    uint8_t allowed[FHSS_SEQUENCE_LEN];
+    unsigned allowedCount = 0;
+    for (unsigned ch = 0; ch < channelCount; ++ch)
+    {
+        if (allowedChannel(mask, ch))
+            allowed[allowedCount++] = ch;
+    }
+    FHSSremapActive = allowedCount != channelCount;
     if (FHSSremapActive)
     {
-        uint8_t allowed[FHSS_SEQUENCE_LEN];
-        unsigned allowedCount = 0;
-        for (unsigned ch = 0; ch < channelCount; ++ch)
-        {
-            if (inPool[ch] && (mask & (1UL << chSubBand[ch])))
-            {
-                allowed[allowedCount++] = ch;
-            }
-        }
         // Round-robin over excluded channels only: even distribution without
         // a division per channel in the hop interrupt. Sync is always allowed.
         unsigned next = 0;
         for (unsigned ch = 0; ch < channelCount; ++ch)
         {
-            if (inPool[ch] && (mask & (1UL << chSubBand[ch])))
+            if (allowedChannel(mask, ch))
                 FHSSchannelRemap[ch] = ch;
             else
             {
@@ -135,10 +246,11 @@ static void ICACHE_RAM_ATTR installMap(uint32_t mask)
     }
     activeMask = mask;
 }
+#endif
 
 static uint32_t ICACHE_RAM_ATTR packetMask(const OTA_AutoTune_s &pkt)
 {
-    return pkt.fullDomain ? AUTOTUNE_FORCE_DOMAIN :
+    return (pkt.base ? AUTOTUNE_BASE : 0) |
         (uint32_t)pkt.mask[0] | ((uint32_t)pkt.mask[1] << 8) | ((uint32_t)pkt.mask[2] << 16);
 }
 
@@ -175,15 +287,18 @@ void ICACHE_RAM_ATTR AutoTune_MaybeApply(uint8_t nonce)
     {
         activeVersion = pending.version;
         const uint32_t mask = packetMask(pending);
-#if defined(TARGET_RX)
-        // Re-measure only the returning bands. Don't erase healthy history.
-        const uint32_t added = activeMask == AUTOTUNE_FORCE_DOMAIN ? 0 : mask & ~activeMask & poolMask;
+#if defined(TARGET_RX) && !defined(CUSTOM_FREQ2)
+        // Require fresh probe samples before restoring an excluded band.
+        // Preserve the LQ history of working bands and the low EMA of misses.
+        const uint32_t added = (activeMask & AUTOTUNE_BASE) ? 0 : mask & ~activeMask & poolMask;
+        const uint32_t removed = (activeMask & AUTOTUNE_BASE ? poolMask : activeMask) & ~mask & poolMask;
         for (unsigned sb = 0; sb < AUTOTUNE_SUBBANDS; ++sb)
         {
-            if (added & (1UL << sb))
+            if ((added | removed) & (1UL << sb))
             {
                 sbSamples[sb] = 0;
-                sbLqEma[sb] = 100;
+                if (added & (1UL << sb))
+                    sbLqEma[sb] = 100;
 #if defined(ZARNITSA_SLOW_LINK)
                 noiseSamples[sb] = 0;
 #endif
@@ -225,15 +340,62 @@ static void parseConfig()
 void AutoTune_Init()
 {
     parseConfig();
-    buildSubBandTable();
-
+#if defined(CUSTOM_FREQ)
+    constexpr uint16_t base[] = {CUSTOM_FREQ};
+#else
+    constexpr uint16_t base[] = {0, 0};
+#endif
+    uint16_t values[] = {autoTuneConfig.channel, autoTuneConfig.freqMin[0], autoTuneConfig.freqMax[0],
+                         autoTuneConfig.freqMin[1], autoTuneConfig.freqMax[1], base[0], base[1]};
+#if defined(ZARNITSA_RADIO_OPTIONS)
+    if (ZarnitsaGetRadioOverride(values))
+    {
+        autoTuneConfig.channel = values[0];
+        autoTuneConfig.freqMin[0] = values[1];
+        autoTuneConfig.freqMax[0] = values[2];
+        autoTuneConfig.freqMin[1] = values[3];
+        autoTuneConfig.freqMax[1] = values[4];
+    }
+#endif
+    buildSubBandTable(values[5], values[6]);
+#if defined(ZARNITSA_SLOW_LINK)
+    // Reject a peer with a different effective grid/plan (including a
+    // one-sided Wi-Fi change) before accepting RC even on common SYNC hops.
+#if defined(Regulatory_Domain_EU_CE_2400)
+    // The web form clips compiled presets to the CE grid. Saving the same
+    // effective ranges must not change the tag.
+    for (unsigned i = 1; i < 7; i += 2)
+    {
+        if (values[i] && values[i] < 2400)
+            values[i] = 2400;
+        if (values[i + 1] > 2480)
+            values[i + 1] = 2480;
+    }
+#endif
+    uint16_t profile[] = {Zarnitsa::wireRevision, channelCount, values[0], values[1], values[2], values[3],
+                          values[4], values[5], values[6],
+#if defined(CUSTOM_FREQ2)
+                          secondBand[0], secondBand[1], secondBand[3]
+#else
+                          0, 0, 0
+#endif
+    };
+    OtaSetRadioProfile(profile, sizeof(profile));
+#endif
     activeVersion = 0;
-    installMap(poolMask);
+#if defined(CUSTOM_FREQ2)
+    activeMask = poolMask;
+    AutoTune_SequenceChanged();
+#else
+    installMap(autoTuneConfig.channel > 16 ? preferredPlan : AUTOTUNE_BASE);
+#endif
     AutoTune_ResetLink();
 #if defined(TARGET_RX)
     lastIssuedVersion = 0;
     lastEvalMs = lastRecoverMs = millis();
     nextProbe = 0;
+#elif defined(TARGET_TX) && defined(ZARNITSA_SLOW_LINK)
+    haveReport = false;
 #endif
 
     DBGLN("AUTO_TUNE ch=%u pool=%06lx", autoTuneConfig.channel, (unsigned long)poolMask);
@@ -250,8 +412,10 @@ void ICACHE_RAM_ATTR AutoTune_RxSlot(bool packetReceived, bool telemetrySlot)
     // Quality is credited to the sub-band of the frequency actually used,
     // i.e. after the remap: blocked sub-bands must not collect samples
     // from slots that were hopped to an allowed frequency.
-    const uint8_t seqChannel = FHSSsequence[FHSSgetCurrIndex()];
-    const uint8_t sb = chSubBand[FHSSmapChannel(seqChannel)];
+    const uint8_t channel = FHSSgetCurrChannel();
+    if (!inPool[channel])
+        return;
+    const uint8_t sb = chSubBand[channel];
     sbLqEma[sb] = (uint8_t)(((uint16_t)sbLqEma[sb] * 7 + (packetReceived ? 100 : 0) + 4) / 8);
     if (sbSamples[sb] != 0xff)
     {
@@ -265,7 +429,10 @@ void ICACHE_RAM_ATTR AutoTune_RxNoise(int8_t dbm)
     if (dbm >= 0 || dbm <= -127 || connectionState != connected || InBindingMode ||
         !FHSSusePrimaryFreqBand || FHSSuseDualBand)
         return;
-    const uint8_t sb = chSubBand[FHSSmapChannel(FHSSsequence[FHSSgetCurrIndex()])];
+    const uint8_t channel = FHSSgetCurrChannel();
+    if (!inPool[channel])
+        return;
+    const uint8_t sb = chSubBand[channel];
     const uint8_t count = noiseSamples[sb];
     noiseDbm[sb] = count ? (3 * noiseDbm[sb] + dbm - 2) / 4 : dbm;
     if (count < 255)
@@ -273,19 +440,26 @@ void ICACHE_RAM_ATTR AutoTune_RxNoise(int8_t dbm)
 }
 #endif
 
-typedef enum { atModeOff, atModeAuto, atModeForced } atMode_e;
-
-static atMode_e currentMode()
+static atMode_e ICACHE_RAM_ATTR currentMode()
 {
-    if (autoTuneConfig.channel == 0)
+#if defined(CUSTOM_FREQ2)
+    const unsigned channel = bandChannel ? bandChannel : 17;
+#else
+    const unsigned channel = autoTuneConfig.channel;
+#endif
+    if (channel == 0)
     {
         return atModeOff;
     }
-    if (autoTuneConfig.channel > 16)
+    if (channel > 16)
     {
         return atModeAuto;
     }
-    const uint32_t chValue = ChannelData[autoTuneConfig.channel - 1];
+    const uint32_t chValue = ChannelData[channel - 1];
+#if defined(CUSTOM_FREQ2)
+    if (chValue == CRSF_CHANNEL_VALUE_UNSET)
+        return atModeUnset;
+#endif
     if (chValue == CRSF_CHANNEL_VALUE_UNSET || chValue < 592)  // ~1250us
     {
         return atModeOff;
@@ -297,16 +471,20 @@ static atMode_e currentMode()
     return atModeAuto;
 }
 
+#if !defined(CUSTOM_FREQ2)
 static uint32_t computeAutoMask(uint32_t now)
 {
     uint32_t mask = activeMask;
-    if (mask == AUTOTUNE_FORCE_DOMAIN)
+    if (mask & AUTOTUNE_BASE)
         mask = poolMask;
+    const uint32_t preferred = preferredPlan & AUTOTUNE_MASK_FULL;
+    const bool primaryHealthy = (mask & preferred) == preferred;
 
     // Uniform loss is not evidence against a particular frequency. Require
     // at least one measured healthy band before removing the worst one.
     int worst = -1;
     bool healthy = false;
+    uint32_t badReserve = 0;
 #if defined(ZARNITSA_SLOW_LINK)
     int quiet = 0;
     int loudest = -128;
@@ -325,14 +503,20 @@ static uint32_t computeAutoMask(uint32_t now)
         if (!(mask & bit) || sbSamples[sb] < AUTOTUNE_MIN_SAMPLES)
             continue;
         const uint8_t lq = sbLqEma[sb];
+        // While all preferred bins are usable, the others are only probes.
+        const bool working = !primaryHealthy || (preferred & bit);
+        if (!working && lq < AUTOTUNE_LQ_UNBLOCK)
+            badReserve |= bit;
 #if defined(ZARNITSA_SLOW_LINK)
         // Compare against a working measured reference. Never prefer a
         // frequency on RSSI alone if every band loses packets.
         const int noise = noiseDbm[sb];
         if (bit != syncBit && noiseSamples[sb] >= AUTOTUNE_MIN_SAMPLES &&
-            noise > -90 && noise >= quiet + ((probing & bit) ? 8 : 14))
+            noise > -90 && noise >= quiet + ((!working || (probing & bit)) ? 8 : 14))
         {
-            if (noise > loudest)
+            if (!working)
+                badReserve |= bit;
+            if (working && noise > loudest)
             {
                 noisy = sb;
                 loudest = noise;
@@ -346,7 +530,7 @@ static uint32_t computeAutoMask(uint32_t now)
             healthy = true;
             probing &= ~bit;
         }
-        else if (bit != syncBit && (lq < AUTOTUNE_LQ_BLOCK || (probing & bit))
+        else if (working && bit != syncBit && (lq < AUTOTUNE_LQ_BLOCK || (probing & bit))
                  && (worst < 0 || lq < sbLqEma[worst]))
         {
             worst = sb;
@@ -356,22 +540,38 @@ static uint32_t computeAutoMask(uint32_t now)
     if (worst < 0)
         worst = noisy;
 #endif
-    if (healthy && worst >= 0 && __builtin_popcount(mask) > AUTOTUNE_MIN_SUBBANDS)
-        return mask & ~(1UL << worst);
+    if (healthy && worst >= 0)
+    {
+        const uint32_t wider = mask & ~badReserve & ~(1UL << worst);
+        if (__builtin_popcount(wider) >= AUTOTUNE_MIN_SUBBANDS)
+            return wider;
+    }
+
+    if (primaryHealthy)
+        return preferredPlan;
 
     if (now - lastRecoverMs >= AUTOTUNE_RECOVER_MS)
     {
         lastRecoverMs = now;
         for (unsigned i = 0; i < AUTOTUNE_SUBBANDS; ++i)
         {
-            const uint32_t bit = 1UL << nextProbe;
+            const uint8_t sb = nextProbe;
+            const uint32_t bit = 1UL << sb;
             nextProbe = (nextProbe + 1) % AUTOTUNE_SUBBANDS;
-            if (poolMask & ~mask & bit)
-                return mask | bit;
+            if (!(poolMask & ~mask & bit) || sbSamples[sb] < AUTOTUNE_MIN_SAMPLES ||
+                sbLqEma[sb] < AUTOTUNE_LQ_UNBLOCK)
+                continue;
+#if defined(ZARNITSA_SLOW_LINK)
+            if (noiseSamples[sb] >= AUTOTUNE_MIN_SAMPLES && noiseDbm[sb] > -90 && noiseDbm[sb] >= quiet + 8)
+                continue;
+#endif
+            mask |= bit;
+            return (mask & preferred) == preferred ? preferredPlan : mask;
         }
     }
     return mask;
 }
+#endif
 
 void AutoTune_RxUpdate(uint32_t now)
 {
@@ -383,23 +583,38 @@ void AutoTune_RxUpdate(uint32_t now)
         candidate = 0;
         return;
     }
-    if (now - lastEvalMs < AUTOTUNE_EVAL_PERIOD_MS || candidate)
+    const atMode_e mode = currentMode();
+    if (mode != candidateMode)
+    {
+        // Only withdraw unsent proposals. An on-air transaction has a
+        // shared deadline and must finish on both ends, even after a toggle.
+        candidate = 0;
+        candidateMode = mode;
+    }
+    else if (now - lastEvalMs < AUTOTUNE_EVAL_PERIOD_MS || candidate)
         return;
     lastEvalMs = now;
 
     uint32_t targetMask;
-    switch (currentMode())
+#if defined(CUSTOM_FREQ2)
+    if (mode == atModeUnset)
+        return;
+    targetMask = mode == atModeOff ? AUTOTUNE_BASE :
+                 mode == atModeAuto ? poolMask : AUTOTUNE_BASE | poolMask;
+#else
+    switch (mode)
     {
     case atModeForced:
-        targetMask = entireDomainInPool ? poolMask : AUTOTUNE_FORCE_DOMAIN;
+        targetMask = poolMask;
         break;
     case atModeAuto:
         targetMask = computeAutoMask(now);
         break;
     default:
-        targetMask = poolMask;
+        targetMask = AUTOTUNE_BASE;
         break;
     }
+#endif
 
     if (targetMask != activeMask)
         candidate = targetMask;
@@ -411,13 +626,11 @@ static void ICACHE_RAM_ATTR fillPacket(OTA_AutoTune_s &pkt, uint32_t mask, AutoT
     pkt.kind = kind;
     pkt.version = version;
     pkt.applyNonce = OtaNonce + delay;
-    pkt.fullDomain = mask == AUTOTUNE_FORCE_DOMAIN;
-    if (pkt.fullDomain)
-        mask = AUTOTUNE_MASK_FULL;
+    pkt.base = (mask & AUTOTUNE_BASE) != 0;
     pkt.mask[0] = mask;
     pkt.mask[1] = mask >> 8;
     pkt.mask[2] = mask >> 16;
-    pkt.blocked = __builtin_popcount(poolMask & ~mask);
+    pkt.blocked = mask == AUTOTUNE_BASE ? 0 : __builtin_popcount(poolMask & ~mask);
 }
 
 bool ICACHE_RAM_ATTR AutoTune_RxGetTelemetry(OTA_AutoTune_s *pkt)
@@ -434,19 +647,19 @@ bool ICACHE_RAM_ATTR AutoTune_RxGetTelemetry(OTA_AutoTune_s *pkt)
         return false;
 
     const uint32_t target = candidate;
-    if (!pendingValid && target && target != activeMask && connectionState == connected &&
+    if (!pendingValid && target && target != activeMask && candidateMode == currentMode() && connectionState == connected &&
         denom <= AUTOTUNE_MAX_DENOM)
     {
-        // Start the countdown here, not in loop(): even at 1:16 there are
-        // three attempts (slots 0, 32, 64) before the switch at slot 80.
-        const uint8_t delay = 2 * denom * (AUTOTUNE_BURST_SENDS - 1) + AUTOTUNE_ACK_WINDOW;
-        fillPacket(pending, target, AT_PROPOSE, ++lastIssuedVersion, delay);
+        // Count from the first telemetry opportunity. Sparse telemetry may
+        // permit only one proposal; retry a lost transaction on a fresh nonce.
+        fillPacket(pending, target, AT_PROPOSE, ++lastIssuedVersion, AUTOTUNE_APPLY_DELAY);
         pendingValid = true;
         confirmed = false;
         sendsLeft = AUTOTUNE_BURST_SENDS;
     }
 
-    if (pendingValid && (confirmed || !sendsLeft))
+    if (pendingValid && (confirmed || !sendsLeft ||
+        (int8_t)(pending.applyNonce - OtaNonce) < AUTOTUNE_ACK_WINDOW))
         return false;
     if (!sendsLeft && tlmSlotsSinceSend < AUTOTUNE_HEARTBEAT_SLOTS)
         return false;
@@ -471,6 +684,11 @@ void ICACHE_RAM_ATTR AutoTune_RxConfirm(const OTA_AutoTune_s *pkt)
 
 #if defined(TARGET_TX)
 
+bool ICACHE_RAM_ATTR AutoTune_TxPending()
+{
+    return pendingValid;
+}
+
 void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt)
 {
     const uint32_t mask = packetMask(*pkt);
@@ -478,11 +696,35 @@ void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt)
     if (!autoTuneConfig.channel || InBindingMode || !FHSSusePrimaryFreqBand || FHSSuseDualBand ||
         (pkt->kind != AT_REPORT && pkt->kind != AT_PROPOSE) || lead == 0 || lead > 127)
         return;
-    if (pkt->fullDomain && (pkt->mask[0] != 0xff || pkt->mask[1] != 0xff || pkt->mask[2] != 0xff))
+#if defined(CUSTOM_FREQ2)
+    if (pkt->blocked || (mask != poolMask && (!bandChannel ||
+        (mask != AUTOTUNE_BASE && mask != (AUTOTUNE_BASE | poolMask)))))
         return;
-    if (mask != AUTOTUNE_FORCE_DOMAIN && (!(mask & syncBit) || (mask & ~poolMask) ||
+#else
+    if (pkt->base && mask != AUTOTUNE_BASE && mask != preferredPlan)
+        return;
+    if (!pkt->base && (!(mask & syncBit) || (mask & ~poolMask) ||
         (mask != poolMask && __builtin_popcount(mask) < AUTOTUNE_MIN_SUBBANDS)))
         return;
+#endif
+
+#if defined(ZARNITSA_SLOW_LINK)
+    // A repeated RX heartbeat is fresh evidence, even during a pending repair.
+    // Never infer receipt from our own ACK or from installing a proposed map.
+    if (pkt->kind == AT_REPORT)
+    {
+        const uint32_t now = millis();
+#if defined(PLATFORM_ESP32)
+        portENTER_CRITICAL_ISR(&reportMux);
+#endif
+        lastReport = *pkt;
+        lastReportMs = now;
+        haveReport = true;
+#if defined(PLATFORM_ESP32)
+        portEXIT_CRITICAL_ISR(&reportMux);
+#endif
+    }
+#endif
 
     // Four-bit versions wrap. A report with a different map still repairs a
     // missed switch; duplicate reports must not postpone its application.
@@ -517,6 +759,26 @@ void ICACHE_RAM_ATTR AutoTune_TxConfirmationSent()
     lastConfirmationNonce = OtaNonce;
     --sendsLeft;
 }
+
+#if defined(ZARNITSA_SLOW_LINK)
+bool AutoTune_TxLastReport(OTA_AutoTune_s &report, uint32_t &receivedMs)
+{
+#if defined(PLATFORM_ESP32)
+    portENTER_CRITICAL(&reportMux);
+#else
+    noInterrupts();
+#endif
+    const bool valid = haveReport;
+    report = lastReport;
+    receivedMs = lastReportMs;
+#if defined(PLATFORM_ESP32)
+    portEXIT_CRITICAL(&reportMux);
+#else
+    interrupts();
+#endif
+    return valid;
+}
+#endif
 
 #endif // TARGET_TX
 

@@ -2,14 +2,13 @@
 
 #include <stdint.h>
 
-// TX_POWER (MILELRS-style switch-driven TX power, TX module only)
+// TX_POWER (switch-driven TX power, TX module only)
 // Config: -DTX_POWER="ch,p1,p2,p3,p4,p5,p6"
-//   ch      - absolute control channel CH1..CH16 (AUXn = CH(n+4)), 0 = disabled
+//   ch      - absolute channel CH1..CH16 (CH6..CH16 on slow links), 0 = disabled
 //   p1..p6  - power in mW per switch position; the number of positions is the
 //             count of values before the first 0 (e.g. "100,-1000,2000,0,0,0"
 //             is a 3-position switch). Negative = dynamic power capped at
-//             abs(value) mW (enable Dynamic Power in the LUA script for that;
-//             keep it off for fixed values).
+//             abs(value) mW, positive = fixed power.
 
 #if defined(TX_POWER)
 
@@ -27,10 +26,15 @@ extern txpower_config_t txPowerConfig;
 
 void TxPower_Init();
 void TxPower_Update(uint32_t now);
+// Runtime policy only. Until the first valid switch sample, use model settings.
+uint8_t TxPower_Level(uint8_t fallback);
+bool TxPower_Dynamic(bool fallback);
 
 #else
 
 static inline void TxPower_Init() {}
 static inline void TxPower_Update(uint32_t now) {}
+static inline uint8_t TxPower_Level(uint8_t fallback) { return fallback; }
+static inline bool TxPower_Dynamic(bool fallback) { return fallback; }
 
 #endif

@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """«Зарница» — десктопное приложение для сборки и прошивки пары
-RadioMaster TX12 (TX) + SpeedyBee Nano (RX) с функциями AUTO_TUNE,
-LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY, FAILSAFE и TX_POWER.
+RadioMaster TX12 или BETAFPV Micro 1W (TX) + SpeedyBee или BETAFPV Nano (RX) с функциями AUTO_TUNE,
+LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY и TX_POWER.
 
 Запуск из репозитория:  python app/milstudio.py
 Иконки для .exe:        python app/icon_gen.py
 """
 
+import ipaddress
 import json
 import os
 import sys
 import time
+import tkinter as tk
+from tkinter import messagebox
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
@@ -21,19 +24,23 @@ import theme
 import backend
 import config_gen
 import icon_gen
+from diagnostics import BlackBox, build_expectation, twin
+from bench_page import BenchPage
 from vault import Vault
-from devices import DEVICE_ORDER
 from catalog import DevicesPage
 from pages import LinkPage, VaultPage, ProfilesPage, ConsolePage
 
 APP_NAME = "Зарница"
 SETTINGS_NAME = "settings.json"
+SETTINGS_ERROR = ("Не удалось прочитать settings.json. Восстановите файл или перенесите "
+                  "его в резервную копию и перезапустите программу. Запись заблокирована.")
 VAULT_NAME = "vault.dat"
 IDLE_SECONDS = 5 * 60
 
 NAV = [
     ("devices", "Устройства"),
     ("link", "Связь"),
+    ("bench", "Стенд"),
     ("vault", "Ключи"),
     ("profiles", "Профили"),
     ("console", "Консоль"),
@@ -72,6 +79,7 @@ class MilStudio(ctk.CTk):
         self.repo_root = backend.find_repo_root()
         self.vault = Vault(os.path.join(app_dir(), VAULT_NAME))
         self.cfg = self._load_settings()
+        self.blackbox = BlackBox(app_dir())
         self._queue = []
         self._running = False
 
@@ -91,6 +99,10 @@ class MilStudio(ctk.CTk):
                      "Положите «Зарницу» рядом с папками firmware/ и flasher/.")
         else:
             self.log("Репозиторий: " + self.repo_root)
+        if self.settings_error:
+            self.log("!! " + SETTINGS_ERROR)
+        elif self.cfg.get("failsafe_enabled"):
+            self.log("!! " + config_gen.LEGACY_FAILSAFE_WARNING)
 
     # ---------- каркас окна ----------
 
@@ -129,12 +141,17 @@ class MilStudio(ctk.CTk):
         self.pages = {
             "devices": DevicesPage(self.container, self),
             "link": LinkPage(self.container, self),
+            "bench": BenchPage(self.container, self),
             "vault": VaultPage(self.container, self),
             "profiles": ProfilesPage(self.container, self),
             "console": ConsolePage(self.container, self),
         }
 
     def _show(self, key):
+        if key != "bench":
+            self.pages["bench"].stop()
+        else:
+            self.pages["bench"].refresh()
         if key != "vault" and self.pages["vault"].winfo_manager():
             self.pages["vault"].refresh()  # Clear any revealed text and inputs.
         if key == "devices":
@@ -157,21 +174,34 @@ class MilStudio(ctk.CTk):
         return os.path.join(app_dir(), SETTINGS_NAME)
 
     def _load_settings(self):
+        self.settings_error = False
         try:
             with open(self._settings_path(), encoding="utf-8") as f:
                 settings = json.load(f)
-                settings.pop("binding_phrase", None)
-                return settings
-        except Exception:
+            if not isinstance(settings, dict):
+                raise ValueError
+            settings.pop("binding_phrase", None)
+            # Validate before constructing Tk variables: BooleanVar coerces
+            # strings, and a non-integer fast_mask breaks the entire window.
+            for key, value in settings.items():
+                if key in ("callsign", "binding_label"):
+                    if not isinstance(value, str) or "\0" in value:
+                        raise ValueError
+                    value.encode("utf-8")
+                elif key.endswith("_enabled") or key == "lock_rate_armed":
+                    if type(value) is not bool:
+                        raise ValueError
+                elif (key.startswith(("band1_", "band2_", "custom_", "relay_led_", "txpower_"))
+                      or key in ("fast_mask", "binding_rate", "autotune_channel", "disconnect_sec")):
+                    if type(value) is not int:
+                        raise ValueError
+            config_gen.fast_mask(settings)
+            return settings
+        except FileNotFoundError:
             return {}
-
-    def _save_settings(self):
-        public = {k: v for k, v in self.cfg.items() if k != "binding_phrase"}
-        try:
-            with open(self._settings_path(), "w", encoding="utf-8") as f:
-                json.dump(public, f, ensure_ascii=False, indent=2)
-        except Exception as exc:
-            self.log("!! Не удалось сохранить настройки: %s" % exc)
+        except (ValueError, OSError, RecursionError):
+            self.settings_error = True
+            return {}
 
     # ---------- хранилище ----------
 
@@ -206,13 +236,19 @@ class MilStudio(ctk.CTk):
                 return key["phrase"]
         return None
 
-    def on_vault_opened(self):
+    def on_vault_opened(self, select_label=None):
         self._activity()
+        if select_label is not None:
+            self.pages["link"].key_var.set(select_label)
         self.pages["link"].refresh_keys()
         self.vault_button.configure(image=theme.icon("open"), text="Открыто")
         self.pages["devices"].refresh()
 
     # ---------- операции ----------
+
+    @property
+    def operation_pending(self):
+        return self._running or self.runner.busy or bool(self._queue)
 
     def log(self, line):
         self.pages["console"].append(line)
@@ -220,29 +256,56 @@ class MilStudio(ctk.CTk):
             self._set_status(line[3:90] + "   ·   Консоль →", theme.DANGER)
 
     def apply_profile(self, values):
-        self.cfg.update(values)
-        self._save_settings()
-        self.pages["link"].destroy()
-        self.pages["link"] = LinkPage(self.container, self)
+        if self.operation_pending:
+            self.log("!! Дождитесь завершения текущей операции")
+            return
+        link = self.pages["link"]
+        try:
+            draft = link.collect()
+        except (tk.TclError, ValueError):
+            self.log("!! Проверьте числовые поля в «Связь» перед выбором профиля.")
+            return
+        draft.pop("binding_phrase", None)
+        draft.update(values)
+        link.destroy()
+        self.pages["link"] = LinkPage(self.container, self, draft)
         self._show("link")
-        self.log("Профиль применён — проверьте параметры и запишите super_defines.txt")
+        self.pages["link"].error_label.configure(
+            text="Профиль ещё не сохранён. Проверьте параметры и нажмите «Сохранить параметры связи».",
+            text_color=theme.WARNING)
 
     def save_link_config(self, cfg, error_label):
-        if self._running:
+        if self.settings_error:
+            error_label.configure(text=SETTINGS_ERROR)
+            return False
+        if self.operation_pending:
             error_label.configure(text="Дождитесь завершения текущей операции")
             return False
         errors = config_gen.validate(cfg)
         if errors:
             error_label.configure(text="\n".join(errors))
             return False
+        if self.cfg.get("failsafe_enabled"):
+            revision = self.vault.revision
+            if not messagebox.askyesno(
+                    APP_NAME, config_gen.LEGACY_FAILSAFE_WARNING +
+                    "\n\nУдалить устаревшие настройки FAILSAFE и сохранить профиль без подмены каналов?",
+                    parent=self, default=messagebox.NO, icon=messagebox.WARNING):
+                return False
+            if revision is not self.vault.revision:
+                error_label.configure(text="Откройте хранилище и выберите ключ повторно.")
+                return False
+        # The full form excludes obsolete hold and channel overrides.
+        public = {k: v for k, v in cfg.items() if k != "binding_phrase"}
         try:
             path = config_gen.write(self._repo(), cfg)
-        except Exception as exc:
-            error_label.configure(text=str(exc))
+            config_gen.atomic_write(self._settings_path(), json.dumps(public, ensure_ascii=False, indent=2))
+        except (OSError, ValueError, RuntimeError) as exc:
+            error_label.configure(text="Не удалось сохранить настройки: " + str(exc))
             return False
-        self.cfg.update({k: v for k, v in cfg.items() if k != "binding_phrase"})
-        self._save_settings()
+        self.cfg = public
         self.log("Записан " + path)
+        self._set_status("параметры связи сохранены", theme.SUCCESS)
         return True
 
     def _repo(self):
@@ -251,16 +314,31 @@ class MilStudio(ctk.CTk):
         return self.repo_root
 
     def _ensure_config(self, build=True):
+        if self.settings_error:
+            self.log("!! " + SETTINGS_ERROR)
+            return False
         if self.repo_root is None:
             self.log("!! Репозиторий не найден")
             return False
-        if self._running or self.runner.busy or self._queue:
+        if self.operation_pending or self.pages["bench"].active:
             self.log("!! Дождитесь завершения текущей операции")
+            return False
+        if self.cfg.get("failsafe_enabled"):
+            self.log("!! " + config_gen.LEGACY_FAILSAFE_WARNING)
             return False
         label = self.cfg.get("binding_label")
         phrase = self.vault_phrase(label)
         if not phrase or self.pages["link"].key_var.get() != label:
             self.log("!! Откройте хранилище, выберите ключ и сохраните «Связь»")
+            return False
+        try:
+            current = self.pages["link"].collect()
+            # Also catch unsaved RELAY, power, timeout and callsign edits:
+            # those are build options, not part of the wire profile in zn-link.
+            if config_gen.validate(current) or config_gen.render(current) != config_gen.render(self.cfg):
+                raise ValueError
+        except (TypeError, ValueError, tk.TclError):
+            self.log("!! Проверьте и сохраните настройки в «Связь» перед сборкой или проверкой пары")
             return False
         if build:
             try:
@@ -280,7 +358,10 @@ class MilStudio(ctk.CTk):
         self._start([preset], page)
 
     def flash_pair(self, page):
-        self._start(DEVICE_ORDER, page)
+        self._start(self.pages["devices"].selected_pair(), page)
+
+    def check_pair(self):
+        self._start(self.pages["devices"].selected_pair(), build=False)
 
     def _start(self, presets, page=None, build=True):
         selected = {d.preset for d in self.pages["devices"].selected.values() if d.preset}
@@ -291,25 +372,64 @@ class MilStudio(ctk.CTk):
             return
         label = self.cfg["binding_label"]
         revision = self.vault.revision
+        try:
+            settings = build_expectation(self.cfg)
+            if len(presets) == 2:
+                for hz in config_gen.RATES:
+                    for mode in ("Wide", "Hybrid"):
+                        for ratio in (2, 4, 8, 16):
+                            twin(presets, self.cfg, hz=hz, mode=mode, ratio=ratio)
+                self.log("Модель пары: 7–44 Гц, CH1–12, Wide и Hybrid, 1:2–1:16 — проверено")
+        except (ValueError, TypeError) as exc:
+            self.log("!! Стенд: " + str(exc))
+            return
+        if build or len(presets) == 2:
+            try:
+                cases = self.blackbox.replay()
+                self.log(f"Чёрный ящик: повторено сценариев диагностики — {len(cases)}")
+            except (OSError, ValueError, RecursionError):
+                self.log("!! Стенд: не удалось повторить сценарии. Проверьте bench-cases.json.")
+                return
         steps = []
         for preset in presets:
             if build:
                 steps.append(lambda p=preset: self.runner.build(p))
                 steps.append(lambda p=preset: self.runner.seal(
                     p, self.vault.firmware_key(label, p),
-                    bytes.fromhex(config_gen.binding_id(self.vault_phrase(label)))))
-            if page is None:
-                continue
+                    bytes.fromhex(config_gen.binding_id(self.vault_phrase(label))), settings))
+        # Finish BOTH builds and authenticate both images before either write.
+        # A failed second build must not leave the first module updated.
+        if len(presets) == 2:
+            tx, rx = presets
+            steps.append(lambda: self.runner.verify_pair(
+                tx, rx, self.vault.firmware_key(label, tx) + self.vault.firmware_key(label, rx),
+                settings))
+        # Both endpoints must be usable without switching a cable or AP in
+        # the middle of the queue. Otherwise only the first board gets updated.
+        endpoints = set()
+        for preset in presets if page is not None else ():
             if page.use_wifi(preset):
-                steps.append(lambda p=preset, ip=page.address(preset):
-                             self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip))
+                address = page.address(preset)
+                try:
+                    ipaddress.IPv4Address(address)
+                except ValueError:
+                    self.log("!! Проверьте IPv4-адрес для " + preset)
+                    return
+                endpoint = ("WiFi", address)
+                steps.append(lambda p=preset, ip=address:
+                             self.runner.flash_wifi(p, self.vault.firmware_key(label, p), ip, settings))
             else:
                 port = page.selected_port(preset)
                 if not port:
                     self.log("!! Не выбран COM-порт для " + preset)
                     return
+                endpoint = ("UART", os.path.normcase(port))
                 steps.append(lambda p=preset, pt=port, erase=page.erase(preset):
-                             self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase))
+                             self.runner.flash_uart(p, self.vault.firmware_key(label, p), pt, erase, settings))
+            if endpoint in endpoints:
+                self.log("!! Для пары нужны разные порты или IP. При одном подключении прошивайте платы по одной.")
+                return
+            endpoints.add(endpoint)
 
         # Store only public choices, never key material or a UID in queued steps.
         self._queue.extend((revision, label, step) for step in steps)
@@ -346,6 +466,7 @@ class MilStudio(ctk.CTk):
             self._set_status("готов", theme.SUCCESS)
 
     def on_closing(self):
+        self.pages["bench"].stop()
         self._queue.clear()
         self.vault.lock()
         self.runner.cancel()

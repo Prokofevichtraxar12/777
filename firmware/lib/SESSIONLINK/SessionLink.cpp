@@ -8,6 +8,9 @@
 #include "common.h"
 #include "options.h"
 #include "logging.h"
+#if defined(AUTO_TUNE)
+#include "autotune.h"
+#endif
 #if defined(ZARNITSA_AIR_CRYPTO)
 #include "AirCrypto.h"
 #endif
@@ -31,13 +34,14 @@ static uint32_t pendingNonce;  // session nonce waiting to be applied
 static uint32_t activeSeed;    // seed of the layer currently in use
 static uint8_t applyNonce;     // OtaNonce at which both sides switch
 static bool pending;           // a switch is scheduled
-static bool active;            // the session layer is in use
+static volatile bool active;   // published by the hop ISR, queried by the main loop
 static bool initiator;         // this side armed the switch (TX role)
 static uint8_t sendsLeft;      // TX: repeats left
 static bool confirmed;         // TX: the RX echoed the packet back
+static bool committed;         // TX sent / RX received the matching commit
 static bool armRequested;      // TX: the loop should arm a fresh session
 static uint8_t txRetries;      // TX: failed handshakes on this connection
-// Crypto negotiation rides the fullDomain bit of the session packet: the TX
+// Session packets reuse the AUTO_TUNE base bit: the TX
 // offers payload encryption, the RX echoes the bit only if it will encrypt
 static bool wantCrypto;        // TX: offer encryption on the next arm
 static bool pendingCrypto;     // RX: the offered switch includes encryption
@@ -80,9 +84,18 @@ uint16_t SessionLink_CrcXor(uint32_t sessionSeed)
 // the new sequence. crcXor is 0 for the UID rendezvous layer. ISR context.
 static void ICACHE_RAM_ATTR reseed(uint32_t seed, uint16_t crcXor)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    // The grid is fixed at boot. Do not reset FHSSptr, touch flash-resident
+    // domain strings or rebuild the Lua version label from the hop ISR.
+    Zarnitsa::buildSequence(seed, FHSSsequence);
+#else
     const uint8_t idx = FHSSgetCurrIndex();
     FHSSrandomiseFHSSsequence(seed);
     FHSSsetCurrIndex(idx);
+#endif
+#if defined(AUTO_TUNE)
+    AutoTune_SequenceChanged();
+#endif
     OtaUpdateCrcInitFromUid();
     OtaCrcInitializer ^= crcXor;
     activeSeed = seed;
@@ -108,6 +121,7 @@ static void ICACHE_RAM_ATTR clearState()
     active = false;
     initiator = false;
     confirmed = false;
+    committed = false;
     armRequested = false;
     sendsLeft = 0;
     txRetries = 0;
@@ -134,7 +148,8 @@ void ICACHE_RAM_ATTR SessionLink_OnLinkDown()
 
 void ICACHE_RAM_ATTR SessionLink_TxArmRequest()
 {
-    armRequested = true;
+    if (!active)
+        armRequested = true;
 }
 
 static uint32_t platformEntropy()
@@ -175,12 +190,13 @@ void SessionLink_TxUpdate()
     wantCrypto = false;
 #endif
     applyNonce = OtaNonce + SESSIONLINK_APPLY_DELAY;
-    pending = true;
     active = false;
     initiator = true;
     confirmed = false;
+    committed = false;
     confirmedCrypto = false;
     sendsLeft = SESSIONLINK_BURST_SENDS;
+    pending = true;
     DBGLN("SessionLink: armed, apply at nonce %u", applyNonce);
 }
 
@@ -191,7 +207,7 @@ static void ICACHE_RAM_ATTR packSession(OTA_AutoTune_s *pkt)
     // The initiator offers encryption, the peer echoes the offer only when
     // it can take it; an older peer always echoes 0 and gets a plaintext
     // session, so mixed pairs never lose the link over crypto
-    pkt->fullDomain = (initiator ? wantCrypto : pendingCrypto) ? 1 : 0;
+    pkt->base = (initiator ? wantCrypto : pendingCrypto) ? 1 : 0;
     pkt->applyNonce = applyNonce;
     pkt->mask[0] = (uint8_t)pendingNonce;
     pkt->mask[1] = (uint8_t)(pendingNonce >> 8);
@@ -214,31 +230,55 @@ static bool ICACHE_RAM_ATTR isSessionPacket(const OTA_AutoTune_s *pkt)
 
 bool ICACHE_RAM_ATTR SessionLink_TxGetPacket(OTA_AutoTune_s *pkt)
 {
-    if (!pending || confirmed || sendsLeft == 0)
+    if (!pending || !initiator || sendsLeft == 0)
     {
         return false;
     }
-    sendsLeft--;
     packSession(pkt);
+    if (confirmed)
+    {
+        pkt->kind = SESSIONLINK_COMMIT_KIND;
+        pkt->base = confirmedCrypto;
+    }
     return true;
+}
+
+void ICACHE_RAM_ATTR SessionLink_TxPacketSent()
+{
+    // Called only after LBT. A suppressed final message is not a commit.
+    if (!pending || !initiator || !sendsLeft)
+        return;
+    --sendsLeft;
+    if (confirmed)
+        committed = true;
 }
 
 void ICACHE_RAM_ATTR SessionLink_TxReceive(const OTA_AutoTune_s *pkt)
 {
-    if (!pending || !isSessionPacket(pkt))
+    if (!pending || !initiator || confirmed || !isSessionPacket(pkt))
     {
         return;
     }
     if (unpackNonce(pkt) == pendingNonce && pkt->applyNonce == applyNonce)
     {
-        // The RX has the switch scheduled; stop repeating, still apply
+        // Repeat the commit in up to three service slots. If every echo
+        // was lost neither side will switch, even with a long RX timeout.
+        confirmedCrypto = pkt->base;
+        sendsLeft = 3;
         confirmed = true;
-        confirmedCrypto = pkt->fullDomain;
     }
 }
 
 void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
 {
+    if (pkt->kind == SESSIONLINK_COMMIT_KIND)
+    {
+        if (pending && !initiator && pkt->version == OTA_VERSION_ID &&
+            pkt->applyNonce == applyNonce && unpackNonce(pkt) == pendingNonce &&
+            pkt->base == pendingCrypto && (int8_t)(applyNonce - OtaNonce) > 0)
+            committed = true;
+        return;
+    }
     if (!isSessionPacket(pkt))
     {
         return;
@@ -250,10 +290,12 @@ void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
     {
         return;
     }
+    if (committed || active)
+        return;
     pendingNonce = unpackNonce(pkt);
     applyNonce = pkt->applyNonce;
 #if defined(ZARNITSA_AIR_CRYPTO)
-    pendingCrypto = pkt->fullDomain && cryptoCapable;
+    pendingCrypto = pkt->base && cryptoCapable;
 #else
     pendingCrypto = false;
 #endif
@@ -262,9 +304,8 @@ void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
 
 bool ICACHE_RAM_ATTR SessionLink_RxGetTelemetry(OTA_AutoTune_s *pkt)
 {
-    // Echo for the whole pending window: the TX applies the switch only
-    // after this confirmation, so every telemetry slot counts
-    if (!pending)
+    // Release telemetry slots as soon as the commit arrives.
+    if (!pending || committed)
     {
         return false;
     }
@@ -279,12 +320,9 @@ void ICACHE_RAM_ATTR SessionLink_MaybeApply(uint8_t nonce)
         return;
     }
     pending = false;
-    if (initiator && !confirmed)
+    if (!committed)
     {
-        // No echo: either the RX runs firmware without this feature or every
-        // packet was lost. Stay on the rendezvous layer; retry a few times,
-        // then leave the link on rendezvous for this connection.
-        if (txRetries < SESSIONLINK_MAX_RETRIES)
+        if (initiator && txRetries < SESSIONLINK_MAX_RETRIES)
         {
             txRetries++;
             armRequested = true;

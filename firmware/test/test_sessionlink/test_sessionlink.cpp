@@ -43,12 +43,19 @@ static void fillSessionPacket(OTA_AutoTune_s *pkt, uint32_t nonce, uint8_t apply
 {
     pkt->version = OTA_VERSION_ID;
     pkt->kind = SESSIONLINK_PKT_KIND;
-    pkt->fullDomain = 0;
+    pkt->base = 0;
     pkt->applyNonce = applyNonce;
     pkt->mask[0] = (uint8_t)nonce;
     pkt->mask[1] = (uint8_t)(nonce >> 8);
     pkt->mask[2] = (uint8_t)(nonce >> 16);
     pkt->blocked = (uint8_t)(nonce >> 24);
+}
+
+static void receiveAndCommit(OTA_AutoTune_s pkt)
+{
+    SessionLink_RxReceive(&pkt);
+    pkt.kind = SESSIONLINK_COMMIT_KIND;
+    SessionLink_RxReceive(&pkt);
 }
 
 void setUp(void)
@@ -102,8 +109,14 @@ void test_tx_arm_builds_session_packet(void)
     // The burst continues until the echo comes back
     TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
 
-    // Echo from the RX stops the burst but keeps the scheduled switch
+    // Echo from the RX turns the burst into repeated commits
     SessionLink_TxReceive(&pkt);
+    for (int i = 0; i < 3; ++i)
+    {
+        TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+        TEST_ASSERT_EQUAL(SESSIONLINK_COMMIT_KIND, pkt.kind);
+        SessionLink_TxPacketSent();
+    }
     TEST_ASSERT_FALSE(SessionLink_TxGetPacket(&pkt));
 
     // Confirmed handshake: the TX applies at applyNonce
@@ -194,6 +207,88 @@ void test_rx_echoes_received_packet(void)
     TEST_ASSERT_FALSE(SessionLink_RxGetTelemetry(&echo));
 }
 
+void test_missing_echo_or_foreign_commit_keeps_rx_on_rendezvous(void)
+{
+    OTA_AutoTune_s pkt;
+    OtaNonce = 248;
+    fillSessionPacket(&pkt, 0x12345678, 14);
+    SessionLink_RxReceive(&pkt);
+    OtaNonce = 0;
+    TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&pkt));
+    pkt.kind = SESSIONLINK_COMMIT_KIND;
+    pkt.mask[0] ^= 1;
+    SessionLink_RxReceive(&pkt);
+    SessionLink_MaybeApply(14);
+    TEST_ASSERT_FALSE(SessionLink_IsActive());
+    TEST_ASSERT_TRUE(onRendezvousLayer());
+}
+
+void test_lbt_suppressed_commit_does_not_switch_tx(void)
+{
+    OTA_AutoTune_s pkt;
+    connectionState = connected;
+    SessionLink_TxArmRequest();
+    SessionLink_TxUpdate();
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    SessionLink_TxPacketSent();
+    SessionLink_TxReceive(&pkt);
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    TEST_ASSERT_EQUAL(SESSIONLINK_COMMIT_KIND, pkt.kind);
+    SessionLink_MaybeApply(pkt.applyNonce);
+    TEST_ASSERT_FALSE(SessionLink_IsActive());
+}
+
+void test_sparse_echo_commit_and_reconnect(void)
+{
+    // Run the two endpoints in turn with the real serialised messages. At
+    // 1:16 the first downlink is the only echo before the 24-slot switch.
+    connectionState = connected;
+    OtaNonce = 240;
+    SessionLink_TxArmRequest();
+    SessionLink_TxUpdate();
+    OTA_AutoTune_s offer, echo, commit;
+    OtaNonce = 243;
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&offer));
+    SessionLink_TxPacketSent();
+    TEST_ASSERT_EQUAL(8, offer.applyNonce);
+    SessionLink_OnLinkDown();
+    SessionLink_RxReceive(&offer);
+    OtaNonce = 0;
+    TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
+    SessionLink_MaybeApply(8); // throw away this echo
+    TEST_ASSERT_FALSE(SessionLink_IsActive());
+
+    SessionLink_OnLinkDown();
+    OtaNonce = 240;
+    SessionLink_TxArmRequest();
+    SessionLink_TxUpdate(); // fixed test entropy, same offer
+    OtaNonce = 0;
+    SessionLink_TxReceive(&echo);
+    OtaNonce = 3;
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&commit));
+    TEST_ASSERT_EQUAL(SESSIONLINK_COMMIT_KIND, commit.kind);
+    SessionLink_TxPacketSent();
+    SessionLink_MaybeApply(8);
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+    const uint32_t seed = cbSeed;
+    const uint16_t crc = cbCrc;
+    SessionLink_TxArmRequest(); // downlink resumes before the RX timeout
+    SessionLink_TxUpdate();
+    TEST_ASSERT_FALSE(SessionLink_TxGetPacket(&commit));
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+
+    SessionLink_OnLinkDown();
+    OtaNonce = 243;
+    SessionLink_RxReceive(&offer);
+    OtaNonce = 3;
+    SessionLink_RxReceive(&commit);
+    TEST_ASSERT_FALSE(SessionLink_RxGetTelemetry(&echo));
+    SessionLink_MaybeApply(8);
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+    TEST_ASSERT_EQUAL_UINT32(seed, cbSeed);
+    TEST_ASSERT_EQUAL_UINT16(crc, cbCrc);
+}
+
 void test_rx_rejects_past_apply_nonce(void)
 {
     OtaNonce = 10;
@@ -230,7 +325,7 @@ void test_session_apply_switches_layer(void)
     OTA_AutoTune_s pkt;
     OtaNonce = 10;
     fillSessionPacket(&pkt, sessionNonce, OtaNonce + 2);
-    SessionLink_RxReceive(&pkt);
+    receiveAndCommit(pkt);
 
     SessionLink_MaybeApply(OtaNonce);
     TEST_ASSERT_FALSE(SessionLink_IsActive());
@@ -264,7 +359,7 @@ void test_link_down_restores_rendezvous(void)
     OTA_AutoTune_s pkt;
     OtaNonce = 10;
     fillSessionPacket(&pkt, 0x12345678, OtaNonce + 2);
-    SessionLink_RxReceive(&pkt);
+    receiveAndCommit(pkt);
     SessionLink_MaybeApply(OtaNonce + 2);
     TEST_ASSERT_TRUE(SessionLink_IsActive());
 
@@ -291,7 +386,7 @@ void test_maybe_apply_nonce_wraparound(void)
     OtaNonce = 250;
     OTA_AutoTune_s pkt;
     fillSessionPacket(&pkt, 0x12345678, 5); // armed at nonce 250, applies at 5
-    SessionLink_RxReceive(&pkt);
+    receiveAndCommit(pkt);
 
     SessionLink_MaybeApply(250);
     TEST_ASSERT_FALSE(SessionLink_IsActive());
@@ -312,7 +407,7 @@ void test_radio_reapply_only_when_active(void)
     OTA_AutoTune_s pkt;
     OtaNonce = 10;
     fillSessionPacket(&pkt, 0x12345678, OtaNonce + 1);
-    SessionLink_RxReceive(&pkt);
+    receiveAndCommit(pkt);
     SessionLink_MaybeApply(OtaNonce + 1);
     TEST_ASSERT_TRUE(SessionLink_IsActive());
 
@@ -330,7 +425,7 @@ void test_apply_preserves_hop_index(void)
     OtaNonce = 10;
     FHSSsetCurrIndex(42);
     fillSessionPacket(&pkt, 0x12345678, OtaNonce + 1);
-    SessionLink_RxReceive(&pkt);
+    receiveAndCommit(pkt);
     SessionLink_MaybeApply(OtaNonce + 1);
     TEST_ASSERT_TRUE(SessionLink_IsActive());
     TEST_ASSERT_EQUAL_UINT8(42, FHSSgetCurrIndex());
@@ -346,6 +441,9 @@ int main(int argc, char **argv)
     RUN_TEST(test_tx_ignores_foreign_echo);
     RUN_TEST(test_tx_not_armed_when_disconnected_or_binding);
     RUN_TEST(test_rx_echoes_received_packet);
+    RUN_TEST(test_missing_echo_or_foreign_commit_keeps_rx_on_rendezvous);
+    RUN_TEST(test_lbt_suppressed_commit_does_not_switch_tx);
+    RUN_TEST(test_sparse_echo_commit_and_reconnect);
     RUN_TEST(test_rx_rejects_past_apply_nonce);
     RUN_TEST(test_rx_rejects_wrong_version);
     RUN_TEST(test_session_apply_switches_layer);

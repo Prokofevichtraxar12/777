@@ -1,56 +1,51 @@
 #include "txpower.h"
 
-#if defined(TX_POWER)
+#if defined(TX_POWER) && defined(TARGET_TX)
 
+#include <atomic>
 #include <stdlib.h>
-#include <string.h>
 #include "common.h"
 #include "crsf_protocol.h"
+#include "handset.h"
+#if defined(Regulatory_Domain_EU_CE_2400)
+#include "LBT.h"
+#endif
 #include "POWERMGNT.h"
 #include "logging.h"
-
-#if defined(TARGET_TX)
 
 txpower_config_t txPowerConfig;
 
 static uint32_t lastUpdateMs;
-static uint8_t  lastPos;
+// The UI and RF loop can read the selected policy on different cores.
+static std::atomic<uint32_t> lastPos{0};
+static PowerLevels_e levels[TXPOWER_MAX_POSITIONS];
 
-static void parseConfig()
+static txpower_config_t parseConfig()
 {
     const char configStr[] = {TX_POWER, 0};
-    char buf[64];
-    strlcpy(buf, configStr, sizeof(buf));
+    char *end;
+    const long channel = strtol(configStr, &end, 10);
+    if (channel < 1 || channel > CRSF_NUM_CHANNELS || *end != ',')
+        return {};
+#if defined(ZARNITSA_SLOW_LINK)
+    if (channel <= 5) // sticks and ARM are not power switches
+        return {};
+#endif
 
-    long values[7] = {0};
-    char *tok = strtok(buf, ",");
-    for (int i = 0; i < 7 && tok != nullptr; i++)
+    txpower_config_t result = {};
+    while (*end == ',' && result.posCount < TXPOWER_MAX_POSITIONS)
     {
-        values[i] = atol(tok);
-        tok = strtok(nullptr, ",");
+        const char *field = end + 1;
+        const long mw = strtol(field, &end, 10);
+        if (end == field || (*end && *end != ',') || mw < -INT16_MAX || mw > INT16_MAX)
+            return {};
+        if (mw == 0)
+            break;
+        result.powerMw[result.posCount++] = int16_t(mw);
     }
-
-    txPowerConfig.channel = (uint8_t)values[0];
-    txPowerConfig.posCount = 0;
-    for (int i = 0; i < TXPOWER_MAX_POSITIONS; i++)
-    {
-        txPowerConfig.powerMw[i] = (int16_t)values[1 + i];
-        if (values[1 + i] != 0 && txPowerConfig.posCount == i)
-        {
-            txPowerConfig.posCount++;
-        }
-    }
-    if (txPowerConfig.posCount < 2)
-    {
-        txPowerConfig.channel = 0; // need at least two positions
-    }
-}
-
-void TxPower_Init()
-{
-    parseConfig();
-    lastPos = 0;
-    DBGLN("TX_POWER ch=%u pos=%u", txPowerConfig.channel, txPowerConfig.posCount);
+    if (result.posCount >= 2)
+        result.channel = uint8_t(channel);
+    return result;
 }
 
 static PowerLevels_e mwToLevel(int32_t mw)
@@ -59,45 +54,83 @@ static PowerLevels_e mwToLevel(int32_t mw)
     PowerLevels_e best = PWR_10mW;
     for (int i = 0; i < PWR_COUNT; i++)
     {
-        if (labs(mw - table[i]) < labs(mw - table[best]))
+        // Preserve nearest-level selection for fixed power. A dynamic
+        // ceiling must never round up to the next supported level.
+        if (mw < 0 ? table[i] <= -mw : labs(mw - table[i]) < labs(mw - table[best]))
         {
             best = (PowerLevels_e)i;
         }
     }
-    return best;
+    return constrain(best, POWERMGNT::getMinPower(), POWERMGNT::getMaxPower());
+}
+
+void TxPower_Init()
+{
+    lastPos = 0;
+    lastUpdateMs = 0;
+    txPowerConfig = parseConfig();
+    for (unsigned i = 0; i < txPowerConfig.posCount; ++i)
+        levels[i] = mwToLevel(txPowerConfig.powerMw[i]);
+    DBGLN("TX_POWER ch=%u pos=%u", txPowerConfig.channel, txPowerConfig.posCount);
+}
+
+uint8_t TxPower_Level(uint8_t fallback)
+{
+    const uint32_t pos = lastPos;
+    return pos ? uint8_t(levels[pos - 1]) : fallback;
+}
+
+bool TxPower_Dynamic(bool fallback)
+{
+    const uint32_t pos = lastPos;
+    return pos ? txPowerConfig.powerMw[pos - 1] < 0 : fallback;
 }
 
 void TxPower_Update(uint32_t now)
 {
-    if (txPowerConfig.channel == 0 || txPowerConfig.channel > 16)
-    {
-        return;
-    }
-    if (now - lastUpdateMs < TXPOWER_UPDATE_MS)
+    if (!txPowerConfig.channel || now - lastUpdateMs < TXPOWER_UPDATE_MS)
     {
         return;
     }
     lastUpdateMs = now;
 
+    if (!handset || InBindingMode || firmwareOptions.is_airport ||
+        (connectionState != connected && connectionState != disconnected))
+        return;
+    const uint32_t lastRc = handset->GetRCdataLastRecv();
+    if (!lastRc || uint32_t(micros() - lastRc) > 1000000U)
+        return;
+
     const uint32_t val = ChannelData[txPowerConfig.channel - 1];
-    uint32_t pos = 1 + (val - CRSF_CHANNEL_VALUE_1000) * txPowerConfig.posCount /
-        (CRSF_CHANNEL_VALUE_2000 - CRSF_CHANNEL_VALUE_1000 + 1);
-    if (pos > txPowerConfig.posCount)
-    {
-        pos = txPowerConfig.posCount;
-    }
+    if (val > CRSF_CHANNEL_VALUE_EXT_MAX)
+        return;
+    const uint8_t pos = CRSF_to_N(val, txPowerConfig.posCount) + 1;
     if (pos == lastPos)
     {
         return; // apply only on position change; Dynamic Power owns the rest
     }
     lastPos = pos;
 
-    const int16_t mw = txPowerConfig.powerMw[pos - 1];
-    // Negative = dynamic power capped at abs(mw); the cap is set here and
-    // DynamicPower_Update works below it. Fixed value = direct level.
-    PowerMGNT::setPower(mwToLevel(mw < 0 ? -mw : mw));
-    DBGLN("TX_POWER pos=%u mw=%d", pos, mw);
+    // Never call model setters here: they queue a blocking EEPROM write
+    // and radio reconfiguration on every change of the switch.
+    const PowerLevels_e level = levels[pos - 1];
+#if defined(Regulatory_Domain_EU_CE_2400)
+    if (level > PWR_10mW)
+    {
+        LbtEnableIfRequired();
+        if (!LbtIsEnabled)
+        {
+            lastPos = 0;
+            return;
+        }
+    }
+#endif
+    POWERMGNT::setPower(level);
+#if defined(Regulatory_Domain_EU_CE_2400)
+    if (level <= PWR_10mW)
+        LbtEnableIfRequired();
+#endif
+    DBGLN("TX_POWER pos=%u mw=%d", pos, txPowerConfig.powerMw[pos - 1]);
 }
 
-#endif // TARGET_TX
-#endif // TX_POWER
+#endif // TX_POWER && TARGET_TX

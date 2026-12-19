@@ -13,12 +13,21 @@ const char version[] = "1.2.3";
 const char version[] = {LATEST_VERSION, 0};
 #endif
 
+// Keep the mDNS hostnames used by PlatformIO network uploads.
 #if defined(TARGET_TX)
 const char *wifi_hostname = "elrs_tx";
+#if defined(ZARNITSA_SLOW_LINK)
+const char *wifi_ap_ssid = "Zarnitsa TX";
+#else
 const char *wifi_ap_ssid = "ExpressLRS TX";
+#endif
 #else
 const char *wifi_hostname = "elrs_rx";
+#if defined(ZARNITSA_SLOW_LINK)
+const char *wifi_ap_ssid = "Zarnitsa RX";
+#else
 const char *wifi_ap_ssid = "ExpressLRS RX";
+#endif
 #endif
 const char *wifi_ap_password = "expresslrs";
 const char *wifi_ap_address = "10.0.0.1";
@@ -28,6 +37,7 @@ char device_name[] = DEVICE_NAME;
 firmware_options_t firmwareOptions;
 #else
 #include <ArduinoJson.h>
+#include "binding_options.h"
 #include <StreamString.h>
 #include <LittleFS.h>
 #if defined(PLATFORM_ESP32)
@@ -48,6 +58,21 @@ firmware_options_t firmwareOptions;
 extern bool hardware_init(EspFlashStream &strmFlash);
 
 static StreamString builtinOptions;
+
+#if defined(ZARNITSA_RADIO_OPTIONS)
+#include "zarnitsa_radio_options.h"
+
+static ZarnitsaRadio::Values bootRadio;
+static bool hasBootRadio;
+
+bool ZarnitsaGetRadioOverride(uint16_t *values)
+{
+    if (!hasBootRadio || !values)
+        return false;
+    memcpy(values, bootRadio, sizeof(bootRadio));
+    return true;
+}
+#endif
 
 // Must match uid_keystream() in python/build_flags.py exactly.
 // This is obfuscation, not protection from physical access: the build-time
@@ -124,8 +149,12 @@ bool storePrivateOptions(const String &options)
     // Persist with the UID masked; the in-RAM cache keeps the decoded copy.
     JsonDocument doc;
     String encoded = options;
-    if (!deserializeJson(doc, options) && doc["uid"].is<JsonArray>())
+    if (deserializeJson(doc, options))
+        return false;
+    if (!doc["uid"].isNull())
     {
+        if (!BindingOptions::validUid(doc))
+            return false;
         maskUidInDoc(doc);
         encoded.clear();
         if (serializeJson(doc, encoded) == 0)
@@ -177,6 +206,10 @@ void saveOptions(Stream &stream, bool customised, bool maskUid)
     doc["domain"] = firmwareOptions.domain;
     doc["customised"] = customised;
     doc["flash-discriminator"] = firmwareOptions.flash_discriminator;
+#if defined(ZARNITSA_RADIO_OPTIONS)
+    if (hasBootRadio)
+        copyArray(bootRadio, doc["zn-radio"].to<JsonArray>());
+#endif
 
     // The in-RAM cache keeps the decoded UID; only the persisted copy is masked
     builtinOptions.clear();
@@ -259,7 +292,7 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
         doc = spiffsDoc;
     }
 
-    if (doc["uid"].is<JsonArray>())
+    if (BindingOptions::validUid(doc))
     {
         copyArray(doc["uid"], firmwareOptions.uid, sizeof(firmwareOptions.uid));
         if (doc["uid-obf"] | false)
@@ -312,6 +345,18 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
     #endif
     firmwareOptions.domain = doc["domain"] | 0;
     firmwareOptions.flash_discriminator = doc["flash-discriminator"] | 0U;
+#if defined(ZARNITSA_RADIO_OPTIONS)
+    hasBootRadio = false;
+    if (doc["zn-radio"].is<JsonVariant>())
+    {
+        const char *error = ZarnitsaRadio::read(doc["zn-radio"], bootRadio);
+        hasBootRadio = !error;
+        if (error)
+        {
+            DBGLN("Rejected saved radio settings: %s", error);
+        }
+    }
+#endif
 
     builtinOptions.clear();
     saveOptions(builtinOptions, doc["customised"] | false, false);

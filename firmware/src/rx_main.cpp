@@ -6,7 +6,6 @@
 #include "SessionLink.h"
 #include "AirCrypto.h"
 #include "relay.h"
-#include "failsafe.h"
 #include "crc.h"
 #include "stubborn_sender.h"
 #include "stubborn_receiver.h"
@@ -171,7 +170,10 @@ bool doStartTimer = false;
 ///////////////////////////////////////////////
 
 static bool alreadyTLMresp = false;
-#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+#if defined(ZARNITSA_SLOW_LINK)
+static Zarnitsa::RateReadiness rateReadiness;
+#endif
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
 static bool lastPacketWasTelemetry = false;
 #endif
 
@@ -314,17 +316,18 @@ void ICACHE_RAM_ATTR getRFlinkInfo()
 
 void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    auto *const ModParams = bindMode ? &ZarnitsaBindMod : get_elrs_airRateConfig(index);
+    auto *const RFperf = bindMode ? &ZarnitsaBindPerf : get_elrs_RFperfParams(index);
+#else
     expresslrs_mod_settings_s *const ModParams = get_elrs_airRateConfig(index);
     expresslrs_rf_pref_params_s *const RFperf = get_elrs_RFperfParams(index);
+#endif
 
     // Binding always uses invertIQ
     bool invertIQ = bindMode || (UID[5] & 0x01);
 
     uint32_t interval = ModParams->interval;
-#if defined(ZARNITSA_SLOW_LINK)
-    if (bindMode)
-        interval = Zarnitsa::bindingUs;
-#endif
 #if defined(DEBUG_FREQ_CORRECTION) && defined(RADIO_SX128X)
     interval = interval * 12 / 10; // increase the packet interval by 20% to allow adding packet header
 #endif
@@ -487,12 +490,17 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         return false; // don't bother sending tlm if disconnected or TLM is off
     }
 
+    alreadyTLMresp = true;
+#if defined(ZARNITSA_SLOW_LINK)
+    // TX skips this slot even during acquisition. Do not signal a usable
+    // link before timing lock or start a long reply while changing SF.
+    if (connectionState != connected || ExpressLRS_nextAirRateIndex != ExpressLRS_currAirRate_Modparams->index)
+        return true;
+#endif
+
     // ESP requires word aligned buffer
     WORD_ALIGNED_ATTR OTA_Packet_s otaPkt = {0};
     WORD_ALIGNED_ATTR OTA_Packet_s otaPktGemini = {0};
-#if !defined(ZARNITSA_SLOW_LINK)
-    alreadyTLMresp = true;
-#endif
     bool sendGeminiBuffer = false;
 
     bool tlmQueued = false;
@@ -525,6 +533,18 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         otaTypeSelected = true;
     }
 #endif
+#if defined(ZARNITSA_SLOW_LINK)
+    // A queued map gets its deadline only when the proposal is first sent.
+    // Do not let a heartbeat or new proposal consume the last poll reply.
+    if (!otaTypeSelected && !isArmed && connectionHasModelMatch && !SwitchModePending &&
+        !config.GetForceTlmOff() && !firmwareOptions.is_airport &&
+        rateReadiness.reply(OtaNonce, otaPkt.std.autotune.applyNonce))
+    {
+        otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+        otaPkt.std.autotune.kind = Zarnitsa::rateReadyKind;
+        otaTypeSelected = true;
+    }
+#endif
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
     if (!otaTypeSelected &&
@@ -547,7 +567,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 #endif
     if (otaTypeSelected)
     {
-        // session echo or AUTO_TUNE report already filled otaPkt
+        // Session echo, map transaction or rate readiness already filled otaPkt.
     }
     else if (NextTelemetryType == PACKET_TYPE_LINKSTATS || !tlmQueued)
     {
@@ -729,16 +749,6 @@ void ICACHE_RAM_ATTR updatePhaseLock()
 
 void ICACHE_RAM_ATTR HWtimerCallbackTick() // this is 180 out of phase with the other callback, occurs mid-packet reception
 {
-#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
-    // On these profiles Tick is in the quiet part of the *next* hop.
-    // Discard a displaced tick rather than measure our own reply or uplink.
-    if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport)
-    {
-        const uint32_t sinceTock = micros() - PFDloop.getIntEventTime();
-        if (Zarnitsa::quietWindow(sinceTock, ExpressLRS_currAirRate_Modparams->interval))
-            AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
-    }
-#endif
     if (ExpressLRS_currAirRate_Modparams->numOfSends == 1)
     {
         // Save the LQ value before the inc() reduces it by 1
@@ -861,7 +871,13 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     }
     else if (ExpressLRS_currAirRate_Modparams->numOfSends == 1)
     {
+        // A missing uplink followed by a scheduled downlink is one miss,
+        // not two: the LQ bit is retained across the reserved slot.
+#if defined(ZARNITSA_SLOW_LINK)
+        if (!lastPacketWasTelemetry && !LQCalc.currentIsSet())
+#else
         if (!LQCalc.currentIsSet())
+#endif
         {
             crsfRCFrameMissed();
         }
@@ -871,6 +887,20 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     sendImmediateRC();
 
 #if defined(AUTO_TUNE)
+#if defined(ZARNITSA_SLOW_LINK)
+    // Tick now falls inside a packet. Read RSSI before changing frequency,
+    // in the short gap following the completed uplink.
+    if (connectionState == connected && !InBindingMode && !geminiMode && !firmwareOptions.is_airport)
+    {
+        // Anchor the guard to actual RX_DONE when available, otherwise
+        // to the predicted boundary. An early TOCK only shortens the gap used.
+        const uint32_t boundary = PFDloop.hasResult() ? PFDloop.getExtEventTime() : PFDloop.getIntEventTime();
+        const int32_t late = int32_t(micros() - boundary);
+        if (late >= -500 && Zarnitsa::quietWindow(late > 0 ? late : 0, ExpressLRS_currAirRate_Modparams->interval,
+                                                ExpressLRS_currAirRate_RFperfParams->TOA, lastPacketWasTelemetry))
+            AutoTune_RxNoise(Radio.GetRssiInst(SX12XX_Radio_1));
+    }
+#endif
     // Tick clears alreadyTLMresp and leaves the LQ bit unchanged for a
     // downlink. Remember the previous Tock's decision across that Tick.
     AutoTune_RxSlot(LQCalc.currentIsSet(), lastPacketWasTelemetry);
@@ -882,6 +912,10 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     // must track it to stay in lockstep with the TX keystream
     AirCrypto_NonceSync(OtaNonce);
 #endif
+#if defined(ZARNITSA_SLOW_LINK)
+    // Even with no usable downlinks, an old poll must not survive nonce wrap.
+    rateReadiness.expire(OtaNonce);
+#endif
     HandleFHSS();
     updateDiversity();
     bool tlmSent = HandleSendDataDl();
@@ -892,14 +926,8 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
         DBGW(lastPacketCrcError ? '.' : '_');
     lastPacketCrcError = false;
     #endif
-    #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
-#if defined(ZARNITSA_SLOW_LINK)
-    // A reply is inside the gap, never a replacement for an uplink.
-    lastPacketWasTelemetry = false;
-    UNUSED(tlmSent);
-#else
+    #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
     lastPacketWasTelemetry = tlmSent;
-#endif
     #else
     UNUSED(tlmSent);
     #endif
@@ -920,6 +948,9 @@ void LostConnection(bool resumeRx)
     LPF_Offset.init(0);
     LPF_OffsetDx.init(0);
     alreadyTLMresp = false;
+#if defined(ZARNITSA_SLOW_LINK)
+    rateReadiness.cancel();
+#endif
     OtaResetChannelDataComplete();
 
     if (!InBindingMode)
@@ -932,6 +963,9 @@ void LostConnection(bool resumeRx)
             hwTimer::stop();
         }
         SetRFLinkRate(ExpressLRS_nextAirRateIndex, false); // also sets to initialFreq
+#if defined(ZARNITSA_SLOW_LINK)
+        RFmodeLastCycled = millis(); // give the last known SF a full dwell first
+#endif
         // If not resumRx, Radio will be left in SX127x_OPMODE_STANDBY / SX1280_MODE_STDBY_XOSC
         if (resumeRx)
         {
@@ -942,7 +976,10 @@ void LostConnection(bool resumeRx)
 
 void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
 {
-#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+#if defined(ZARNITSA_SLOW_LINK)
+    rateReadiness.cancel();
+#endif
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD) || defined(ZARNITSA_SLOW_LINK)
     lastPacketWasTelemetry = false;
 #endif
 #if defined(AUTO_TUNE)
@@ -961,8 +998,7 @@ void ICACHE_RAM_ATTR TentativeConnection(unsigned long now)
     RFmodeLastCycled = now; // give another 3 sec for lock to occur
 
 #if !defined(ZARNITSA_SLOW_LINK)
-    // The slow profiles all acquire on the same PHY. Persisting a different
-    // initial index here would force a disconnect on the next config commit.
+    // The slow profiles scan without forcing a flash commit on acquisition.
     config.SetRateInitialIdx(ExpressLRS_nextAirRateIndex);
 #endif
     // And stop counting toward binding mode
@@ -1009,6 +1045,9 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_RC(OTA_Packet_s const * const otaPkt
     DataDlSender.ConfirmCurrentPayload(telemetryConfirmValue);
 
     bool const channelDataComplete = OtaIsChannelDataComplete(ChannelData);
+#if defined(ZARNITSA_SLOW_LINK)
+    rateReadiness.receivedRC(isArmed, channelDataComplete && connectionHasModelMatch && teamraceHasModelMatch);
+#endif
 
     // No channels packets to the FC or PWM pins if no model match
     if (connectionHasModelMatch && channelDataComplete)
@@ -1029,21 +1068,6 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_RC(OTA_Packet_s const * const otaPkt
         debugRcvrLinkstatsPending = true;
         #endif
     }
-}
-
-void ICACHE_RAM_ATTR OnELRSBindMSP(uint8_t* newUid4)
-{
-    // Binding over MSP only contains 4 bytes due to packet size limitations, clear out any leading bytes
-    UID[0] = 0;
-    UID[1] = 0;
-    for (unsigned i = 0; i < 4; i++)
-    {
-        UID[i + 2] = newUid4[i];
-    }
-
-    // Set new UID in eeprom
-    // EEPROM commit will happen on the main thread in ExitBindingMode()
-    config.SetUID(UID);
 }
 
 static void ICACHE_RAM_ATTR ProcessRfPacket_DataUl(OTA_Packet_s const * const otaPktPtr)
@@ -1080,9 +1104,19 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_DataUl(OTA_Packet_s const * const ot
 
     // Always examine DATA type packets for bind information if in bind mode
     // [1] is the package index, first packet of the MSP
-    if (InBindingMode && packageIndex == 1 && payload[0] == MSP_ELRS_BIND)
+    if (InBindingMode && packageIndex == 1)
     {
-        OnELRSBindMSP((uint8_t *)&payload[1]);
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+        if (!Zarnitsa::restoreRequested(payload, dataLen, firmwareOptions.hasUID))
+            return;
+        memcpy(UID, firmwareOptions.uid, UID_LEN);
+#else
+        if (payload[0] != MSP_ELRS_BIND)
+            return;
+        UID[0] = UID[1] = 0;
+        memcpy(UID + 2, payload + 1, 4);
+#endif
+        config.SetUID(UID); // ExitBindingMode commits on the main thread
         return;
     }
 
@@ -1150,20 +1184,9 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
     }
 
 #if defined(ZARNITSA_SLOW_LINK)
-    if (proposedRateIdx != ExpressLRS_currAirRate_Modparams->index)
-    {
-        if (connectionState == connected && isArmed)
-            return false;
-        if (connectionState == disconnected && !hwTimer::running && !InBindingMode)
-        {
-            // Same PHY, SYNC already decoded. Set the period before starting
-            // the timer instead of throwing away this rendezvous.
-            ExpressLRS_currAirRate_Modparams = get_elrs_airRateConfig(proposedRateIdx);
-            ExpressLRS_currAirRate_RFperfParams = get_elrs_RFperfParams(proposedRateIdx);
-            hwTimer::updateInterval(ExpressLRS_currAirRate_Modparams->interval);
-            telemBurstValid = false;
-        }
-    }
+    // A different rate needs Radio.Config in the main loop, not just a timer change.
+    if (proposedRateIdx != ExpressLRS_currAirRate_Modparams->index && connectionState == connected && isArmed)
+        return false;
 #endif
 
     LastSyncPacket = now;
@@ -1226,6 +1249,12 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
         return true;
     }
 
+#if defined(ZARNITSA_SLOW_LINK)
+    // The poll does not change isArmed. Only a subsequent RC packet can do so.
+    if (otaSync->ratePoll && proposedRateIdx == ExpressLRS_currAirRate_Modparams->index &&
+        connectionState == connected && modelMatched && teamraceHasModelMatch && !InBindingMode)
+        rateReadiness.poll(otaSync->nonce);
+#endif
     return false;
 }
 
@@ -1263,11 +1292,10 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     // the TX's end of the period so telemetry is received by the TX in the correct period. For all others,
     // schedule TOCK to be PACKET_TO_TOCK_SLACK (us) after RX packet reception.
 #if defined(ZARNITSA_SLOW_LINK)
-    // A late TOCK would put Tick *after* the next RX_DONE at 7 and 14 Hz,
-    // making LQCalc treat valid frames as duplicates. Reply in the idle gap.
+    // Leave time to hop before the next preamble. Replies use a full slot.
     constexpr int32_t slack = Zarnitsa::replyDelayUs;
 #else
-    int32_t slack = std::max(ExpressLRS_currAirRate_Modparams->interval - 2 * ExpressLRS_currAirRate_RFperfParams->TOA, (int32_t)PACKET_TO_TOCK_SLACK);
+    int32_t slack = std::max(ExpressLRS_currAirRate_Modparams->interval - 2 * int32_t(ExpressLRS_currAirRate_RFperfParams->TOA), (int32_t)PACKET_TO_TOCK_SLACK);
 #endif
     PFDloop.extEvent(beginProcessing + slack);
 
@@ -1309,7 +1337,7 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     {
         OTA_AutoTune_s *const atPkt = OtaIsFullRes ? &otaPktPtr->full.autotune.autotune : &otaPktPtr->std.autotune;
 #if defined(ZARNITSA_SESSION_LINK)
-        if (atPkt->kind == SESSIONLINK_PKT_KIND)
+        if (atPkt->kind == SESSIONLINK_PKT_KIND || atPkt->kind == SESSIONLINK_COMMIT_KIND)
         {
             SessionLink_RxReceive(atPkt);
             break;
@@ -1407,7 +1435,8 @@ void DataUlReceiveComplete()
         // The MSP packet needs to be ACKed so the TX doesn't
         // keep sending it, so defer the switch to wifi
         deferExecutionMillis(500, []() {
-            setWifiUpdateMode();
+            if (!isArmed)
+                setWifiUpdateMode();
         });
         break;
     case MSP_ELRS_MAVLINK_TLM: // 0xFD
@@ -1723,8 +1752,7 @@ static void setupTarget()
 
 static void setupBindingFromConfig()
 {
-    // VolatileBind's only function is to prevent loading the stored UID into RAM
-    // which makes the RX boot into bind mode every time
+    // Volatile receivers start unbound on every boot.
     if (config.GetIsBound())
     {
         memcpy(UID, config.GetUID(), UID_LEN);
@@ -1771,6 +1799,9 @@ static void setupRadio()
     Radio.TXdoneCallback = &TXdoneISR;
 
     scanIndex = config.GetRateInitialIdx();
+#if defined(ZARNITSA_SLOW_LINK)
+    scanIndex = Zarnitsa::validRate(scanIndex);
+#endif
     for (int i=0 ; i<RATE_MAX ; i++)
     {
         if (isSupportedRFRate(scanIndex))
@@ -1805,14 +1836,22 @@ static void updateTelemetryBurst()
 static void cycleRfMode(unsigned long now)
 {
 #if defined(ZARNITSA_SLOW_LINK)
-    // All three rates share the same rendezvous waveform.
-    return;
-#endif
+    // A missed old-rate announcement must not lock us to that SF forever.
+    // After an armed loss stay on the last known waveform for fast recovery.
+    // A config commit earlier in this loop may have restarted the dwell
+    // after the caller captured `now`.
+    now = millis();
+    if (!Zarnitsa::scanDue(now - RFmodeLastCycled, ExpressLRS_currAirRate_Modparams->interval,
+                           connectionState == disconnected, InBindingMode, isArmed))
+        return;
+    scanIndex = (ExpressLRS_currAirRate_Modparams->index + 1) % RATE_MAX;
+#else
     if (connectionState == connected || connectionState == wifiUpdate || InBindingMode)
         return;
 
     // Actually cycle the RF mode if not LOCK_ON_FIRST_CONNECTION
     if (LockRFmode == false && (now - RFmodeLastCycled) > (cycleInterval * RFmodeCycleMultiplier))
+#endif
     {
         RFmodeLastCycled = now;
         LastSyncPacket = now;           // reset this variable
@@ -1839,6 +1878,10 @@ static void cycleRfMode(unsigned long now)
 
 static void EnterBindingMode()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    if (isArmed)
+        return;
+#endif
     if (InBindingMode)
     {
         DBGLN("Already in binding mode");
@@ -1855,7 +1898,7 @@ static void EnterBindingMode()
     config.ReturnLoan();
     config.Commit();
 
-    // Binding uses 50Hz, and InvertIQ
+    // Binding uses the dedicated pair profile and InvertIQ.
     OtaCrcInitializer = OTA_VERSION_ID;
     OtaNonce = 0;
     InBindingMode = true;
@@ -1888,6 +1931,9 @@ static void ExitBindingMode()
 
     OtaUpdateCrcInitFromUid();
     FHSSrandomiseFHSSsequence(OtaGetUidSeed());
+#if defined(AUTO_TUNE)
+    AutoTune_Init(); // probe slots depend on the new binding seed
+#endif
 
     webserverPreventAutoStart = true;
 
@@ -1901,8 +1947,9 @@ static void ExitBindingMode()
     // if we're in binding mode
     InBindingMode = false;
 #if defined(ZARNITSA_SLOW_LINK)
-    // There is no rate scanner to restart the radio after a bind.
+    // Leave the dedicated binding waveform immediately.
     SetRFLinkRate(Zarnitsa::defaultRate, false);
+    RFmodeLastCycled = millis();
     Radio.RXnb();
 #endif
     DBGLN("Exiting binding mode");
@@ -1960,6 +2007,8 @@ static void updateBindingMode(unsigned long now)
     {
         DBGLN("Connected request to enter binding mode");
         BindingModeRequest = false;
+        if (isArmed)
+            return;
         if (connectionState == connected)
         {
             LostConnection(false);
@@ -1989,7 +2038,7 @@ void EnterBindingModeSafely()
 {
     // Will not enter Binding mode if in the process of a passthrough update
     // or currently binding
-    if (connectionState == serialUpdate || InBindingMode)
+    if (isArmed || connectionState == serialUpdate || InBindingMode)
         return;
 
     // Never enter wifi mode after requesting to enter binding mode
@@ -2114,9 +2163,18 @@ static void updateSwitchMode()
         return;
 
     OtaUpdateSerializers((OtaSwitchMode_e)(SwitchModePending - 1), ExpressLRS_currAirRate_Modparams->PayloadLength);
+#if defined(ZARNITSA_SLOW_LINK)
+    // The immediate serial ISR must never see reset channels while the
+    // previous mode's completeness flag is still cached.
+    noInterrupts();
+    rateReadiness.cancel();
+#endif
     ChannelDataReset();
     OtaResetChannelDataComplete();
     SwitchModePending = 0;
+#if defined(ZARNITSA_SLOW_LINK)
+    interrupts();
+#endif
 }
 
 static void CheckConfigChangePending()
@@ -2312,7 +2370,7 @@ void loop()
 
     uint32_t localLastValidPacket = LastValidPacket; // Required to prevent race condition due to LastValidPacket getting updated from ISR
 #if defined(DISCONNECT_TIMEOUT_SEC)
-    // MILELRS DISCONNECT: fixed link-drop timeout, 0 = never drop on silence
+    // Fixed link-drop timeout, 0 = never drop on silence
     #if DISCONNECT_TIMEOUT_SEC > 0
     const uint32_t disconnectTimeoutMs = (uint32_t)DISCONNECT_TIMEOUT_SEC * 1000U;
     #else

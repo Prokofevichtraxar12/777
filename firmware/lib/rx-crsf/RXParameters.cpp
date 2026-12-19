@@ -9,6 +9,7 @@
 #include "helpers.h"
 #include "rxtx_intf.h"
 #include "logging.h"
+#include "OTA.h"
 
 #define RX_HAS_SERIAL1 (GPIO_PIN_SERIAL1_TX != UNDEF_PIN || OPT_HAS_SERVO_OUTPUT)
 
@@ -128,6 +129,47 @@ static stringParameter luaELRSversion = {
     {version_domain, CRSF_INFO},
     commit
 };
+
+#if defined(ZARNITSA_SLOW_LINK)
+static folderParameter ageFolder = {{"RC age (ms)", CRSF_FOLDER}};
+static stringParameter ageRows[] = {
+    {{"CH1-5 / 6", CRSF_INFO}, "- / -"},
+    {{"CH7 / 8", CRSF_INFO}, "- / -"},
+    {{"CH9 / 10", CRSF_INFO}, "- / -"},
+    {{"CH11 / 12", CRSF_INFO}, "- / -"},
+};
+
+// Format only on explicit field reads. No strings or extra telemetry in
+// the radio ISR; a Lua page is a set of snapshots, not a live clock.
+void RXEndpoint::refreshChannelAge(uint8_t parameter)
+{
+    static char text[4][16];
+    for (unsigned row = 0; row < 4; ++row)
+    {
+        if (parameter != ageRows[row].common.id)
+            continue;
+        const uint8_t seen = connectionState == connected && connectionHasModelMatch &&
+                             teamraceHasModelMatch ? otaChannelAges.seen : 0;
+        const uint32_t times[] = {otaChannelAges.received[2 * row], otaChannelAges.received[2 * row + 1]};
+        const uint32_t now = millis();
+        char values[2][7] = {"-", "-"};
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            if (seen & (1U << (2 * row + i)))
+            {
+                const uint32_t age = now - times[i];
+                if (age > 99999)
+                    strcpy(values[i], ">99999");
+                else
+                    utoa(age, values[i], 10);
+            }
+        }
+        snprintf(text[row], sizeof(text[row]), "%s / %s", values[0], values[1]);
+        setStringValue(&ageRows[row], text[row]);
+        break;
+    }
+}
+#endif
 
 //----------------------------Info-----------------------------------
 
@@ -606,6 +648,11 @@ void RXEndpoint::registerParameters()
 
   registerParameter(&luaModelNumber);
   registerParameter(&luaELRSversion);
+#if defined(ZARNITSA_SLOW_LINK)
+  registerParameter(&ageFolder);
+  for (auto &row : ageRows)
+    registerParameter(&row, nullptr, ageFolder.common.id);
+#endif
 }
 
 static void updateBindModeLabel()

@@ -22,8 +22,14 @@ void TXModuleEndpoint::begin()
 #if defined(PLATFORM_ESP32)
     if (esp_reset_reason() != ESP_RST_POWERON)
     {
+#if defined(ZARNITSA_SLOW_LINK)
+        // config.Load() follows begin() and resets the selected model to 0.
+        // The radio setup selects this ID after loading the saved models.
+        Zarnitsa::selectModel(rtcModelId, CONFIG_TX_MODEL_CNT, isArmed, modelId);
+#else
         modelId = rtcModelId;
         ModelUpdateReq();
+#endif
     }
 #endif
     registerParameters();
@@ -61,9 +67,18 @@ void TXModuleEndpoint::handleMessage(const crsf_header_t *message)
         && extMessage->payload[0] == CRSF_COMMAND_SUBCMD_RX
         && extMessage->payload[1] == CRSF_COMMAND_MODEL_SELECT_ID)
     {
+#if defined(ZARNITSA_SLOW_LINK)
+        int *rtc = nullptr;
+#if defined(PLATFORM_ESP32)
+        rtc = &rtcModelId;
+#endif
+        if (!Zarnitsa::selectModel(extMessage->payload[2], CONFIG_TX_MODEL_CNT, isArmed, modelId, rtc))
+            return;
+#else
         modelId = extMessage->payload[2];
 #if defined(PLATFORM_ESP32)
         rtcModelId = modelId;
+#endif
 #endif
         ModelUpdateReq();
     }
@@ -151,6 +166,10 @@ void TXModuleEndpoint::RcPacketToChannelsData(const crsf_header_t *message) // d
     if (isArmed != armCmd)
     {
         isArmed = armCmd;
+#if defined(ZARNITSA_SLOW_LINK)
+        if (armCmd)
+            operatorRate.cancel();
+#endif
 #if defined(PLATFORM_ESP32)
         devicesTriggerEvent(EVENT_ARM_FLAG_CHANGED);
 #endif
