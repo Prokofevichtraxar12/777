@@ -327,9 +327,45 @@ static void testMissedDisarm()
     }
 }
 
+// Trace the actual 8-byte codecs. Start just after a low CH7 sample,
+// change only CH7, and observe when RX sees it. These are example gaps,
+// not upper bounds on end-to-end latency or a model of the radio channel.
+static unsigned ch7Gap(OtaSwitchMode_e mode, unsigned serviceSlot)
+{
+    reset(4);
+    OtaUpdateSerializers(mode, OTA4_PACKET_SIZE);
+    OtaSetHybrid8NextSwitchIndex(1);
+    uint32_t sticks[CRSF_NUM_CHANNELS] = {};
+    for (auto &ch : sticks)
+        ch = CRSF_CHANNEL_VALUE_1000;
+    for (unsigned slot = 1; slot <= 64; ++slot)
+    {
+        if (slot % 4 == 0 || slot == serviceSlot)
+            continue;
+        OtaNonce = slot;
+        OTA_Packet_s frame = {};
+        OtaPackChannelData(&frame, sticks, false);
+        OtaGeneratePacketCrc(&frame);
+        assert(OtaValidatePacketCrc(&frame));
+        OtaUnpackChannelData(&frame, ChannelData);
+        if (slot == 1)
+        {
+            assert(ChannelData[6] < CRSF_CHANNEL_VALUE_MID);
+            sticks[6] = CRSF_CHANNEL_VALUE_2000;
+        }
+        else if (ChannelData[6] > CRSF_CHANNEL_VALUE_MID)
+            return slot - 1;
+    }
+    return 0;
+}
+
 static void testSlowLink()
 {
     using namespace Zarnitsa;
+    // Wide rotates by nonce, Hybrid rotates only on RC packets. A single
+    // service packet in place of the next CH7 update has different effects.
+    assert(ch7Gap(smWideOr8ch, 0) == 16 && ch7Gap(smWideOr8ch, 17) == 32);
+    assert(ch7Gap(smHybridOr16ch, 0) == 9 && ch7Gap(smHybridOr16ch, 10) == 10);
     assert(periodUs(7) == 142857 && periodUs(14) == 71429 && periodUs(24) == 41667);
     assert(validRate(9) == 0 && !maySelect(3, false));
     for (unsigned i = 0; i < rateCount; ++i)
