@@ -4,9 +4,11 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 import tempfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 HW = ROOT / "firmware/hardware"
@@ -16,14 +18,28 @@ import pair_check
 from UnifiedConfiguration import findFirmwareEnd
 
 
-def check(board, image, private=False):
+def has_radio_panel(image):
+    for match in re.finditer(b"\x1f\x8b\x08", image):
+        try:
+            asset = zlib.decompress(image[match.start():], 31)
+        except zlib.error:
+            continue
+        if all(text in asset for text in (b"radio-options-panel", b"zn-radio", b"Save radio", b"Reset radio only")):
+            return True
+    return False
+
+
+def check(board, image, private=False, grid=96):
     targets = json.loads((HW / "targets.json").read_text(encoding="utf-8"))
     for part in board["target"].split("."):
         targets = targets[part]
     end = findFirmwareEnd(io.BytesIO(image))
     assert targets["firmware"] == board["pio_env"].split("_via_")[0]
     assert b"\xbe\xef\xca\xfe" + targets["firmware"].upper().encode() + b"\0" in image[:end]
-    assert pair_check.profile(board, image)[1] == 96, "Expected the ZN2700 firmware profile"
+    link = pair_check.profile(board, image)
+    assert link[1] == grid, "Unexpected grid"
+    assert has_radio_panel(image[:end]), "Missing Wi-Fi panel in the embedded SX128X web bundle"
+    assert (b"Radio settings require disarmed WiFi" in image[:end]) == bool(link[3] and not link[10])
     for i, (sensitivity, toa) in enumerate(((-121, 36960), (-124, 68781), (-127, 127336), (-118, 20410))):
         assert struct.pack("<BxhI", i, sensitivity, toa) in image[:end], "Incorrect airtime"
     assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
@@ -54,6 +70,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path(milflasher.OUT_DIR))
     parser.add_argument("--seal", action="store_true", help="test .pio images from build --generic")
+    parser.add_argument("--grid", type=int, choices=pair_check.GRIDS, default=96, help="expected channel count")
     args = parser.parse_args()
     if not __debug__:
         parser.error("Run without -O to enable assertions")
@@ -67,7 +84,7 @@ def check_builds(args, tmp, test_uid, keys):
     profiles = {}
     for preset, board in milflasher.PRESETS.items():
         if not args.seal:
-            profiles[preset] = check(board, (args.out / (preset + ".bin")).read_bytes())["zn-link"]
+            profiles[preset] = check(board, (args.out / (preset + ".bin")).read_bytes(), grid=args.grid)["zn-link"]
             continue
         import private_firmware
         folder = Path(milflasher.build_dir(preset))
@@ -77,7 +94,7 @@ def check_builds(args, tmp, test_uid, keys):
         offset = findFirmwareEnd(io.BytesIO(source)) + 144
         generic = json.loads(source[offset:offset + 512].rstrip(b"\0"))
         private_firmware.seal(path, board, folder, key, test_uid)
-        opts = check(board, private_firmware.unseal(path, board, key)["firmware.bin"], private=True)
+        opts = check(board, private_firmware.unseal(path, board, key)["firmware.bin"], private=True, grid=args.grid)
         assert opts["uid"] == [u ^ m for u, m in zip(test_uid, generic["zarnitsa-mask"])]
         assert (folder / "firmware.bin").read_bytes() == source
         profiles[preset] = opts["zn-link"]

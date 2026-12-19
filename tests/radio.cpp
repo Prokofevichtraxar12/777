@@ -168,6 +168,29 @@ int main()
     rx::AutoTune_RxUpdate(nowMs);
     assert(!rx::candidate);
     checkBands(1);
+    if (rx::bandChannel)
+    {
+        // A sent confirmation may never reach RX. It must keep alternating;
+        // a subsequent report of that actual map repairs TX at the next boundary.
+        ExpressLRS_currTlmDenom = 4;
+        rx::AutoTune_RxUpdate(nowMs);
+        OtaNonce = 32;
+        assert(!rx::AutoTune_RxGetTelemetry(&pkt));
+        assert(rx::AutoTune_RxGetTelemetry(&pkt) && pkt.kind == AT_PROPOSE);
+        tx::AutoTune_TxReceive(&pkt);
+        ++OtaNonce;
+        assert(tx::AutoTune_TxGetConfirmation(&pkt));
+        tx::AutoTune_TxConfirmationSent();
+        OtaNonce = pkt.applyNonce;
+        rx::AutoTune_MaybeApply(OtaNonce);
+        tx::AutoTune_MaybeApply(OtaNonce);
+        assert(rx::activeMask == rx::poolMask && rx::activeMask != tx::activeMask);
+        assert(!rx::AutoTune_RxGetTelemetry(&pkt));
+        assert(rx::AutoTune_RxGetTelemetry(&pkt) && pkt.kind == AT_REPORT);
+        tx::AutoTune_TxReceive(&pkt);
+        tx::AutoTune_MaybeApply(pkt.applyNonce);
+        checkBands(1);
+    }
     puts("CUSTOM_FREQ2: alternating, locks, SYNC, telemetry and wrap passed");
 }
 #else
