@@ -7,7 +7,7 @@
 #include "helpers.h"
 #include "logging.h"
 #if defined(ZARNITSA_SLOW_LINK)
-#include "zarnitsa_stats.h"
+#include "zarnitsa_stats_frame.h"
 #endif
 
 #if defined(PLATFORM_ESP32)

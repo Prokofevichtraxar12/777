@@ -10,6 +10,11 @@
 #include <cassert>
 
 #if (defined(TARGET_TX) || defined(UNIT_TEST)) && defined(ZARNITSA_SLOW_LINK) && defined(ZN_FAST_MASK) && ZN_FAST_MASK
+#if !defined(UNIT_TEST)
+// PlatformIO must see these library dependencies directly in the OTA unit.
+#include "device.h"
+#include "SX1280Driver.h"
+#endif
 #include "common.h"
 #define ZN_FAST_HYBRID
 static_assert(ZN_FAST_MASK > 0 && ZN_FAST_MASK <= 127 && __builtin_popcount(ZN_FAST_MASK) <= 4,
