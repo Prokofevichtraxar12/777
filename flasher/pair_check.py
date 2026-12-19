@@ -42,11 +42,15 @@ def profile(board, image):
     options = json.loads(image[end + 144:end + 656].rstrip(b"\0"))
     link = options.get("zn-link")
     if (product != board["description"].encode() or options.get("is-airport")
-            or not isinstance(link, list) or len(link) != 11
+            or not isinstance(link, list) or len(link) != 15
             or not all(type(n) is int for n in link[:-1])
-            or link[0] != 2 or link[1] not in GRIDS or link[9] not in BIND
+            or link[0] != 3 or link[1] not in GRIDS or link[9] not in BIND
+            or not 0 <= link[13] <= 127 or bin(link[13]).count("1") > 4
             or not isinstance(link[-1], str) or not link[-1]):
         raise ValueError("Unknown board or radio profile")
+    if any(link[10:13]) and (link[2] != 17 or link[3:5] != link[7:9] or link[5:7] != link[10:12]
+                             or link[12] not in (0, 60, 70, 80, 90, 100, 110, 120)):
+        raise ValueError("Invalid SWITCH profile")
     rates = image.find(RATE_TABLE, 0, end)
     if rates < 0 or image.find(grid_table(link[1]), 0, end) < 0:
         raise ValueError("Unexpected compiled radio tables")

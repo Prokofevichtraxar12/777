@@ -269,7 +269,7 @@ def main():
         from pair_check import verify_pair
         if not args.receiver:
             parser.error('укажите --receiver')
-        settings = struct.Struct("<8H")
+        settings = struct.Struct("<12H")
         material = sys.stdin.buffer.read(64 + settings.size + 1)
         if len(material) != 64 + settings.size:
             raise SystemExit(2)

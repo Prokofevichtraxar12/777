@@ -35,7 +35,8 @@ def switch_assignments(cfg):
     """Known active switches, not arbitrary RC outputs or flight-controller modes."""
     used = {}
     for label, enabled, key, default in (
-            ("AUTO_TUNE", cfg.get("autotune_enabled", True), "autotune_channel", 17),
+            ("CUSTOM_FREQ2" if cfg.get("dual_enabled") else "AUTO_TUNE",
+             cfg.get("autotune_enabled", True), "autotune_channel", 17),
             ("RELAY", cfg.get("relay_enabled"), "relay_led_channel", 8),
             ("FAILSAFE", cfg.get("failsafe_enabled"), "failsafe_channel", 12),
             ("TX_POWER", cfg.get("txpower_enabled"), "txpower_channel", 12)):
@@ -46,8 +47,33 @@ def switch_assignments(cfg):
     return used
 
 
+def fast_mask(cfg):
+    mask = cfg.get("fast_mask", 0)
+    if type(mask) is not int or not 0 <= mask <= 127 or bin(mask).count("1") > 4:
+        raise ValueError("FAST_SWITCH: выберите до четырёх каналов CH6–12.")
+    return mask
+
+
+def radio_plan(cfg):
+    """Return effective AUTO_TUNE, base, and optional paired SWITCH settings."""
+    if not cfg.get("autotune_enabled", True):
+        return (0,) * 5, (0, 0), (0, 0, 0)
+    ch = min(int(cfg.get("autotune_channel", 17)), 17)
+    a = int(cfg.get("band1_min", GRID_MIN)), int(cfg.get("band1_max", GRID_MAX))
+    b = int(cfg.get("band2_min", 0)), int(cfg.get("band2_max", 0))
+    if cfg.get("dual_enabled"):
+        return (17, *a, *b), a, (*b, 0 if ch == 17 else ch * 10)
+    return (ch, *a, *b), (int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))), (0, 0, 0)
+
+
 def validate(cfg):
     errors = []
+    try:
+        fast_mask(cfg)
+    except ValueError as exc:
+        errors.append(str(exc))
+    if cfg.get("dual_enabled") and not cfg.get("autotune_enabled", True):
+        errors.append("CUSTOM_FREQ2: включите управление частотами.")
     bind = cfg.get("binding_rate", 50)
     if type(bind) is not int or bind not in BIND_RATES:
         errors.append("Скорость привязки: выберите 50, 44, 24, 14 или 7 Гц")
@@ -55,7 +81,7 @@ def validate(cfg):
         if ch <= 5 or (ch > 12 and any(label != "TX_POWER" for label in labels)):
             errors.append(f"CH{ch}: для {', '.join(labels)} нужен свободный AUX "
                           "(CH1–4 — стики, CH5 — ARM, на RX передаются CH6–12).")
-        if "FAILSAFE" in labels and len(labels) > 1:
+        if len(labels) > 1 and ("FAILSAFE" in labels or "CUSTOM_FREQ2" in labels):
             errors.append(f"CH{ch}: конфликт {', '.join(labels)}. Выберите разные переключатели.")
     phrase = cfg.get("binding_phrase", "").strip()
     if not phrase:
@@ -91,6 +117,15 @@ def validate(cfg):
             subbands.update(bins)
         if len(subbands) < 4:
             errors.append("AUTO_TUNE: выберите не менее 4 из 24 поддиапазонов вместе с SYNC")
+        if cfg.get("dual_enabled"):
+            if not ch:
+                errors.append("CUSTOM_FREQ2: выберите CH6–12 или 17 для постоянного чередования.")
+            if low or high:
+                errors.append("CUSTOM_FREQ2: задайте полосы 1 и 2, отдельную базу оставьте 0,0.")
+            if len(bands) != 2 or max(a for a, _ in bands) < min(b for _, b in bands):
+                errors.append("CUSTOM_FREQ2: нужны две непересекающиеся полосы.")
+            elif any(len({SYNC_BIN} | _subbands(a, b, narrow)) < 4 for a, b in bands):
+                errors.append("CUSTOM_FREQ2: каждой полосе нужны 4 поддиапазона вместе с SYNC.")
         if low or high:
             if not GRID_MIN <= low < high <= GRID_MAX:
                 errors.append(f"CUSTOM_FREQ: укажите границы в {GRID_MIN}..{GRID_MAX} МГц или 0,0")
@@ -143,19 +178,16 @@ def render(cfg):
         # Водяной знак владельца: имя устройства в прошивке (WiFi-сеть, LUA)
         lines.append('-DDEVICE_NAME="%s"\n' % callsign)
 
+    plan, (low, high), (low2, high2, code) = radio_plan(cfg)
     if cfg.get("autotune_enabled", True):
-        value = "%d,%d,%d,%d,%d" % (
-            int(cfg.get("autotune_channel", 17)),
-            int(cfg.get("band1_min", GRID_MIN)),
-            int(cfg.get("band1_max", GRID_MAX)),
-            int(cfg.get("band2_min", 0)),
-            int(cfg.get("band2_max", 0)),
-        )
+        value = ",".join(map(str, plan))
         lines.append('-DAUTO_TUNE="%s"\n' % value)
-        low, high = int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0))
         lines.append(f'-DCUSTOM_FREQ="{low},{high},0"\n' if low or high else '!-DCUSTOM_FREQ\n')
     else:
         lines.append("!-DAUTO_TUNE\n!-DCUSTOM_FREQ\n")
+    lines.append(f'-DCUSTOM_FREQ2="{low2},{high2},0,{code}"\n' if low2 else '!-DCUSTOM_FREQ2\n')
+    mask = fast_mask(cfg)
+    lines.append(f"-DZN_FAST_MASK={mask}\n" if mask else "!-DZN_FAST_MASK\n")
 
     lines.append("-DLOCK_RATE_WHEN_ARMED\n")
 

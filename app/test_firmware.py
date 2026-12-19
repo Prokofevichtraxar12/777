@@ -75,12 +75,13 @@ class FirmwareTest(unittest.TestCase):
         script = self.root / "flasher" / "milflasher.py"
         for name in ("milflasher.py", "private_firmware.py", "pair_check.py"):
             shutil.copy(FLASHER / name, script.parent)
-        settings = [17, 2100, 2700, 0, 0, 0, 0, 44]
+        settings = [17, 2100, 2700, 0, 0, 0, 0, 44, 0, 0, 0, 2]
         tables = pair_check.BIND[44] + pair_check.RATE_TABLE + pair_check.grid_table(96)
         keys = {"micro1w": self.key, "bf_nano": os.urandom(32)}
 
-        def image(name, version="abcdef", data=tables, bind=44):
-            folder, path = self.prepare(name, tables=data, **{"zn-link": [2, 96, *settings[:-1], bind, version]})
+        def image(name, version="abcdef", data=tables, bind=44, fast=2):
+            link = [3, 96, *settings[:7], bind, *settings[8:11], fast, version]
+            folder, path = self.prepare(name, tables=data, **{"zn-link": link})
             private.seal(path, PRESETS[name], folder, keys[name], UID)
 
         def verify(code, material):
@@ -91,13 +92,15 @@ class FirmwareTest(unittest.TestCase):
             self.assertEqual(result.stdout + result.stderr, b"")
             self.assertFalse(list(self.out.glob("*.bin")))
 
-        material = b"".join(keys.values()) + struct.pack("<8H", *settings)
+        material = b"".join(keys.values()) + struct.pack("<12H", *settings)
         image("micro1w")
         verify(3, material)  # missing receiver
         image("bf_nano")
         verify(0, material)
         verify(3, os.urandom(32) + material[32:])
         verify(4, material[:-1] + b"\1")  # changed saved config
+        image("bf_nano", fast=1)
+        verify(4, material)
         image("bf_nano", version="older")
         verify(4, material)
         image("bf_nano", data=tables[:4] + b"\xff" + tables[5:])  # wrong Bind SF

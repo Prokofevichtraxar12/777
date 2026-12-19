@@ -183,6 +183,7 @@ class OfflineTest(unittest.TestCase):
             page._add()
             link = app.pages["link"]
             link.bind_rate.set("44")
+            link.fast_vars[1].set(True)
             self.assertFalse(app._ensure_config())
             link.save()
             self.assertNotIn("binding_phrase", app.cfg)
@@ -191,6 +192,12 @@ class OfflineTest(unittest.TestCase):
             link.bind_rate.set("50")
             self.assertFalse(app._ensure_config())
             link.bind_rate.set("44")
+            link.fast_vars[0].set(True)
+            self.assertFalse(app._ensure_config())
+            link.fast_vars[0].set(False)
+            link.dual_var.set(True)
+            self.assertFalse(app._ensure_config())
+            link.dual_var.set(False)
             app.runner = Mock(busy=False)
             devices = Mock()
             devices.selected_pair.return_value = ("tx12", "bf_nano")
@@ -208,7 +215,7 @@ class OfflineTest(unittest.TestCase):
             app._step_done(True, "sealed")
             app.runner.verify_pair.assert_called_once_with(
                 "tx12", "bf_nano", app.vault.firmware_key("example", "tx12") +
-                app.vault.firmware_key("example", "bf_nano"), [17, 2100, 2700, 0, 0, 0, 0, 44])
+                app.vault.firmware_key("example", "bf_nano"), [17, 2100, 2700, 0, 0, 0, 0, 44, 0, 0, 0, 2])
             app.runner.flash_uart.assert_not_called()
             app._step_done(False, "incompatible")
             self.assertFalse(app._queue)

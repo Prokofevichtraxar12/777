@@ -249,7 +249,7 @@ class LinkPage(ctk.CTkScrollableFrame):
         at.pack(fill="x", pady=(0, theme.PAD))
         head = ctk.CTkFrame(at, fg_color="transparent")
         head.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
-        h1(head, "AUTO_TUNE — автоподбор рабочих частот").pack(side="left")
+        h1(head, "Управление частотами — AUTO_TUNE / SWITCH").pack(side="left")
         self.at_var = tk.BooleanVar(value=cfg.get("autotune_enabled", True))
         ctk.CTkSwitch(head, text="", variable=self.at_var,
                       progress_color=theme.ACCENT).pack(side="right")
@@ -287,6 +287,29 @@ class LinkPage(ctk.CTkScrollableFrame):
                      ).grid(row=5, column=0, sticky="w", pady=3)
         labeled_spin(grid, "CUSTOM_FREQ, max (МГц)", self.custom_max, 0, GRID_MAX
                      ).grid(row=6, column=0, sticky="w", pady=3)
+        self.dual_var = tk.BooleanVar(value=cfg.get("dual_enabled", False))
+        ctk.CTkSwitch(at, text="CUSTOM_FREQ2 — чередовать полосы вместо AUTO_TUNE",
+                      variable=self.dual_var, progress_color=theme.ACCENT).pack(anchor="w", padx=theme.PAD)
+        muted(at, "Задайте два непересекающихся поддиапазона выше. Первый станет CUSTOM_FREQ, "
+                  "второй — CUSTOM_FREQ2. Отдельная база — 0,0. CH6–12: низ — первая полоса, "
+                  "середина — чередование, верх — вторая. 17 — всегда чередовать. "
+                  "SYNC сохраняется. Не Gemini. Изменение полос через Wi-Fi в этом режиме отключено.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=(6, theme.PAD))
+
+        fast = card(self)
+        fast.pack(fill="x", pady=(0, theme.PAD))
+        h1(fast, "FAST_SWITCH — приоритет AUX в Hybrid").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
+        muted(fast, "До четырёх каналов. При изменении положения они передаются раньше очереди. "
+                    "В Wide приоритета нет. Стики и ARM передаются в каждом RC-пакете.",
+              wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
+        row = ctk.CTkFrame(fast, fg_color="transparent")
+        row.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
+        self.fast_vars = []
+        for bit in range(7):
+            var = tk.BooleanVar(value=bool(cfg.get("fast_mask", 0) & (1 << bit)))
+            self.fast_vars.append(var)
+            ctk.CTkCheckBox(row, text=f"CH{bit + 6}", variable=var, width=84,
+                            fg_color=theme.ACCENT).pack(side="left")
 
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
@@ -447,6 +470,8 @@ class LinkPage(ctk.CTkScrollableFrame):
             "binding_phrase": self.app.vault_phrase(self.key_var.get()) or "",
             "callsign": self.callsign_var.get(),
             "autotune_enabled": self.at_var.get(),
+            "dual_enabled": self.dual_var.get(),
+            "fast_mask": sum(1 << i for i, var in enumerate(self.fast_vars) if var.get()),
             "autotune_channel": self.at_ch.get(),
             "band1_min": self.b1min.get(),
             "band1_max": self.b1max.get(),
@@ -641,19 +666,23 @@ class VaultPage(ctk.CTkFrame):
 class ProfilesPage(ctk.CTkScrollableFrame):
     PROFILES = [
         ("Без автоподбора", "AUTO_TUNE выключен, вся сетка 2100–2700 МГц, штатный таймаут разрыва.",
-         {"autotune_enabled": False, "lock_rate_armed": True,
+         {"autotune_enabled": False, "dual_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
         ("Весь диапазон", "Постоянный AUTO_TUNE, 2100–2700 МГц. Телеметрия Std (1:4).",
-         {"autotune_enabled": True, "autotune_channel": 17,
+         {"autotune_enabled": True, "dual_enabled": False, "autotune_channel": 17,
           "band1_min": GRID_MIN, "band1_max": GRID_MAX, "band2_min": 0, "band2_max": 0,
           "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
         ("Два участка", "CH7 в среднем положении — автоподбор в пределах двух "
                          "участков 2100–2350 и 2450–2700 МГц плюс SYNC 2403,125 МГц.",
-         {"autotune_enabled": True, "autotune_channel": 7,
+         {"autotune_enabled": True, "dual_enabled": False, "autotune_channel": 7,
           "band1_min": GRID_MIN, "band1_max": 2350, "band2_min": 2450, "band2_max": GRID_MAX,
           "custom_min": 0, "custom_max": 0,
           "lock_rate_armed": True, "disconnect_sec": 0, "relay_enabled": False}),
+        ("SWITCH по CH7", "2400–2430 / 2455–2480 МГц и общий SYNC. В середине — по очереди.",
+         {"autotune_enabled": True, "dual_enabled": True, "autotune_channel": 7,
+          "band1_min": 2400, "band1_max": 2430, "band2_min": 2455, "band2_max": 2480,
+          "custom_min": 0, "custom_max": 0, "lock_rate_armed": True}),
     ]
 
     def __init__(self, master, app):

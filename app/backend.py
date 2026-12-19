@@ -82,7 +82,7 @@ class Runner:
     def verify_pair(self, tx, rx, keys, settings):
         return self.run(["verify-pair", tx, "--receiver", rx],
                         "Проверка контейнеров, сетки, Bind и таблиц SF: %s + %s" % (tx, rx),
-                        material=keys + struct.pack("<8H", *settings))
+                        material=keys + struct.pack("<12H", *settings))
 
     def flash_uart(self, preset, key, port, erase=False):
         argv = ["flash-private", preset, "--port", port]

@@ -80,7 +80,7 @@ class BenchTests(unittest.TestCase):
                 twin(("tx12", "bf_nano"), {"autotune_channel": channel})
         p = twin(("tx12", "sb_nano"), {}, 44)
         self.assertEqual((p["sf"], p["rc_ms"], p["aux_ms"], p["loss_ms"]), (9, 68, 727, 1091))
-        self.assertEqual(radio_settings({"autotune_enabled": False}), [0] * 7 + [50])
+        self.assertEqual(radio_settings({"autotune_enabled": False}), [0] * 7 + [50] + [0] * 4)
         self.assertEqual(radio_settings({"autotune_channel": 32})[0], 17)
 
     def test_passport_requires_motion_and_stable_target(self):

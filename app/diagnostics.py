@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from config_gen import BIND_RATES, RATES
+from config_gen import BIND_RATES, RATES, fast_mask, radio_plan
 from devices import RECEIVERS, TRANSMITTERS
 
 
@@ -18,12 +18,8 @@ def radio_settings(cfg):
     bind = cfg.get("binding_rate", 50)
     if type(bind) is not int or bind not in BIND_RATES:
         raise ValueError("Неверная скорость привязки TX и RX.")
-    if not cfg.get("autotune_enabled", True):
-        return [0] * 7 + [bind]
-    return [min(int(cfg.get("autotune_channel", 17)), 17),
-            int(cfg.get("band1_min", 2100)), int(cfg.get("band1_max", 2700)),
-            int(cfg.get("band2_min", 0)), int(cfg.get("band2_max", 0)),
-            int(cfg.get("custom_min", 0)), int(cfg.get("custom_max", 0)), bind]
+    plan, base, second = radio_plan(cfg)
+    return [*plan, *base, bind, *second, fast_mask(cfg)]
 
 
 def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
@@ -35,7 +31,8 @@ def twin(pair, cfg, hz=24, mode="Wide", ratio=4, channel=7):
         raise ValueError("Неизвестный режим радиолинии.")
     if channel not in range(6, 13):
         raise ValueError("Для теста нужен CH6–12.")
-    switch = radio_settings(cfg)[0]
+    settings = radio_settings(cfg)
+    switch = settings[10] // 10 if settings[10] else settings[0]
     if switch not in (0, 17) and not 6 <= switch <= 12:
         raise ValueError("Для AUTO_TUNE нужен свободный CH6–12, 0 или 17+.")
 

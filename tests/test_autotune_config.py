@@ -51,14 +51,14 @@ class ConfigTest(unittest.TestCase):
         ):
             with self.subTest(profile=profile, grid=grid):
                 self.assertEqual(build_flags(profile, extra, metadata=True),
-                                 [2, grid, *radio_settings(profile or {}), "000000"])
+                                 [3, grid, *radio_settings(profile or {}), "000000"])
 
     def test_pair_binding_rate_independent_of_autotune(self):
         for hz in (7, 14, 24, 44, 50):
             profile = dict(self.profile, binding_rate=hz, autotune_enabled=False)
             self.assertFalse(config_gen.validate(profile))
             self.assertIn(f"-DBINDING_RATE={hz}", build_flags(profile))
-            self.assertEqual(build_flags(profile, metadata=True)[2:-1], [0] * 7 + [hz])
+            self.assertEqual(build_flags(profile, metadata=True)[2:-1], [0] * 7 + [hz] + [0] * 4)
         for hz in (0, 25, 82, 145):
             self.assertTrue(config_gen.validate(dict(self.profile, binding_rate=hz)))
             with self.assertRaises(ValueError):
@@ -146,6 +146,28 @@ class ConfigTest(unittest.TestCase):
                 build_flags(self.profile, flag)
         self.assertEqual(build_flags(self.profile, '-DAUTO_TUNE="263,2400,2442,2457,2480"'),
                          build_flags(self.profile))
+
+    def test_switch_profiles_and_priority(self):
+        cfg = dict(self.profile, dual_enabled=True, autotune_channel=7, fast_mask=66)
+        for ch, mode in ((7, 70), (17, 0), (12, 120)):
+            profile = dict(cfg, autotune_channel=ch)
+            self.assertFalse(config_gen.validate(profile))
+            self.assertIn(f"-DCUSTOM_FREQ2=2457,2480,0,{mode}", build_flags(profile))
+            self.assertEqual(build_flags(profile, metadata=True), [3, 100, *radio_settings(profile), "000000"])
+        self.assertEqual(config_gen.switch_assignments(cfg), {7: ["CUSTOM_FREQ2"]})
+        for changes in (dict(band2_min=2440), dict(band2_min=2479), dict(autotune_enabled=False),
+                        dict(autotune_channel=0), dict(custom_min=2410, custom_max=2430),
+                        dict(relay_enabled=True, relay_led_channel=7), dict(fast_mask=31), dict(fast_mask=128)):
+            self.assertTrue(config_gen.validate(dict(cfg, **changes)))
+        for bad in ("72", "71", "1", "2", "50", "130"):
+            with self.assertRaises(ValueError):
+                build_flags(cfg, f'-DCUSTOM_FREQ2="2457,2480,0,{bad}"')
+        for bad in ("31", "128", "-1", "1,2"):
+            with self.assertRaises(ValueError):
+                build_flags(cfg, "-DZN_FAST_MASK=" + bad)
+        manual = '-DCUSTOM_FREQ="2400,2430,0"\n-DCUSTOM_FREQ2="2455,2480,0,70"'
+        self.assertEqual(build_flags(None, manual, metadata=True)[1:-1],
+                         [100, 17, 2400, 2430, 2455, 2480, 2400, 2430, 50, 2455, 2480, 70, 0])
 
 
 if __name__ == "__main__":

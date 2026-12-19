@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import time
+import tkinter as tk
 
 import customtkinter as ctk
 from PIL import Image, ImageTk
@@ -263,8 +264,12 @@ class MilStudio(ctk.CTk):
         if not phrase or self.pages["link"].key_var.get() != label:
             self.log("!! Откройте хранилище, выберите ключ и сохраните «Связь»")
             return False
-        if self.pages["link"].bind_rate.get() != str(self.cfg.get("binding_rate", 50)):
-            self.log("!! Сохраните скорость привязки в «Связь» и пересоберите пару")
+        try:
+            current = self.pages["link"].collect()
+            if config_gen.validate(current) or radio_settings(current) != radio_settings(self.cfg):
+                raise ValueError
+        except (TypeError, ValueError, tk.TclError):
+            self.log("!! Проверьте и сохраните настройки в «Связь» перед сборкой или проверкой пары")
             return False
         if build:
             try:
