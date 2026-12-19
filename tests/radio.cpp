@@ -1332,6 +1332,32 @@ static void testTelemetryBaseBand()
         assert(FHSSgetTelemetryFreq() == expected);
         assert(uint32_t(FHSSgetTelemetryFreq() * FREQ_STEP) == rx::channelHz(tlm));
     }
+
+    // Walk the slot clock the way both mains do: hop on even slots, divert
+    // on downlink slots, return on the following slot. The return must land
+    // on the same control channel the pair would have used, and the RX slot
+    // condition must match the TX (OtaNonce + 1) prepare condition.
+    for (auto denom : {2, 4, 8, 16})
+    {
+        FHSSsetCurrIndex(0);
+        uint32_t control = 0;
+        for (unsigned slot = 0; slot < 2 * primaryBandCount; ++slot)
+        {
+            if (slot % Zarnitsa::hopInterval == 0)
+                control = FHSSgetNextFreq();
+            assert(FHSSisTelemetrySlot((uint8_t)slot, denom) ==
+                   (denom > 1 && (uint8_t)slot % denom == 0));
+            if (FHSSisTelemetrySlot((uint8_t)slot, denom))
+            {
+                const uint8_t tlm = rx::FHSStelemetryChannel[FHSSsequence[FHSSptr]];
+                assert(uint32_t(FHSSgetTelemetryFreq() * FREQ_STEP) == rx::channelHz(tlm));
+            }
+            else
+            {
+                assert(FHSSgetCurrFreq() == control);
+            }
+        }
+    }
 }
 #endif
 

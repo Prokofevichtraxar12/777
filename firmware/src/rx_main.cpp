@@ -395,9 +395,32 @@ void SetRFLinkRate(uint8_t index, bool bindMode) // Set speed of RF link
     LbtEnableIfRequired();
 }
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+// Set when a downlink slot tuned to the base band. The following slot
+// reuses this pair's control channel, so the radio must return to it.
+static bool tlmBaseDiverted;
+static void ICACHE_RAM_ATTR restoreControlFreq()
+{
+    tlmBaseDiverted = false;
+    if (connectionState != disconnected && !InBindingMode)
+    {
+        Radio.SetFrequencyReg(FHSSgetCurrFreq(), SX12XX_Radio_All, false);
+    }
+}
+#endif
+
 static void ICACHE_RAM_ATTR HandleFHSS()
 {
     const uint8_t interval = ExpressLRS_currAirRate_Modparams->FHSShopInterval;
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+    // Fallback return from the base band for a downlink that never went
+    // out (rate change, acquisition, model mismatch). The normal return
+    // happens earlier, in TXdoneISR.
+    if (tlmBaseDiverted)
+    {
+        restoreControlFreq();
+    }
+#endif
     if (!interval || InBindingMode || (OtaNonce % interval != 0) || (connectionState == disconnected))
     {
         return;
@@ -435,10 +458,10 @@ static void ICACHE_RAM_ATTR HandleFHSS()
         // Telemetry replies stay inside the CUSTOM_FREQ base band: the
         // jammer is at the drone, so the ground receiver hears the base
         // channels while the control pool around it may be wiped out.
-        if (FHSStelemetryBaseActive && ExpressLRS_currTlmDenom > 1 &&
-            OtaNonce % ExpressLRS_currTlmDenom == 0)
+        if (FHSStelemetryBaseActive && FHSSisTelemetrySlot(OtaNonce, ExpressLRS_currTlmDenom))
         {
             freq = FHSSgetTelemetryFreq();
+            tlmBaseDiverted = true;
         }
 #endif
         Radio.SetFrequencyReg(freq, SX12XX_Radio_All, false);
@@ -1485,6 +1508,14 @@ bool ICACHE_RAM_ATTR RXdoneISR(SX12xxDriverCommon::rx_status const status)
 
 void ICACHE_RAM_ATTR TXdoneISR()
 {
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+    // Back from the base band to this pair's control channel: the next
+    // uplink arrives there, and the slot-boundary noise read measures it.
+    if (tlmBaseDiverted)
+    {
+        restoreControlFreq();
+    }
+#endif
     Radio.RXnb();
     LbtCcaTimerStart();
 #if defined(DEBUG_RX_SCOREBOARD)

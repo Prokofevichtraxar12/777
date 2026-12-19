@@ -226,6 +226,13 @@ static inline uint32_t FHSSgetNextFreq()
 }
 
 #if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+// Dedicated downlink slots: every denom-th slot, never in STD (1:1) mode.
+// RX checks the slot it enters, TX the slot it prepares: same formula.
+static inline bool FHSSisTelemetrySlot(uint8_t nonce, uint8_t denom)
+{
+    return denom > 1 && nonce % denom == 0;
+}
+
 // Frequency of the current slot's telemetry channel. Same pointer as
 // FHSSgetCurrFreq(), but resolves through the base-band table instead of
 // the control remap. Callers must check FHSStelemetryBaseActive first.

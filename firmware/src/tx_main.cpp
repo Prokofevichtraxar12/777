@@ -1050,6 +1050,14 @@ void ICACHE_RAM_ATTR timerCallback()
     // Indicate no telemetry packet received to the DP system
     DynamicPower_TelemetryUpdate(DYNPOWER_UPDATE_MISSED);
   }
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE) && !defined(CUSTOM_FREQ2)
+  if (TelemetryRcvPhase == ttrpExpectingTelem && FHSStelemetryBaseActive)
+  {
+    // Back from the base band to this pair's control channel: the next
+    // uplink goes out there.
+    Radio.SetFrequencyReg(FHSSgetCurrFreq(), SX12XX_Radio_All, false);
+  }
+#endif
   TelemetryRcvPhase = ttrpTransmitting;
 
   SendRCdataToRF();
