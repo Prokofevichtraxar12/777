@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
 sys.path.insert(0, str(ROOT / "firmware/python"))
 import config_gen
+from diagnostics import radio_settings
 
 
 class BuildEnv(dict):
@@ -22,7 +23,7 @@ class BuildEnv(dict):
         return False
 
 
-def build_flags(profile, extra=""):
+def build_flags(profile, extra="", *, metadata=False):
     """Run the real PlatformIO flag parser against the shipped defaults."""
     env = BuildEnv(PIOENV="Unified_ESP32_2400_TX_via_UART", BUILD_FLAGS=["-DZARNITSA_RATES"])
     with tempfile.TemporaryDirectory() as directory, contextlib.chdir(directory):
@@ -33,12 +34,24 @@ def build_flags(profile, extra=""):
                 return_value={"sha": "000000", "version": "test"}):
             runpy.run_path(str(ROOT / "firmware/python/build_flags.py"),
                            init_globals={"Import": lambda name: None, "env": env})
-    return env["BUILD_FLAGS"]
+    return env["OPTIONS_JSON"]["zn-link"] if metadata else env["BUILD_FLAGS"]
 
 
 class ConfigTest(unittest.TestCase):
     profile = dict(binding_phrase="test", autotune_enabled=True, autotune_channel=17,
                    band1_min=2400, band1_max=2442, band2_min=2457, band2_max=2480)
+
+    def test_pair_metadata_matches_effective_profile(self):
+        for profile, extra, grid in (
+            (None, "", 96),
+            (self.profile, "", 100),
+            (dict(self.profile, autotune_enabled=False), "", 96),
+            (dict(self.profile, autotune_channel=32, custom_min=2300, custom_max=2410), "", 96),
+            (dict(self.profile, autotune_channel=7), "-DRegulatory_Domain_EU_CE_2400", 80),
+        ):
+            with self.subTest(profile=profile, grid=grid):
+                self.assertEqual(build_flags(profile, extra, metadata=True),
+                                 [1, grid, *radio_settings(profile or {}), "000000"])
 
     def test_full_pool_always_auto_by_default(self):
         expected = ",".join(map(str, b"17,2100,2700,0,0"))

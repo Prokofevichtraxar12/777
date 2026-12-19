@@ -359,6 +359,56 @@ static unsigned ch7Gap(OtaSwitchMode_e mode, unsigned serviceSlot)
     return 0;
 }
 
+// Exercise every requested position/mapping the bench can record against
+// the actual serializers, including service gaps and the full nonce wrap.
+static void testBenchChannels()
+{
+    const uint32_t positions[] = {CRSF_CHANNEL_VALUE_1000, CRSF_CHANNEL_VALUE_MID, CRSF_CHANNEL_VALUE_2000};
+    for (auto mode : {smWideOr8ch, smHybridOr16ch})
+    for (uint8_t denom : {2, 4, 8, 16})
+    for (unsigned selected = 5; selected < 12; ++selected)
+    {
+        reset(denom);
+        OtaUpdateSerializers(mode, OTA4_PACKET_SIZE);
+        OtaSetHybrid8NextSwitchIndex(0);
+        uint32_t input[CRSF_NUM_CHANNELS] = {};
+        for (auto &value : input)
+            value = CRSF_CHANNEL_VALUE_1000;
+        for (auto &value : ChannelData)
+            value = CRSF_CHANNEL_VALUE_UNSET;
+        unsigned count = 0, last = 0, previous = 0, longest = 0, lost = 0;
+        for (unsigned slot = 0; slot < 512; ++slot)
+        {
+            OtaNonce = slot;
+            if (OtaNonce % denom == 0 || slot % 22 == 1)
+                continue;
+            OTA_Packet_s frame = {};
+            OtaPackChannelData(&frame, input, false);
+            OtaGeneratePacketCrc(&frame);
+            assert(OtaValidatePacketCrc(&frame));
+            otaChannelAges.seen = 0;
+            OtaUnpackChannelData(&frame, ChannelData);
+            for (unsigned ch = 5; ch < 12; ++ch)
+                if (ch != selected && ChannelData[ch] != CRSF_CHANNEL_VALUE_UNSET)
+                    assert(ChannelData[ch] < CRSF_CHANNEL_VALUE_MID - 300);
+            if (!(otaChannelAges.seen & (1U << (selected - 4))))
+                continue;
+            assert(abs(int(ChannelData[selected]) - int(input[selected])) < 150);
+            if (count && last < 256 && slot - last > longest)
+                longest = slot - last;
+            if (count > 1 && previous < 256 && slot - previous > lost)
+                lost = slot - previous;
+            previous = last;
+            last = slot;
+            input[selected] = positions[++count % 3];
+        }
+        assert(count >= 3 && lost > longest);
+        if (mode == smWideOr8ch && denom == 4 && selected == 6)
+            assert(longest == 32 && lost == 48); // 4571 / 6857 ms at 7 Hz
+    }
+    OtaResetChannelDataComplete();
+}
+
 static void testSlowLink()
 {
     using namespace Zarnitsa;
@@ -840,6 +890,7 @@ int main()
 #if defined(ZARNITSA_SLOW_LINK)
     testRateSelection();
     testMissedDisarm();
+    testBenchChannels();
     testSlowLink();
     testNoise();
     testFullDomain();
