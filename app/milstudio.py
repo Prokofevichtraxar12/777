@@ -4,21 +4,23 @@ RadioMaster TX12 (TX) + SpeedyBee Nano (RX) с функциями AUTO_TUNE,
 LOCK_RATE_WHEN_ARMED, DISCONNECT, RELAY, FAILSAFE и TX_POWER.
 
 Запуск из репозитория:  python app/milstudio.py
-Сборка .exe:            app\\build_exe.bat
+Иконки для .exe:        python app/icon_gen.py
 """
 
 import json
 import os
 import sys
-import tkinter as tk
+import time
 
 import customtkinter as ctk
+from PIL import Image, ImageTk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import theme
 import backend
 import config_gen
+import icon_gen
 from vault import Vault
 from devices import DEVICE_ORDER
 from pages import DevicesPage, LinkPage, VaultPage, ProfilesPage, ConsolePage
@@ -26,6 +28,7 @@ from pages import DevicesPage, LinkPage, VaultPage, ProfilesPage, ConsolePage
 APP_NAME = "Зарница"
 SETTINGS_NAME = "settings.json"
 VAULT_NAME = "vault.dat"
+IDLE_SECONDS = 5 * 60
 
 NAV = [
     ("devices", "Устройства"),
@@ -50,9 +53,18 @@ class MilStudio(ctk.CTk):
         self.geometry("980x720")
         self.minsize(880, 640)
         self.configure(fg_color=theme.BG_APP)
+        self.emblem = None
         icon_png = os.path.join(app_dir(), "assets", "icon.png")
-        if os.path.isfile(icon_png):
-            self.iconphoto(True, tk.PhotoImage(file=icon_png))
+        if os.path.isfile(icon_gen.MARK):
+            mark = icon_gen.draw(256)
+        elif os.path.isfile(icon_png):
+            with Image.open(icon_png) as image:
+                mark = image.convert("RGBA")
+        else:
+            mark = None
+        if mark is not None:
+            self.iconphoto(True, ImageTk.PhotoImage(mark))
+            self.emblem = ctk.CTkImage(light_image=mark, size=(96, 96))
 
         self.repo_root = backend.find_repo_root()
         self.vault = Vault(os.path.join(app_dir(), VAULT_NAME))
@@ -65,10 +77,14 @@ class MilStudio(ctk.CTk):
             on_done=lambda ok, summary: self.after(0, self._step_done, ok, summary))
 
         self._build_layout()
+        self._last_activity = time.monotonic()
+        self.bind_all("<KeyPress>", self._activity, add="+")
+        self.bind_all("<ButtonPress>", self._activity, add="+")
+        self.after(1000, self._check_idle)
         self._show("devices")
         if self.repo_root is None:
             self.log("!! Репозиторий с прошивкой не найден рядом с приложением. "
-                     "Положите MILStudio рядом с папками firmware/ и flasher/.")
+                     "Положите «Зарницу» рядом с папками firmware/ и flasher/.")
         else:
             self.log("Репозиторий: " + self.repo_root)
 
@@ -80,12 +96,12 @@ class MilStudio(ctk.CTk):
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
-        logo = ctk.CTkLabel(self.sidebar, text=APP_NAME, font=theme.FONT_TITLE,
-                            text_color=theme.ACCENT)
-        logo.pack(padx=theme.PAD, pady=(24, 4), anchor="w")
+        logo = ctk.CTkLabel(self.sidebar, text=APP_NAME.upper(), font=theme.FONT_TITLE,
+                            image=self.emblem, compound="top", text_color=theme.TEXT)
+        logo.pack(padx=theme.PAD, pady=(20, 4))
         ctk.CTkLabel(self.sidebar, text="TX12 + SpeedyBee Nano",
                      font=theme.FONT_SMALL,
-                     text_color=theme.TEXT_MUTED).pack(padx=theme.PAD, anchor="w")
+                     text_color=theme.TEXT_MUTED).pack(padx=theme.PAD, pady=(0, 16))
 
         self.nav_buttons = {}
         for key, label in NAV:
@@ -116,6 +132,8 @@ class MilStudio(ctk.CTk):
         }
 
     def _show(self, key):
+        if key != "vault" and self.pages["vault"].winfo_manager():
+            self.pages["vault"].refresh()  # Clear any revealed text and inputs.
         for name, page in self.pages.items():
             if name == key:
                 page.place(relx=0, rely=0, relwidth=1, relheight=1)
@@ -136,7 +154,9 @@ class MilStudio(ctk.CTk):
     def _load_settings(self):
         try:
             with open(self._settings_path(), encoding="utf-8") as f:
-                return json.load(f)
+                settings = json.load(f)
+                settings.pop("binding_phrase", None)
+                return settings
         except Exception:
             return {}
 
@@ -149,6 +169,22 @@ class MilStudio(ctk.CTk):
             self.log("!! Не удалось сохранить настройки: %s" % exc)
 
     # ---------- хранилище ----------
+
+    def _activity(self, _event=None):
+        self._last_activity = time.monotonic()
+
+    def _check_idle(self):
+        if self.vault.is_open and time.monotonic() - self._last_activity >= IDLE_SECONDS:
+            self.lock_vault()
+        self.after(1000, self._check_idle)
+
+    def lock_vault(self):
+        self.vault.lock()
+        if self._queue:
+            self._queue.clear()
+            self.log("Хранилище закрыто: ожидающие операции отменены.")
+        self.pages["link"].refresh_keys()
+        self.pages["vault"].refresh()
 
     def vault_key_labels(self):
         if not self.vault.is_open:
@@ -164,6 +200,7 @@ class MilStudio(ctk.CTk):
         return None
 
     def on_vault_opened(self):
+        self._activity()
         self.pages["link"].refresh_keys()
 
     # ---------- операции ----------
@@ -184,13 +221,13 @@ class MilStudio(ctk.CTk):
         if errors:
             error_label.configure(text="\n".join(errors))
             return False
-        self.cfg.update(cfg)
-        self._save_settings()
         try:
-            path = config_gen.write(self._repo(), self.cfg)
+            path = config_gen.write(self._repo(), cfg)
         except Exception as exc:
             error_label.configure(text=str(exc))
             return False
+        self.cfg.update({k: v for k, v in cfg.items() if k != "binding_phrase"})
+        self._save_settings()
         self.log("Записан " + path)
         return True
 
@@ -205,24 +242,25 @@ class MilStudio(ctk.CTk):
         if self.repo_root is None:
             self.log("!! Репозиторий не найден — сборка невозможна")
             return False
-        if not self.cfg.get("binding_phrase"):
-            label = self.cfg.get("binding_label")
-            phrase = self.vault_phrase(label) if label else None
-            if phrase:
-                self.cfg["binding_phrase"] = phrase
-        errors = config_gen.validate(self.cfg)
+        if self.runner.busy or self._queue:
+            self.log("!! Дождитесь завершения текущей операции")
+            return False
+        phrase = self.vault_phrase(self.cfg.get("binding_label")) or ""
+        cfg = dict(self.cfg, binding_phrase=phrase)
+        errors = config_gen.validate(cfg)
         if errors:
             self.log("!! Конфигурация не записана:")
             for err in errors:
                 self.log("   " + err)
             self.log("   Откройте вкладку «Связь», выберите ключ и запишите super_defines")
             return False
-        config_gen.write(self.repo_root, self.cfg)
-        return True
+        config_gen.write(self.repo_root, cfg)
+        return config_gen.binding_id(phrase)
 
     def build(self, preset):
-        if self._ensure_config():
-            self._enqueue([lambda p=preset: self.runner.build(p)])
+        binding_id = self._ensure_config()
+        if binding_id:
+            self._enqueue([lambda: self.runner.build(preset, binding_id)])
 
     def flash(self, preset, page):
         steps = self._flash_steps(preset, page)
@@ -230,19 +268,21 @@ class MilStudio(ctk.CTk):
             self._enqueue(steps)
 
     def build_and_flash(self, preset, page):
-        if not self._ensure_config():
+        binding_id = self._ensure_config()
+        if not binding_id:
             return
-        steps = [lambda p=preset: self.runner.build(p)]
+        steps = [lambda: self.runner.build(preset, binding_id)]
         steps += self._flash_steps(preset, page)
         if len(steps) > 1:
             self._enqueue(steps)
 
     def flash_pair(self, page):
-        if not self._ensure_config():
+        binding_id = self._ensure_config()
+        if not binding_id:
             return
         steps = []
         for preset in DEVICE_ORDER:
-            steps.append(lambda p=preset: self.runner.build(p))
+            steps.append(lambda p=preset: self.runner.build(p, binding_id))
             steps += self._flash_steps(preset, page)
         self._enqueue(steps)
 
@@ -283,6 +323,8 @@ class MilStudio(ctk.CTk):
             self._set_status("готов", theme.SUCCESS)
 
     def on_closing(self):
+        self._queue.clear()
+        self.vault.lock()
         self.runner.cancel()
         self.destroy()
 
