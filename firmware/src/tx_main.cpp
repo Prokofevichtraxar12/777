@@ -82,7 +82,9 @@ volatile uint8_t syncSpamCounter = 0;
 volatile uint8_t syncSpamCounterAfterRateChange = 0;
 uint32_t rfModeLastChangedMS = 0;
 uint32_t SyncPacketLastSent = 0;
+#if !defined(ZARNITSA_SLOW_LINK)
 static enum { stbIdle, stbRequested, stbBoosting } syncTelemBoostState = stbIdle;
+#endif
 ////////////////////////////////////////////////
 
 static volatile uint32_t LastTLMpacketRecv_Ms = 0;
@@ -167,10 +169,20 @@ device_affinity_t ui_devices[] = {
 
 static bool diversityAntennaState = LOW;
 
+// TX12 and Micro 1W each have one SX1280. Compile out unreachable Gemini
+// buffering and dual synthesizer switching in these IRAM-constrained images.
+#if defined(ZN_SINGLE_TX)
+static constexpr bool inGeminiMode() { return false; }
+static constexpr bool dualTx() { return false; }
+static constexpr bool splitFrequencies() { return false; }
+#else
+static bool dualTx() { return isDualRadio(); }
 static bool inGeminiMode()
 {
     return isDualRadio() && config.GetAntennaMode() == TX_RADIO_MODE_GEMINI;
 }
+static bool splitFrequencies() { return inGeminiMode() || FHSSuseDualBand; }
+#endif
 
 void switchDiversityAntennas()
 {
@@ -437,6 +449,7 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
   expresslrs_tlm_ratio_e retVal = ExpressLRS_currAirRate_Modparams->TLMinterval;
   bool updateTelemDenom = true;
 
+#if !defined(ZARNITSA_SLOW_LINK)
   // TLM ratio is boosted until there is one complete sync cycle with no BoostRequest
   if (syncTelemBoostState == stbBoosting)
   {
@@ -448,8 +461,10 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
     syncTelemBoostState = stbBoosting;
     retVal = TLM_RATIO_1_2;
   }
+  else
+#endif
   // If Armed, telemetry is disabled, otherwise use STD
-  else if (ratioConfigured == TLM_RATIO_DISARMED)
+  if (ratioConfigured == TLM_RATIO_DISARMED)
   {
     if (isArmed)
     {
@@ -612,7 +627,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
 
   Radio.FuzzySNRThreshold = (RFperf->DynpowerSnrThreshUp == DYNPOWER_SNR_THRESH_NONE) ? 0 : (RFperf->DynpowerSnrThreshUp - RFperf->DynpowerSnrThreshDn);
 
-  if (inGeminiMode() || FHSSuseDualBand)
+  if (splitFrequencies())
   {
     Radio.SetFrequencyReg(FHSSgetInitialGeminiFreq(), SX12XX_Radio_2, false);
   }
@@ -666,8 +681,7 @@ static void ICACHE_RAM_ATTR traceSlot(Zarnitsa::TraceKind kind, uint32_t lastRc)
 void ICACHE_RAM_ATTR SendRCdataToRF()
 {
   // Do not send a stale channels packet to the RX if one has not been received from the handset
-  // *Do* send data if a packet has never been received from handset and the timer is running
-  // this is the case when bench testing and TXing without a handset
+  // Only legacy builds allow bench transmission without a first input.
   bool dontSendChannelData = false;
   uint32_t lastRcData = handset->GetRCdataLastRecv();
 #if defined(ZARNITSA_SLOW_LINK)
@@ -855,7 +869,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 
   SX12XX_Radio_Number_t transmittingRadio = SX12XX_Radio_All;
 
-  if (isDualRadio())
+  if (dualTx())
   {
     // Single antenna modes: tx on one antenna, and true diversity rx for tlm reception.
     switch (config.GetAntennaMode())
@@ -1205,7 +1219,7 @@ void ICACHE_RAM_ATTR TXdoneISR()
 #endif
       // Gemini mode
       // If using DualBand always set the correct frequency band to the radios.  The HighFreq/LowFreq Tx amp is set during config.
-      if (inGeminiMode() || FHSSuseDualBand)
+      if (splitFrequencies())
       {
         // Optimises the SPI traffic order.
         if (Radio.GetProcessingPacketRadio() == SX12XX_Radio_1)

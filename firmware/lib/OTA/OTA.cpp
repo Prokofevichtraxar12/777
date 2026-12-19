@@ -185,6 +185,7 @@ static void ICACHE_RAM_ATTR PackChannelDataHybridCommon(OTA_Packet4_s * const ot
 #endif /* !DEBUG_RCVR_LINKSTATS */
 }
 
+#if !defined(ZARNITSA_SLOW_LINK) || !defined(ZN_SNAPSHOT) || defined(UNIT_TEST)
 // The next switch index to send, where 0=AUX2 and 6=AUX8
 static uint8_t Hybrid8NextSwitchIndex;
 
@@ -248,6 +249,7 @@ static void ICACHE_RAM_ATTR PrioritizeHybridChange(const uint32_t *channelData, 
 
 #if defined(UNIT_TEST)
 void OtaSetHybrid8NextSwitchIndex(uint8_t idx) { Hybrid8NextSwitchIndex = idx; }
+#endif
 #endif
 
 #if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)

@@ -327,6 +327,10 @@ build_flags.append("-DLATEST_VERSION=" + get_version())
 build_flags.append("-DTARGET_NAME=" + re.sub("_VIA_.*", "", target_name))
 condense_flags()
 if "-DZARNITSA_RATES" in build_flags:
+    # Only the flasher knows the final board before the universal build.
+    # Keep dual-radio dispatch in arbitrary, directly built PIO targets.
+    if not isRX and os.environ.get("ZARNITSA_SINGLE_TX") == "1":
+        build_flags.append("-DZN_SINGLE_TX")
     if generic:
         # A clean checkout can build --generic without super_defines.txt.
         # Such images are sealed by the same app and need the same wire mode.

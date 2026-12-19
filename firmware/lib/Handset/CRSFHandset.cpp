@@ -133,7 +133,9 @@ void CRSFHandset::forwardMessage(const crsf_header_t *message)
     }
 }
 
-void ICACHE_RAM_ATTR CRSFHandset::setPacketInterval(int32_t PacketInterval)
+// Called by the configuration/handset tasks, never by the RF timer.
+// Keep the setup arithmetic out of the ESP32 interrupt RAM budget.
+void CRSFHandset::setPacketInterval(int32_t PacketInterval)
 {
     RequestedRCpacketInterval = PacketInterval;
     OpenTXsyncOffset = 0;
@@ -146,7 +148,14 @@ void ICACHE_RAM_ATTR CRSFHandset::setPacketInterval(int32_t PacketInterval)
 void ICACHE_RAM_ATTR CRSFHandset::JustSentRFpacket()
 {
     // read them in this order to prevent a potential race condition
+#if defined(ZARNITSA_SLOW_LINK)
+    // Menu traffic between the last RC frame and the slot is not a new
+    // mixer sample. Use the same publication clock as the RF scheduler.
+    uint32_t last = GetRCdataLastRecv();
+    if (!last) return;
+#else
     uint32_t last = dataLastRecv;
+#endif
     uint32_t m = micros();
     auto delta = (int32_t)(m - last);
 
@@ -450,7 +459,7 @@ int CRSFHandset::getMinPacketInterval() const
     return 1;   // 1-million Hz!
 }
 
-void ICACHE_RAM_ATTR CRSFHandset::adjustMaxPacketSize()
+void CRSFHandset::adjustMaxPacketSize()
 {
     const int LUA_CHUNK_QUERY_SIZE = 26;
     // The number of bytes that fit into a CRSF window : baud / 10bits-per-byte / rate(Hz) * 87% (for some leeway)
