@@ -919,7 +919,7 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
         }
     }
 
-    // For any serial drivers that need to send on a regular cadence (i.e. CRSF to betaflight)
+    // For any serial drivers that need to send on a regular cadence (i.e. CRSF to the FC)
     sendImmediateRC();
 
 #if defined(ZARNITSA_SLOW_LINK)

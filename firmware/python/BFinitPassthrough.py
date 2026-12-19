@@ -65,7 +65,7 @@ def bf_passthrough_init(port, requestedBaudrate):
     if not _validate_serialrx(rl, "serialrx_halfduplex", ["OFF", "AUTO"]):
         serial_check.append("Serial Receiver UART is not in full duplex! Hint: set serialrx_halfduplex = OFF")
     if _validate_serialrx(rl, "rx_spi_protocol", "EXPRESSLRS" ) and serial_check:
-        serial_check = [ "ExpressLRS SPI RX detected\n\nUpdate via betaflight to flash your RX\nhttps://www.expresslrs.org/2.0/hardware/spi-receivers/" ]
+        serial_check = [ "ExpressLRS SPI RX detected\n\nUpdate via the flight controller to flash your RX\nhttps://www.expresslrs.org/2.0/hardware/spi-receivers/" ]
 
     if serial_check:
         error = "\n\n [ERROR] Invalid serial RX configuration detected:\n"

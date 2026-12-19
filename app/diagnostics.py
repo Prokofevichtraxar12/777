@@ -160,7 +160,7 @@ class Passport:
             return
         if len(values) < 12 or any(not 750 <= v <= 2250 for v in values[:12]):
             raise ValueError("Нужны корректные данные CH1–12.")
-        # Betaflight MSP_RC reports internal roll/pitch/yaw/throttle order,
+        # MSP_RC reports the FC's internal roll/pitch/yaw/throttle order,
         # regardless of the over-the-air AETR/TAER mapping.
         if values[3] > 1150 or values[4] > 1200:
             raise ValueError("Остановлено: проверьте газ и ARM (CH5).")

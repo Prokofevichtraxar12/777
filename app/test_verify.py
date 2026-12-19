@@ -1,4 +1,4 @@
-"""VERIFY tests with an offline Betaflight USB peer (no serial hardware)."""
+"""VERIFY tests with an offline FC USB peer (no serial hardware)."""
 
 from functools import reduce
 import json

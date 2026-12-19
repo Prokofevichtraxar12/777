@@ -52,7 +52,7 @@ class BenchPage(ctk.CTkScrollableFrame):
         panel = card(self)
         panel.pack(fill="x", pady=(0, 15))
         top = self._row(panel)
-        h1(top, "Проверка Betaflight по USB · VERIFY", "wave").pack(side="left")
+        h1(top, "Проверка полётного контроллера по USB · VERIFY", "wave").pack(side="left")
         self.demo_button = ghost_button(top, "Демо", self.start_demo, image=theme.icon("play", 16), width=108)
         self.demo_button.pack(side="right")
         wrap(muted(panel, "Снимите винты и отключите исполнительные устройства. Газ внизу, ARM выключен. "
@@ -192,7 +192,7 @@ class BenchPage(ctk.CTkScrollableFrame):
             interval = str(p["rc_loss_ms"]).removesuffix(".0").replace(".", ",")
             margin = f"{p['margin_ms']:+}".removesuffix(".0").replace(".", ",")
             loss = (f"При потере одной команды RC — {interval} мс. Запас до порога "
-                    f"Betaflight 2026.12.2 (150 мс): {margin} мс"
+                    f"FC 2026.12.2 (150 мс): {margin} мс"
                     + (" · порог превышен. " if warning else ". "))
         self.summary.configure(text=(
             f"{mode} · SF{p['sf']} · TLM 1:{p['ratio']} · RC до {p['rc_ms']} мс · {aux} до {p['aux_ms']} мс "
