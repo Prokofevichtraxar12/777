@@ -38,6 +38,7 @@ static bool active;            // the session layer is in use
 static bool initiator;         // this side armed the switch (TX role)
 static uint8_t sendsLeft;      // TX: repeats left
 static bool confirmed;         // TX: the RX echoed the packet back
+static bool committed;         // TX sent / RX received the matching commit
 static bool armRequested;      // TX: the loop should arm a fresh session
 static uint8_t txRetries;      // TX: failed handshakes on this connection
 // Session packets reuse the AUTO_TUNE base bit: the TX
@@ -120,6 +121,7 @@ static void ICACHE_RAM_ATTR clearState()
     active = false;
     initiator = false;
     confirmed = false;
+    committed = false;
     armRequested = false;
     sendsLeft = 0;
     txRetries = 0;
@@ -187,12 +189,13 @@ void SessionLink_TxUpdate()
     wantCrypto = false;
 #endif
     applyNonce = OtaNonce + SESSIONLINK_APPLY_DELAY;
-    pending = true;
     active = false;
     initiator = true;
     confirmed = false;
+    committed = false;
     confirmedCrypto = false;
     sendsLeft = SESSIONLINK_BURST_SENDS;
+    pending = true;
     DBGLN("SessionLink: armed, apply at nonce %u", applyNonce);
 }
 
@@ -226,31 +229,55 @@ static bool ICACHE_RAM_ATTR isSessionPacket(const OTA_AutoTune_s *pkt)
 
 bool ICACHE_RAM_ATTR SessionLink_TxGetPacket(OTA_AutoTune_s *pkt)
 {
-    if (!pending || confirmed || sendsLeft == 0)
+    if (!pending || !initiator || sendsLeft == 0)
     {
         return false;
     }
-    sendsLeft--;
     packSession(pkt);
+    if (confirmed)
+    {
+        pkt->kind = SESSIONLINK_COMMIT_KIND;
+        pkt->base = confirmedCrypto;
+    }
     return true;
+}
+
+void ICACHE_RAM_ATTR SessionLink_TxPacketSent()
+{
+    // Called only after LBT. A suppressed final message is not a commit.
+    if (!pending || !initiator || !sendsLeft)
+        return;
+    --sendsLeft;
+    if (confirmed)
+        committed = true;
 }
 
 void ICACHE_RAM_ATTR SessionLink_TxReceive(const OTA_AutoTune_s *pkt)
 {
-    if (!pending || !isSessionPacket(pkt))
+    if (!pending || !initiator || confirmed || !isSessionPacket(pkt))
     {
         return;
     }
     if (unpackNonce(pkt) == pendingNonce && pkt->applyNonce == applyNonce)
     {
-        // The RX has the switch scheduled; stop repeating, still apply
-        confirmed = true;
+        // Repeat the commit in up to three service slots. If every echo
+        // was lost neither side will switch, even with a long RX timeout.
         confirmedCrypto = pkt->base;
+        sendsLeft = 3;
+        confirmed = true;
     }
 }
 
 void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
 {
+    if (pkt->kind == SESSIONLINK_COMMIT_KIND)
+    {
+        if (pending && !initiator && pkt->version == OTA_VERSION_ID &&
+            pkt->applyNonce == applyNonce && unpackNonce(pkt) == pendingNonce &&
+            pkt->base == pendingCrypto && (int8_t)(applyNonce - OtaNonce) > 0)
+            committed = true;
+        return;
+    }
     if (!isSessionPacket(pkt))
     {
         return;
@@ -262,6 +289,8 @@ void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
     {
         return;
     }
+    if (committed || active)
+        return;
     pendingNonce = unpackNonce(pkt);
     applyNonce = pkt->applyNonce;
 #if defined(ZARNITSA_AIR_CRYPTO)
@@ -274,9 +303,8 @@ void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
 
 bool ICACHE_RAM_ATTR SessionLink_RxGetTelemetry(OTA_AutoTune_s *pkt)
 {
-    // Echo for the whole pending window: the TX applies the switch only
-    // after this confirmation, so every telemetry slot counts
-    if (!pending)
+    // Release telemetry slots as soon as the commit arrives.
+    if (!pending || committed)
     {
         return false;
     }
@@ -291,12 +319,9 @@ void ICACHE_RAM_ATTR SessionLink_MaybeApply(uint8_t nonce)
         return;
     }
     pending = false;
-    if (initiator && !confirmed)
+    if (!committed)
     {
-        // No echo: either the RX runs firmware without this feature or every
-        // packet was lost. Stay on the rendezvous layer; retry a few times,
-        // then leave the link on rendezvous for this connection.
-        if (txRetries < SESSIONLINK_MAX_RETRIES)
+        if (initiator && txRetries < SESSIONLINK_MAX_RETRIES)
         {
             txRetries++;
             armRequested = true;

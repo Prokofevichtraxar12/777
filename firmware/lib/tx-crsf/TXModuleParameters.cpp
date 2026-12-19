@@ -13,6 +13,7 @@
 #include "msptypes.h"
 #if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
 #include "AirCrypto.h"
+#include "SessionLink.h"
 #endif
 
 #define STR_LUA_ALLAUX         "AUX1;AUX2;AUX3;AUX4;AUX5;AUX6;AUX7;AUX8;AUX9;AUX10"
@@ -405,6 +406,10 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
           {
             if (readyForRate)
               warningInfo = operatorRate.expired() ? "Rate unchanged" : "Rate: wait RX";
+#if defined(ZARNITSA_AIR_CRYPTO) && defined(ZARNITSA_SESSION_LINK)
+            else if (connectionState == connected && !SessionLink_IsActive())
+              warningInfo = "Wait session";
+#endif
             else if (connectionState == connected && connectionHasModelMatch)
               warningInfo = "Check RC input";
           }

@@ -110,6 +110,12 @@ bool ICACHE_RAM_ATTR RateLinkReady()
 {
   if (connectionState != connected || !connectionHasModelMatch || InBindingMode || ModelUpdatePending || !handset)
     return false;
+#if defined(ZARNITSA_SESSION_LINK)
+  // At 1:16 the first downlink belongs to the session handshake. Never
+  // start the 40-slot readiness timer against the old sequence.
+  if (!SessionLink_IsActive())
+    return false;
+#endif
   const uint32_t lastRc = handset->GetRCdataLastRecv();
   return Zarnitsa::handsetReady(lastRc, micros());
 }
@@ -662,6 +668,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   uint32_t const now = millis();
   // ESP requires word aligned buffer
   WORD_ALIGNED_ATTR OTA_Packet_s otaPkt = {0};
+#if defined(ZARNITSA_SESSION_LINK)
+  bool sendingSession = false;
+#endif
 #if defined(AUTO_TUNE)
   bool sendingMapConfirmation = false;
 #endif
@@ -735,6 +744,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
              SessionLink_TxGetPacket(OtaIsFullRes ? &otaPkt.full.autotune.autotune : &otaPkt.std.autotune))
     {
       // Same arbitration as MSP: never displace SYNC or two RC frames in a row.
+      sendingSession = true;
       otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
       NextPacketIsDataUl = false;
     }
@@ -833,6 +843,10 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   else
 #endif
   {
+#if defined(ZARNITSA_SESSION_LINK)
+    if (sendingSession)
+      SessionLink_TxPacketSent();
+#endif
 #if defined(AUTO_TUNE)
     // Session traffic uses the same packet type but never confirms a map.
     if (sendingMapConfirmation)

@@ -15,9 +15,8 @@
 // sides fall back to the UID rendezvous layer and a fresh session is
 // negotiated on the next connect.
 //
-// This is RF unlinkability and replay resistance against passive observers
-// without the UID. It is NOT protection against an attacker who holds the
-// bind UID (flash dump, stolen options): they can derive every session seed.
+// Changing the schedule is not authentication. The receiver waits for
+// a matching commit before leaving the common rendezvous sequence.
 //
 // The negotiation rides in PACKET_TYPE_AUTOTUNE packets with kind
 // SESSIONLINK_PKT_KIND, reusing the OTA_AutoTune_s layout:
@@ -28,6 +27,7 @@
 #include "OTA.h"
 
 #define SESSIONLINK_PKT_KIND 4
+#define SESSIONLINK_COMMIT_KIND 5
 
 #if defined(ZARNITSA_SESSION_LINK)
 
@@ -44,6 +44,7 @@ void ICACHE_RAM_ATTR SessionLink_TxArmRequest();  // connected: ask the loop to 
 // TX side
 void SessionLink_TxUpdate();                                 // call from loop()
 bool ICACHE_RAM_ATTR SessionLink_TxGetPacket(OTA_AutoTune_s *pkt);
+void ICACHE_RAM_ATTR SessionLink_TxPacketSent();
 void ICACHE_RAM_ATTR SessionLink_TxReceive(const OTA_AutoTune_s *pkt);
 
 // RX side

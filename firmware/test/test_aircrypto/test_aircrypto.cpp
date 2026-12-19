@@ -218,6 +218,8 @@ void test_sessionlink_negotiates_crypto(void)
 
     // The TX confirms and applies: encryption starts on both apply paths
     SessionLink_TxReceive(&echo);
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    SessionLink_TxPacketSent();
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(AirCrypto_IsActive());
 }
@@ -233,6 +235,9 @@ void test_sessionlink_plaintext_offer_gets_plaintext_session(void)
     TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
     pkt.base = 0; // an older RX ignores the bit and echoes 0
     SessionLink_TxReceive(&pkt);
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    TEST_ASSERT_EQUAL(0, pkt.base);
+    SessionLink_TxPacketSent();
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(SessionLink_IsActive());
     TEST_ASSERT_FALSE(AirCrypto_IsActive());
@@ -251,6 +256,8 @@ void test_sessionlink_link_down_stops_crypto(void)
     OTA_AutoTune_s echo;
     TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
     SessionLink_TxReceive(&echo);
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    SessionLink_TxPacketSent();
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(AirCrypto_IsActive());
 
@@ -364,7 +371,8 @@ void test_sessionlink_crypto_capability_gate(void)
     OTA_AutoTune_s echo;
     TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
     TEST_ASSERT_EQUAL(0, echo.base); // but this RX cannot take it
-
+    echo.kind = SESSIONLINK_COMMIT_KIND;
+    SessionLink_RxReceive(&echo);
     SessionLink_MaybeApply(pkt.applyNonce);
     TEST_ASSERT_TRUE(SessionLink_IsActive());
     TEST_ASSERT_FALSE(AirCrypto_IsActive());

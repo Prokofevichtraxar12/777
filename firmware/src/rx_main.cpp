@@ -533,6 +533,18 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         otaTypeSelected = true;
     }
 #endif
+#if defined(ZARNITSA_SLOW_LINK)
+    // A queued map gets its deadline only when the proposal is first sent.
+    // Do not let a heartbeat or new proposal consume the last poll reply.
+    if (!otaTypeSelected && !isArmed && connectionHasModelMatch && !SwitchModePending &&
+        !config.GetForceTlmOff() && !firmwareOptions.is_airport &&
+        rateReadiness.reply(OtaNonce, otaPkt.std.autotune.applyNonce))
+    {
+        otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
+        otaPkt.std.autotune.kind = Zarnitsa::rateReadyKind;
+        otaTypeSelected = true;
+    }
+#endif
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
     if (!otaTypeSelected &&
@@ -550,18 +562,6 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
         {
             otaPkt.std.autotune = autoTunePkt;
         }
-        otaTypeSelected = true;
-    }
-#endif
-#if defined(ZARNITSA_SLOW_LINK)
-    // Preserve map deadlines. A readiness echo uses one otherwise ordinary
-    // downlink and does not advance the LINKSTATS/DATA rotation.
-    if (!otaTypeSelected && !isArmed && connectionHasModelMatch && !SwitchModePending &&
-        !config.GetForceTlmOff() && !firmwareOptions.is_airport &&
-        rateReadiness.reply(OtaNonce, otaPkt.std.autotune.applyNonce))
-    {
-        otaPkt.std.type = PACKET_TYPE_AUTOTUNE;
-        otaPkt.std.autotune.kind = Zarnitsa::rateReadyKind;
         otaTypeSelected = true;
     }
 #endif
@@ -1337,7 +1337,7 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     {
         OTA_AutoTune_s *const atPkt = OtaIsFullRes ? &otaPktPtr->full.autotune.autotune : &otaPktPtr->std.autotune;
 #if defined(ZARNITSA_SESSION_LINK)
-        if (atPkt->kind == SESSIONLINK_PKT_KIND)
+        if (atPkt->kind == SESSIONLINK_PKT_KIND || atPkt->kind == SESSIONLINK_COMMIT_KIND)
         {
             SessionLink_RxReceive(atPkt);
             break;

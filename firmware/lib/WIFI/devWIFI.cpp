@@ -1437,6 +1437,10 @@ static int timeout()
 #endif
   }
 
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return 1000; // avoid spinning when auto-start is blocked
+#endif
   #if defined(TARGET_TX)
   // if webupdate was requested before or .wifi_auto_on_interval has elapsed but uart is not detected
   // start webupdate, there might be wrong configuration flashed.
