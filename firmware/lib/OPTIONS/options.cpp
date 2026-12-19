@@ -1,6 +1,7 @@
 #include "options.h"
 
 #include "logging.h"
+#include <string.h>
 
 #define QUOTE(arg) #arg
 #define STR(macro) QUOTE(macro)
@@ -29,7 +30,23 @@ const char *wifi_ap_ssid = "Zarnitsa RX";
 const char *wifi_ap_ssid = "ExpressLRS RX";
 #endif
 #endif
-const char *wifi_ap_password = "expresslrs";
+char wifiApPassword[33] = "";
+const char *wifi_ap_password = wifiApPassword;
+
+void setWifiApPassword(const char *password)
+{
+    if (!password)
+    {
+        password = "";
+    }
+    size_t length = 0;
+    while (password[length] && length < sizeof(wifiApPassword) - 1)
+    {
+        length++;
+    }
+    memcpy(wifiApPassword, password, length);
+    wifiApPassword[length] = 0;
+}
 const char *wifi_ap_address = "10.0.0.1";
 
 #if defined(UNIT_TEST)

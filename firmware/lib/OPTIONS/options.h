@@ -10,6 +10,7 @@ extern const char version[];
 extern const char *wifi_hostname;
 extern const char *wifi_ap_ssid;
 extern const char *wifi_ap_password;
+void setWifiApPassword(const char *password);
 extern const char *wifi_ap_address;
 
 enum BuzzerMode {

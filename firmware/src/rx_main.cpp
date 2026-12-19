@@ -5,6 +5,7 @@
 #include "autotune.h"
 #include "SessionLink.h"
 #include "AirCrypto.h"
+#include "AirSecret.h"
 #include "relay.h"
 #include "crc.h"
 #include "stubborn_sender.h"
@@ -888,13 +889,22 @@ static void ICACHE_RAM_ATTR updateDiversity()
     }
 }
 
+static bool ICACHE_RAM_ATTR mayForwardRc()
+{
+#if defined(ZARNITSA_AIR_CRYPTO)
+    return AirCrypto_HasKey();
+#else
+    return true;
+#endif
+}
+
 void ICACHE_RAM_ATTR HWtimerCallbackTock()
 {
     PFDloop.intEvent(micros()); // our internal osc just fired
 
     if (ExpressLRS_currAirRate_Modparams->numOfSends > 1 && !(OtaNonce % ExpressLRS_currAirRate_Modparams->numOfSends))
     {
-        if (LQCalcDVDA.currentIsSet())
+        if (LQCalcDVDA.currentIsSet() && mayForwardRc())
         {
             crsfRCFrameAvailable();
             if (teamraceHasModelMatch)
@@ -1108,8 +1118,9 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_RC(OTA_Packet_s const * const otaPkt
     }
 #endif
 
-    // No channels packets to the FC or PWM pins if no model match
-    if (connectionHasModelMatch && channelDataComplete)
+    // No channels packets to the FC or PWM pins if no model match.
+    // An empty air key keeps the hop sequence but does not fly the aircraft.
+    if (connectionHasModelMatch && channelDataComplete && mayForwardRc())
     {
         if (ExpressLRS_currAirRate_Modparams->numOfSends == 1)
         {
@@ -1816,6 +1827,7 @@ static void setupConfigAndPocCheck()
     eeprom.Begin();
     config.SetStorageProvider(&eeprom); // Pass pointer to the Config class for access to storage
     config.Load();
+    AirSecret_Load();
 
     // If bound, track number of plug/unplug cycles to go to binding mode in eeprom
     if (config.GetIsBound() && config.GetPowerOnCounter() < 3)
@@ -2315,6 +2327,9 @@ RF_PRE_INIT()
 void resetConfigAndReboot()
 {
     config.SetDefaults(true);
+    const uint8_t emptyKey[16] = {};
+    AirSecret_SetKey(emptyKey);
+    AirSecret_SetWifi("");
     // Prevent WDT from rebooting too early if
     // all this flash write is taking too long
     yield();

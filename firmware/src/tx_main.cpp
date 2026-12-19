@@ -3,6 +3,7 @@
 #include "autotune.h"
 #include "SessionLink.h"
 #include "AirCrypto.h"
+#include "AirSecret.h"
 #include "relay.h"
 #include "txpower.h"
 #include "CRSFHandset.h"
@@ -2053,6 +2054,7 @@ void setup()
     eeprom.Begin(); // Init the eeprom
     config.SetStorageProvider(&eeprom); // Pass pointer to the Config class for access to storage
     config.Load(); // Load the stored values from eeprom
+    AirSecret_Load();
 #if defined(ZARNITSA_SLOW_LINK) && defined(PLATFORM_ESP32)
     config.SetModelId(crsfTransmitter.modelId);
 #endif

@@ -14,7 +14,7 @@ DEVICES = {
         "role": "Передатчик (TX)",
         "chip": "ESP32 + SX1280",
         "description": "RadioMaster TX12 MK2 Internal 2.4GHz TX",
-        "wifi_hint": "Сеть Zarnitsa TX, пароль expresslrs",
+        "wifi_hint": "Сеть Zarnitsa TX, пароль задаётся на плате",
     },
     "micro1w": {
         "name": "BETAFPV Micro TX 1W",
@@ -24,7 +24,7 @@ DEVICES = {
         "role": "Передатчик (TX)",
         "chip": "ESP32 + SX1280",
         "description": "BETAFPV 2.4GHz 1W Micro TX",
-        "wifi_hint": "Сеть Zarnitsa TX, пароль expresslrs",
+        "wifi_hint": "Сеть Zarnitsa TX, пароль задаётся на плате",
     },
     "sb_nano": {
         "name": "SpeedyBee Nano 2,4 ГГц",
@@ -34,7 +34,7 @@ DEVICES = {
         "role": "Приёмник (RX)",
         "chip": "ESP8285 + SX1280",
         "description": "SpeedyBee Nano 2.4GHz RX",
-        "wifi_hint": "Сеть Zarnitsa RX, пароль expresslrs",
+        "wifi_hint": "Сеть Zarnitsa RX, пароль задаётся на плате",
     },
     "bf_nano": {
         "name": "BETAFPV Nano 2,4 ГГц",
@@ -44,7 +44,7 @@ DEVICES = {
         "role": "Приёмник (RX)",
         "chip": "ESP8285 + SX1280",
         "description": "BETAFPV 2.4GHz Nano RX",
-        "wifi_hint": "Сеть Zarnitsa RX, пароль expresslrs",
+        "wifi_hint": "Сеть Zarnitsa RX, пароль задаётся на плате",
     },
 }
 

@@ -31,6 +31,8 @@
 #include "hwTimer.h"
 #include "logging.h"
 #include "options.h"
+#include "AirSecret.h"
+#include <string.h>
 #if defined(ZARNITSA_SLOW_LINK)
 #include "zarnitsa_trace.h"
 #endif
@@ -270,6 +272,55 @@ static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
   if (!json["flash-discriminator"].is<uint32_t>() ||
       firmwareOptions.flash_discriminator != json["flash-discriminator"].as<uint32_t>()) {
     request->send(409, "text/plain", "Mismatched device identifier, refresh the page and try again.");
+    return;
+  }
+
+  bool hasAirKey = json["air-key"].is<JsonArray>();
+  bool hasWifiAp = !json["wifi-ap"].isNull();
+  uint8_t airKey[16] = {};
+  const char *wifiAp = nullptr;
+  if (hasAirKey)
+  {
+    JsonArray bytes = json["air-key"];
+    if (bytes.size() != 16)
+    {
+      request->send(400, "text/plain", "Air key must be 16 bytes");
+      return;
+    }
+    uint8_t index = 0;
+    for (JsonVariantConst item : bytes)
+    {
+      if (!item.is<uint8_t>())
+      {
+        request->send(400, "text/plain", "Air key must be 16 bytes");
+        return;
+      }
+      airKey[index++] = item.as<uint8_t>();
+    }
+  }
+  if (hasWifiAp)
+  {
+    wifiAp = json["wifi-ap"] | "";
+    const size_t length = strlen(wifiAp);
+    if (length != 0 && (length < 8 || length > 32))
+    {
+      request->send(400, "text/plain", "Wi-Fi password must be 8 to 32 characters");
+      return;
+    }
+    if (hasAirKey && length == 16 && memcmp(wifiAp, airKey, 16) == 0)
+    {
+      request->send(400, "text/plain", "Wi-Fi password matches the air key");
+      return;
+    }
+  }
+  if (hasAirKey && !AirSecret_SetKey(airKey))
+  {
+    request->send(400, "text/plain", "Air key matches the Wi-Fi password");
+    return;
+  }
+  if (hasWifiAp && !AirSecret_SetWifi(wifiAp))
+  {
+    request->send(400, "text/plain", "Wi-Fi password matches the air key");
     return;
   }
 
@@ -1358,7 +1409,10 @@ static void HandleWebUpdate()
         WiFi.setTxPower(WIFI_POWER_19_5dBm);
         #endif
         WiFi.softAPConfig(ipAddress, ipAddress, netMsk);
-        WiFi.softAP(wifi_ap_ssid, wifi_ap_password);
+        if (wifi_ap_password[0])
+            WiFi.softAP(wifi_ap_ssid, wifi_ap_password);
+        else
+            WiFi.softAP(wifi_ap_ssid);
         startServices();
         break;
       case WIFI_STA:
