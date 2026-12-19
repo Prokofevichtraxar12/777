@@ -1,7 +1,7 @@
 -- TNS|Zarnitsa 1 Stats|TNE
 -- EdgeTX /SCRIPTS/TOOLS/znstat.lua. Run alone: Pop consumes the Lua CRSF
 -- queue on some radios. No telemetry writes, sensor setup or background task.
-local rates = {[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9"}
+local rates = {[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9", [44]="3Hz SF12"}
 local links = {[0]="DOWN", "NO MATCH", "UP"}
 local ratios = {[0]="---", [1]="OFF", [2]="1:2", [4]="1:4", [8]="1:8",
                 [16]="1:16", [32]="1:32", [64]="1:64", [128]="1:128"}

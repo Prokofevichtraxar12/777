@@ -35,7 +35,7 @@ class BenchPage(ctk.CTkScrollableFrame):
         row = self._row(model)
         self.selectors = []
         for values in ([f"{hz} Гц" for hz in RATES], ["Wide", "Hybrid"],
-                       ["1:4", "1:2", "1:8", "1:16"], ["CH7", "CH6", "CH8", "CH9", "CH10", "CH11", "CH12"]):
+                       ["Std", "1:2", "1:4", "1:8", "1:16"], ["CH7", "CH6", "CH8", "CH9", "CH10", "CH11", "CH12"]):
             box = ctk.CTkOptionMenu(row, values=values, width=101, fg_color=theme.BG_INPUT,
                                     text_color=theme.TEXT, button_color=theme.ACCENT_DIM, command=self.refresh)
             box.pack(side="left", padx=(0, 6))
@@ -141,7 +141,8 @@ class BenchPage(ctk.CTkScrollableFrame):
             self.selectors[1].set(alternative)
             mode = "Hybrid"
         try:
-            p = twin(pair, self.app.cfg, int(rate.split()[0]), mode, int(ratio[2:]), int(aux[2:]))
+            denom = None if ratio == "Std" else int(ratio[2:])
+            p = twin(pair, self.app.cfg, int(rate.split()[0]), mode, denom, int(aux[2:]))
         except (ValueError, TypeError) as exc:
             self.summary.configure(text=str(exc), text_color=theme.DANGER)
             return None
@@ -157,7 +158,7 @@ class BenchPage(ctk.CTkScrollableFrame):
                     f"Betaflight 2026.12.2 (150 мс): {p['margin_ms']:+} мс. "
                     + ("Внимание: порог превышен! " if warning else ""))
         self.summary.configure(text=(
-            f"{mode} · SF{p['sf']} · в сценарии: RC до {p['rc_ms']} мс, {aux} до {p['aux_ms']} мс, "
+            f"{mode} · SF{p['sf']} · TLM 1:{p['ratio']} · RC до {p['rc_ms']} мс, {aux} до {p['aux_ms']} мс, "
             f"с одной потерей AUX — {p['loss_ms']} мс.\n{loss}"
             f"Сбор CH1–12 после паузы: до {p['reacquire_ms']} мс после синхронизации. "
             "Это расчёт, не измерение связи." + note), text_color=theme.WARNING if warning else theme.TEXT)

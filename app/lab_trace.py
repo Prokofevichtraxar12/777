@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import NamedTuple
 
+from config_gen import RATES
+
 
 class Event(NamedTuple):
     ms: int
@@ -80,7 +82,7 @@ def parse(obj):
         if not isinstance(row, list) or len(row) != 8 or any(type(v) is not int for v in row):
             raise ValueError(f"Запись {i}: нужны восемь целых чисел.")
         e = Event(*row)
-        if not (0 <= e.ms < UINT32 and 0 <= e.nonce <= 255 and e.rate in (7, 14, 24, 44)
+        if not (0 <= e.ms < UINT32 and 0 <= e.nonce <= 255 and e.rate in RATES
                 and e.denom in (1, 2, 4, 8, 16) and e.kind in kinds
                 and (0 <= e.channel < grid[2] or e.channel == 255)
                 and -128 <= e.noise <= 0 and 0 <= e.age <= 65535):

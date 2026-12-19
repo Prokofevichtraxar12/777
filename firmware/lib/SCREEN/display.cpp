@@ -43,7 +43,8 @@ const char *Display::main_menu_strings[][2] = {
 };
 
 #if defined(ZARNITSA_SLOW_LINK)
-const char *rate_string[] = {"24Hz", "14Hz", "7Hz", "44Hz"};
+const char *rate_string[] = {"24Hz", "14Hz", "7Hz", "44Hz", "3Hz"};
+static_assert(ARRAY_SIZE(rate_string) == Zarnitsa::rateCount, "Missing display rate");
 #elif defined(RADIO_SX128X)
 const char *rate_string[] = {
     "F1000Hz",
@@ -96,7 +97,11 @@ static const char *rate_string[] = {
 
 static const char *switch_mode[] = {
     "Wide",
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+    "Snapshot",
+#else
     "Hybrid",
+#endif
 };
 
 static const char *switch_mode_full[] = {

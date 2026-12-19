@@ -54,7 +54,7 @@ def check(board, image, private=False, grid=96):
     assert ("Zarnitsa " + role).encode() in image[:end]
     assert b"/zn-trace\0" in image[:end], "Missing Wi-Fi trace export"
     if role == "TX":
-        assert (b"Wide;Snapshot\0" if link[0] == 7 else b"Wide;Hybrid\0") in image[:end]
+        assert (b"Wide;Snapshot\0" if link[0] == pair_check.SNAPSHOT_REVISION else b"Wide;Hybrid\0") in image[:end]
         assert b"7Hz;14Hz;24Hz;44Hz;3Hz\0" in image[:end]
         assert b"Std;;;;;1:16;1:8;1:4;1:2\0" in image[:end]
         if private:

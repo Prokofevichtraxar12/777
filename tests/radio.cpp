@@ -862,10 +862,13 @@ static void testSlowLink()
     assert(json.find("\"total\":257,\"events\":[[1,1,14,4,1,0,-128,1],") != std::string::npos);
     assert(json.find(",[256,0,14,4,1,0,-128,256]]}") != std::string::npos);
     assert(traceAge(UINT32_MAX) == 65534 && traceAge(1U - UINT32_MAX) == 2);
-    for (unsigned hz : {7, 14, 24, 44})
+    for (unsigned hz : {3, 7, 14, 24, 44})
     {
+        log.record(0, 0, periodUs(hz), 8, rc, 0, -128, 0);
+        assert(log.at(log.count() - 1).hz == hz);
         const unsigned mixer = mixerPeriod(periodUs(hz), 5000);
-        assert(mixer >= 5000 && mixer < 6000 && periodUs(hz) % mixer < 32);
+        // Integer rounding loses less than one microsecond per mixer tick.
+        assert(mixer >= 5000 && mixer < 6000 && periodUs(hz) % mixer < periodUs(hz) / mixer);
         const unsigned bytes = 11520 / (1000000 / mixer) * 87 / 100;
         assert(replyBudget(bytes, 27, 24) >= 15);
         for (unsigned rx = 4; rx <= 64; ++rx)

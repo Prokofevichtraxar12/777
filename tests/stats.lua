@@ -62,6 +62,9 @@ for i,name in ipairs({"BASE", "BASE+POOL", "POOL", "FIRST", "SECOND", "ALTERNATE
   tick()
   assert(screen[3] == "Map " .. name and screen[1] == "TX 24Hz SF10  1:128")
 end
+push({[7]=44, [8]=8})
+tick()
+assert(screen[1] == "TX 3Hz SF12  1:8")
 push({[9]=2, [15]=255, [16]=255})
 tick()
 assert(screen[2] == "RX report 65535+s" and screen[3] == "Map stale" and not screen[4])

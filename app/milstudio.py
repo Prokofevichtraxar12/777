@@ -379,7 +379,8 @@ class MilStudio(ctk.CTk):
                     for mode in ("Wide", "Hybrid"):
                         for ratio in (2, 4, 8, 16):
                             twin(presets, self.cfg, hz=hz, mode=mode, ratio=ratio)
-                self.log("Модель пары: 3–44 Гц, CH1–12, Wide и Hybrid, 1:2–1:16 — проверено")
+                alternative = "SNAPSHOT" if self.cfg.get("snapshot") else "Hybrid"
+                self.log(f"Модель пары: 3–44 Гц, CH1–12, Wide и {alternative}, 1:2–1:16 — проверено")
         except (ValueError, TypeError) as exc:
             self.log("!! Стенд: " + str(exc))
             return

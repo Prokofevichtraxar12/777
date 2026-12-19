@@ -1246,8 +1246,6 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
 #if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
     if (otaSync->switchEncMode)
     {
-        if ((otaSync->rfRateEnum & 0xc0) != 0xc0)
-            return false;
         proposedRateEnum = (expresslrs_RFrates_e)Zarnitsa::snapshotRate(otaSync->rfRateEnum);
     }
 #endif

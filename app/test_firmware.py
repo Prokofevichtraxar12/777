@@ -40,6 +40,8 @@ MASK = [1, 2, 3, 4, 5, 6]
 EXPECTED = build_expectation({})
 SETTINGS, DIGEST = pair_check.unpack_expectation(EXPECTED)
 TABLES = pair_check.BIND[50] + pair_check.RATE_TABLE + pair_check.grid_table(96)
+PLAIN = pair_check.PLAIN_REVISION
+SNAPSHOT = pair_check.SNAPSHOT_REVISION
 
 
 def generic_image(board, tables=b"", bare_name=None, **options):
@@ -79,6 +81,25 @@ class FirmwareTest(unittest.TestCase):
                 (folder / name).write_bytes(name.encode())
         return folder, self.out / (preset + ".znfw")
 
+    def test_profile_rejects_old_or_mixed_codecs_and_working_only_bind(self):
+        board = PRESETS["tx12"]
+        for revision, mask in ((PLAIN, 0), (SNAPSHOT, 128)):
+            settings = [*SETTINGS[:-1], mask]
+            for number in range(3, max(PLAIN, SNAPSHOT) + 1):
+                link = [number, 96, *settings, "abcdef"]
+                image = generic_image(board, TABLES, **{"zn-link": link})
+                if number == revision:
+                    self.assertEqual(pair_check.profile(board, image), link)
+                else:
+                    with self.subTest(number=number, mask=mask), self.assertRaises(ValueError):
+                        pair_check.profile(board, image)
+        self.assertEqual(set(pair_check.BIND), set(config_gen.BIND_RATES))
+        link = [PLAIN, 96, *SETTINGS, "abcdef"]
+        link[9] = 3
+        image = generic_image(board, pair_check.RATES[3] + TABLES, **{"zn-link": link})
+        with self.assertRaises(ValueError):
+            pair_check.profile(board, image)
+
     def test_configure_and_verify_all_four_pairs(self):
         # Simulate only the compiler. Exercise the real configuration subprocess,
         # board layouts, sealing and local preflight without invoking PlatformIO.
@@ -88,7 +109,7 @@ class FirmwareTest(unittest.TestCase):
         for name, board in PRESETS.items():
             lua_name = "Test_1" if name in TRANSMITTERS else "Unified"
             folder, path = self.prepare(name, tables=TABLES, bare_name=lua_name,
-                                        **{"zn-link": [6, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
+                                        **{"zn-link": [PLAIN, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
 
             def run_without_compiler(cmd, **kwargs):
                 if cmd[0] == "stub":
@@ -124,7 +145,7 @@ class FirmwareTest(unittest.TestCase):
         tables = pair_check.BIND[44] + pair_check.RATE_TABLE + pair_check.grid_table(96)
         keys = {"micro1w": self.key, "bf_nano": os.urandom(32)}
 
-        def image(name, version="abcdef", data=tables, bind=44, fast=2, revision=6):
+        def image(name, version="abcdef", data=tables, bind=44, fast=2, revision=PLAIN):
             link = [revision, 96, *settings[:7], bind, *settings[8:11], fast, version]
             folder, path = self.prepare(name, tables=data, **{"zn-link": link, "zn-config": digest})
             private.seal(path, PRESETS[name], folder, keys[name], UID)
@@ -158,9 +179,9 @@ class FirmwareTest(unittest.TestCase):
         verify(4, material)  # valid images with different bind rates
         image("bf_nano", data=tables[20:])
         verify(4, material)  # 44 Hz inside the working table is not a Bind record
-        image("micro1w", revision=5)
-        image("bf_nano", revision=5)
-        verify(4, material)  # Matching legacy profiles still use the old telemetry plan.
+        image("micro1w", revision=PLAIN - 2)
+        image("bf_nano", revision=PLAIN - 2)
+        verify(4, material)  # Matching each other does not make old images current.
 
     def test_seal_subprocess_and_images(self):
         script = self.root / "flasher" / "milflasher.py"
@@ -168,7 +189,7 @@ class FirmwareTest(unittest.TestCase):
             shutil.copy(FLASHER / name, script.parent)
         for preset, board in PRESETS.items():
             folder, path = self.prepare(preset, tables=TABLES,
-                                        **{"zn-link": [6, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
+                                        **{"zn-link": [PLAIN, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
             original = (folder / "firmware.bin").read_bytes()
             result = subprocess.run([sys.executable, str(script), "seal", preset],
                                     input=self.key + UID + EXPECTED, capture_output=True,
@@ -260,10 +281,10 @@ class FirmwareTest(unittest.TestCase):
     def test_standalone_write_checks_current_image_before_any_io(self):
         board = PRESETS["tx12"]
         for revision, digest, expected, code in (
-            (4, DIGEST, EXPECTED, 4), (5, DIGEST, EXPECTED, 4), (6, None, EXPECTED, 4),
-            (6, DIGEST, build_expectation(dict(binding_rate=44)), 4),
-            (6, DIGEST, build_expectation(dict(relay_enabled=True)), 4),
-            (6, DIGEST, b"", 2), (6, DIGEST, EXPECTED, 0),
+            (PLAIN - 2, DIGEST, EXPECTED, 4), (SNAPSHOT, DIGEST, EXPECTED, 4), (PLAIN, None, EXPECTED, 4),
+            (PLAIN, DIGEST, build_expectation(dict(binding_rate=44)), 4),
+            (PLAIN, DIGEST, build_expectation(dict(relay_enabled=True)), 4),
+            (PLAIN, DIGEST, b"", 2), (PLAIN, DIGEST, EXPECTED, 0),
         ):
             folder, path = self.prepare("tx12", tables=TABLES,
                                         **{"zn-link": [revision, 96, *SETTINGS, "abcdef"], "zn-config": digest})

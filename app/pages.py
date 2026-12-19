@@ -331,14 +331,15 @@ class LinkPage(ctk.CTkScrollableFrame):
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
         muted(guard, "После подключения RX в меню Lua: Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11), "
-                     "7 Гц (SF12) или 3 Гц (SF12, узкая полоса 406 кГц, дальность максимальная). "
+                     "7 Гц (SF12) или 3 Гц (SF12, полоса 406 кГц). "
                      "При ARM выбор заблокирован. Wait session — дождитесь сеанса "
                      "и повторите выбор. Rate: wait RX — ожидание подтверждения "
                      "приёмника, не контроллера. Rate unchanged — скорость не изменилась, проверьте DISARM "
                      "и телеметрию. Check RC input — проверьте каналы пульта. До ARM дождитесь повторной "
                      "синхронизации и проверьте каналы на контроллере. На 7 Гц уже один слот телеметрии "
                      "даёт паузу RC около 286 мс. На 14 Гц возможен RXLOSS при одной потере. "
-                     "На 3 Гц команды идут каждые 333 мс, а на слоте ответа пауза до 666 мс. "
+                     "На 3 Гц уже один слот длится 333 мс, со штатной телеметрией 1:8 "
+                     "пауза между командами достигает 667 мс даже без потерь. "
                      "Сравните режимы на вкладке «Стенд».",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
         row = ctk.CTkFrame(guard, fg_color="transparent")
@@ -674,7 +675,7 @@ class ProfilesPage(ctk.CTkScrollableFrame):
         ("Без автоподбора", "AUTO_TUNE выключен, вся сетка 2100–2700 МГц, штатный таймаут разрыва.",
          {"autotune_enabled": False, "dual_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Весь диапазон", "Постоянный AUTO_TUNE, 2100–2700 МГц. Телеметрия Std (1:4).",
+        ("Весь диапазон", "Постоянный AUTO_TUNE, 2100–2700 МГц. Std: 1:8 на 3 Гц, иначе 1:4.",
          {"autotune_enabled": True, "dual_enabled": False, "autotune_channel": 17,
           "band1_min": GRID_MIN, "band1_max": GRID_MAX, "band2_min": 0, "band2_max": 0,
           "custom_min": 0, "custom_max": 0,

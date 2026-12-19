@@ -138,16 +138,24 @@ expresslrs_rf_pref_params_s * ICACHE_RAM_ATTR get_elrs_RFperfParams(uint8_t inde
 uint8_t get_elrs_HandsetRate_max(uint8_t rateIndex, uint32_t minInterval)
 {
 #if defined(ZARNITSA_SLOW_LINK)
-    // The last index is the fastest, not the slowest. Walk in menu order.
+    // Neither saved indices nor menu order are sorted by speed (3 Hz is
+    // appended after 44 Hz). Pick the closest supported rate at or below
+    // the request, including 3 Hz when the handset cannot manage 7 Hz.
     if (rateIndex >= RATE_MAX)
         return RATE_MAX;
-    for (int option = Zarnitsa::reverseRate(rateIndex); option >= 0; --option)
+    const uint32_t requested = ExpressLRS_AirRateConfig[rateIndex].interval;
+    uint8_t best = RATE_MAX;
+    uint32_t bestInterval = UINT32_MAX;
+    for (uint8_t idx = 0; idx < RATE_MAX; ++idx)
     {
-        const uint8_t idx = Zarnitsa::reverseRate(option);
-        if (uint32_t(ExpressLRS_AirRateConfig[idx].interval) >= minInterval && isSupportedRFRate(idx))
-            return idx;
+        const uint32_t interval = ExpressLRS_AirRateConfig[idx].interval;
+        if (interval >= requested && interval >= minInterval && interval < bestInterval && isSupportedRFRate(idx))
+        {
+            best = idx;
+            bestInterval = interval;
+        }
     }
-    return RATE_MAX;
+    return best;
 #else
     while (rateIndex < RATE_MAX)
     {
