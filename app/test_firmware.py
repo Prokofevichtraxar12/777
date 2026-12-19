@@ -108,6 +108,16 @@ class FirmwareTest(unittest.TestCase):
             self.assertTrue(opts["uid-obf"])
             self.assertEqual(bytes(u ^ m for u, m in zip(opts["uid"], MASK)), UID)
 
+    def test_nano_profiles_cannot_be_interchanged(self):
+        speed, beta = PRESETS["sb_nano"], PRESETS["bf_nano"]
+        self.assertNotEqual(speed["pio_env"], beta["pio_env"])
+        folder, path = self.prepare("bf_nano")
+        private.seal(path, beta, folder, self.key, UID)
+        with self.assertRaises(InvalidTag):
+            private.unseal(path, speed, self.key)
+        with self.assertRaises(ValueError):
+            private.seal(path, speed, folder, self.key, UID)
+
     def test_pair_board_vault_and_corruption_rejected_before_io(self):
         vault = Vault(self.root / "vault.dat")
         vault.create(PASSWORD)
@@ -178,7 +188,7 @@ class FirmwareTest(unittest.TestCase):
                 private._wifi("10.0.0.1", board, image)
                 post = session.post.call_args.kwargs
                 data = post["files"]["data"][1]
-                self.assertEqual(gzip.decompress(data) if preset == "sb_nano" else data, image)
+                self.assertEqual(gzip.decompress(data) if board["platform"] == "esp8266" else data, image)
                 self.assertFalse(session.trust_env)
                 self.assertFalse(post["allow_redirects"])
                 session.post.return_value.json.return_value = {"status": "mismatch"}

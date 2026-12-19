@@ -4,6 +4,7 @@ milflasher — сборка и прошивка прошивки с AUTO_TUNE д
   tx12    — RadioMaster TX12 MK2 Internal 2.4GHz TX (ESP32 + SX1280)
   micro1w — BETAFPV 2.4GHz 1W Micro TX (ESP32 + SX1280)
   sb_nano — SpeedyBee Nano 2.4GHz RX (ESP8285 + SX1280)
+  bf_nano — BETAFPV 2.4GHz Nano RX (ESP8285 + SX1280)
 
 Примеры:
   python milflasher.py build tx12
@@ -43,6 +44,12 @@ PRESETS = {
         'description': 'SpeedyBee Nano 2.4GHz RX',
         'pio_env': 'Unified_ESP8285_2400_RX_via_UART',
         'target': 'speedybee.rx_2400.ss24d',
+        'platform': 'esp8266',
+    },
+    'bf_nano': {
+        'description': 'BETAFPV 2.4GHz Nano RX',
+        'pio_env': 'Unified_ESP8285_2400_RX_via_UART_BETAFPV',
+        'target': 'betafpv.rx_2400.nano',
         'platform': 'esp8266',
     },
 }
@@ -223,7 +230,7 @@ def flash_wifi(preset, address, force):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / BETAFPV Micro 1W / SpeedyBee Nano (AUTO_TUNE)')
+    parser = argparse.ArgumentParser(description='Сборка и прошивка TX12 / BETAFPV Micro 1W и Nano RX от SpeedyBee или BETAFPV (AUTO_TUNE)')
     parser.add_argument('action', choices=['build', 'flash', 'all', 'seal', 'flash-private'], help='build — только сборка, flash — только прошивка, all — сборка + прошивка; seal и flash-private — внутренние команды приложения')
     parser.add_argument('--generic', action='store_true', help='только для build: сборка без секретов для приложения')
     parser.add_argument('preset', choices=list(PRESETS.keys()), help='; '.join(
