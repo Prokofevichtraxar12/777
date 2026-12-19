@@ -4,7 +4,6 @@ import {initRipple} from './utils/ripple.js'
 import {initMuiSelect} from './utils/select.js'
 import {elrsState, formatBand} from './utils/state.js'
 import {overlay} from './utils/overlay.js'
-import './components/elrs-footer.js'
 import emblem from './assets/favicon.svg?inline'
 
 import './pages/info-panel.js'
@@ -46,7 +45,7 @@ export class App extends LitElement {
             <div id="sidedrawer" class="mui--no-user-select">
                 <div id="sidedrawer-brand" class="mui--appbar-line-height elrs-brand">
                     <img src=${emblem} width="70" height="70" alt="">
-                    <span class="mui--text-headline elrs-brand-title">ЗАРНИЦА</span>
+                    <span class="mui--text-headline elrs-brand-title">ЗАРНИЦА 1</span>
                 </div>
                 <div class="mui-divider"></div>
                 <ul>
@@ -109,7 +108,7 @@ export class App extends LitElement {
                 <div class="mui--appbar-height"></div>
                 <div id="main" class="mui-container-fluid">${this.buildRouteContent(this.currentRoute)}</div>
             </div>
-            <elrs-footer></elrs-footer>
+            <footer id="footer">Зарница 1 · ${elrsState.settings?.['module-type']}</footer>
         `
     }
 
@@ -163,7 +162,7 @@ export class App extends LitElement {
         elrsState.settings = data.settings || {}
         elrsState.options = data.options || {}
         elrsState.config = data.config || {}
-        document.title = 'Зарница · ExpressLRS ' + data.settings["module-type"] + ' WebUI'
+        document.title = 'Зарница 1 · ' + data.settings['module-type']
         this.requestUpdate()
         return true
     }
