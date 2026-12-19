@@ -47,7 +47,7 @@ void PPMHandset::handleInput()
     {
         length /= 4; // one RMT = 4 Bytes
         int channelCount = 0;
-        for (int i = 0; i < length; i++)
+        for (int i = 0; i < length && i < CRSF_NUM_CHANNELS; i++)
         {
             const auto item = items[i];
             // Stop if there is a 0 duration
@@ -61,17 +61,24 @@ void PPMHandset::handleInput()
                                        US_CHANNEL_VALUE_STD_MIN, US_CHANNEL_VALUE_STD_MAX,
                                        CRSF_CHANNEL_VALUE_STD_MIN, CRSF_CHANNEL_VALUE_STD_MAX);
         }
-        numChannels = channelCount;
         vRingbufferReturnItem(rb, static_cast<void *>(items));
-        lastPPM = now;
-
-        PerformChannelOverrides(localChannelData, numChannels);
-
-        isArmed = numChannels < 5 || CRSF_to_BIT(localChannelData[4]);
-        if (channelCount > 0)
-            RCDataReceived(localChannelData, numChannels);
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZN_SNAPSHOT)
+        // Reject short input before changing ARM or refreshing the watchdog.
+        // Even Wide can switch to Snapshot before another PPM frame arrives.
+        constexpr int minimumChannels = 12;
+#else
+        constexpr int minimumChannels = 1;
+#endif
+        if (channelCount >= minimumChannels)
+        {
+            numChannels = channelCount;
+            lastPPM = now;
+            PerformChannelOverrides(localChannelData, numChannels);
+            isArmed = numChannels < 5 || CRSF_to_BIT(localChannelData[4]);
+            RCDataReceived(localChannelData, numChannels, isArmed);
+        }
     }
-    else if (lastPPM && now - 1000 > lastPPM)
+    if (lastPPM && now - lastPPM > 1000)
     {
         DBGLN("PPM signal lost, disarming");
         isArmed = false;

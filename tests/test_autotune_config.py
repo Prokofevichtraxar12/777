@@ -196,6 +196,20 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(build_flags(self.profile, '-DAUTO_TUNE="263,2400,2442,2457,2480"'),
                          build_flags(self.profile))
 
+    def test_snapshot_pair(self):
+        cfg = dict(self.profile, snapshot=True)
+        for rx in False, True:
+            self.assertIn("-DZN_SNAPSHOT", build_flags(cfg, rx=rx))
+            self.assertEqual(build_flags(cfg, metadata=True, rx=rx),
+                             [6, 100, *radio_settings(cfg), "000000"])
+        self.assertEqual(radio_settings(cfg)[-1], 128)
+        for override in (dict(fast_mask=1), dict(autotune_channel=9), dict(snapshot="yes"),
+                         dict(relay_enabled=True, relay_led_channel=9, relay_led_pos=31)):
+            self.assertTrue(config_gen.validate(dict(cfg, **override)))
+        for flag in ("-DZN_SNAPSHOT=0", "-DZN_FAST_MASK=1"):
+            with self.assertRaises(ValueError):
+                build_flags(cfg, flag)
+
     def test_switch_profiles_and_priority(self):
         cfg = dict(self.profile, dual_enabled=True, autotune_channel=7, fast_mask=66)
         for ch, mode in ((7, 70), (17, 0), (12, 120)):

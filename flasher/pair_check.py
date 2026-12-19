@@ -56,8 +56,9 @@ def profile(board, image, expected=None):
     if (product != board["description"].encode() or options.get("is-airport")
             or not isinstance(link, list) or len(link) != 15
             or not all(type(n) is int for n in link[:-1])
-            or link[0] != 5 or link[1] not in GRIDS or link[9] not in BIND
-            or not 0 <= link[13] <= 127 or bin(link[13]).count("1") > 4
+            or link[1] not in GRIDS or link[9] not in BIND
+            or not ((link[0] == 5 and 0 <= link[13] <= 127 and link[13].bit_count() <= 4)
+                    or (link[0] == 6 and link[13] == 128 and link[2] != 9 and link[12] != 90))
             or not isinstance(link[-1], str) or not link[-1]):
         raise ValueError("Unknown board or radio profile")
     if expected is not None:

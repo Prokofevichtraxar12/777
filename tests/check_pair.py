@@ -52,18 +52,22 @@ def check(board, image, private=False, grid=96):
     role = "TX" if board["platform"] == "esp32" else "RX"
     assert b"Zarnitsa 1" in image[:end]
     assert ("Zarnitsa " + role).encode() in image[:end]
+    assert b"/zn-trace\0" in image[:end], "Missing Wi-Fi trace export"
     if role == "TX":
+        assert (b"Wide;Snapshot\0" if link[0] == 6 else b"Wide;Hybrid\0") in image[:end]
         assert b"7Hz;14Hz;24Hz;44Hz;3Hz\0" in image[:end]
         assert b"Std;;;;;1:16;1:8;1:4;1:2\0" in image[:end]
         if private:
             for status in (b"Restore Pair", b"TX crypto", b"Wait session"):
                 assert status in image[:end], f"Missing personalised TX field: {status!r}"
-        for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input", b"Bind rate"):
+        for status in (b"Rate: wait RX", b"Rate unchanged", b"Check RC input", b"TLM: wait RX", b"Bind rate"):
             assert status in image[:end], f"Missing packet-rate status: {status!r}"
     else:
         assert b"RC age (ms)" in image[:end]
     layout = json.loads((HW / role / targets["layout_file"]).read_text(encoding="utf-8"))
     layout.update(targets.get("overlay", {}))
+    if role == "TX":
+        assert layout.get("radio_nss_2", -1) == -1, "Single-radio build needs a single SX1280 layout"
     assert json.loads(image[end + 656:end + 2704].rstrip(b"\0")) == layout
     if "logo_file" in targets:
         logo = (HW / "logo" / targets["logo_file"]).read_bytes()

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "common.h"
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+#include "zarnitsa_input.h"
+#endif
 
 typedef void (*RcChannelsOverrideCallback_fn)(uint32_t channels[], size_t channelCnt);
 
@@ -94,11 +97,16 @@ public:
     /**
      * Inform the handset that a valid RC packet has been received
      */
-    void RCDataReceived(uint32_t channels[], size_t channelCount)
+    void RCDataReceived(uint32_t channels[], size_t channelCount, bool armed)
     {
-        RCdataLastRecv = micros();
         for (unsigned ch=0; ch<channelCount; ++ch)
             ChannelData[ch] = channels[ch];
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+        input.publish(channels, channelCount, armed, micros());
+#else
+        (void)armed;
+        RCdataLastRecv = micros();
+#endif
         if (RCdataCallback)
             RCdataCallback();
     }
@@ -106,7 +114,13 @@ public:
     /**
      * @return the time in microseconds when the last RC packet was received from the handset
      */
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+    uint32_t GetRCdataLastRecv() const { return input.timestamp(); }
+    void readFromISR(Zarnitsa::RcFrame &frame) { input.readFromISR(frame); }
+    void expireRC(uint32_t sampled) { input.expire(sampled); }
+#else
     uint32_t GetRCdataLastRecv() const { return RCdataLastRecv; }
+#endif
 
 #if defined(DEBUG_TX_FREERUN)
     /**
@@ -127,7 +141,11 @@ protected:
     int32_t RequestedRCpacketInterval = 5000; // default to 200hz as per 'normal'
 
 private:
+#if defined(ZARNITSA_SLOW_LINK) && defined(TARGET_TX)
+    Zarnitsa::RcInput input;
+#else
     volatile uint32_t RCdataLastRecv = 0;
+#endif
 };
 
 #ifdef TARGET_TX

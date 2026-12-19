@@ -31,6 +31,9 @@
 #include "hwTimer.h"
 #include "logging.h"
 #include "options.h"
+#if defined(ZARNITSA_SLOW_LINK)
+#include "zarnitsa_trace.h"
+#endif
 #if defined(ZARNITSA_RADIO_OPTIONS)
 #include "OTA.h"
 #endif
@@ -1229,6 +1232,24 @@ static void startServices()
   server.on("/forget", WebUpdateForget);
   server.on("/connect", WebUpdateConnect);
   server.on("/config", HTTP_GET, GetConfiguration);
+#if defined(ZARNITSA_SLOW_LINK)
+  server.on("/zn-trace", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (connectionState != wifiUpdate || hwTimer::running || isArmed)
+    {
+      request->send(409, "text/plain", "Stop radio and disarm first");
+      return;
+    }
+#if defined(TARGET_RX)
+    const char *role = "RX";
+#else
+    const char *role = "TX";
+#endif
+    auto *response = request->beginChunkedResponse("application/json", Zarnitsa::TraceStream(Zarnitsa::trace, role));
+    response->addHeader("Cache-Control", "no-store");
+    response->addHeader("Content-Disposition", String("attachment; filename=zn-") + role + ".json");
+    request->send(response);
+  });
+#endif
   server.on("/access", WebUpdateAccessPoint);
 
   server.on("/update", HTTP_POST, WebUploadResponseHandler, WebUploadDataHandler);

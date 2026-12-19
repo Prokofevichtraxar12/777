@@ -193,11 +193,10 @@ static inline void FHSSsetCurrIndex(const uint8_t value)
     FHSSptr = value % FHSSgetSequenceCount();
 }
 
-// Advance the pointer to the next hop and return the frequency of that channel
-static inline uint32_t FHSSgetNextFreq()
+// Resolve a hop already selected by the slot clock, including after a
+// flash write during which the synthesizer could not be programmed.
+static inline uint32_t FHSSgetCurrFreq()
 {
-    FHSSptr = (FHSSptr + 1) % FHSSgetSequenceCount();
-
     if (FHSSusePrimaryFreqBand)
     {
         return FHSSconfig->freq_start + (freq_spread * FHSSgetCurrChannel() / FREQ_SPREAD_SCALE) - FreqCorrection;
@@ -206,6 +205,12 @@ static inline uint32_t FHSSgetNextFreq()
     {
         return FHSSconfigDualBand->freq_start + (freq_spread_DualBand * FHSSsequence_DualBand[FHSSptr] / FREQ_SPREAD_SCALE);
     }
+}
+
+static inline uint32_t FHSSgetNextFreq()
+{
+    FHSSptr = (FHSSptr + 1) % FHSSgetSequenceCount();
+    return FHSSgetCurrFreq();
 }
 
 static inline const char *FHSSgetRegulatoryDomain()

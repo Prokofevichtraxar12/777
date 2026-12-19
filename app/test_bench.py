@@ -72,16 +72,28 @@ class BenchTests(unittest.TestCase):
                             self.assertGreater(p["loss_ms"], p["aux_ms"])
                             self.assertGreaterEqual(p["reacquire_ms"], p["aux_ms"])
         p = twin(("tx12", "sb_nano"), {}, 7)
-        self.assertEqual((p["sf"], p["rc_ms"], p["aux_ms"], p["loss_ms"]), (12, 429, 4571, 6857))
+        self.assertEqual((p["sf"], p["rc_ms"], p["aux_ms"], p["loss_ms"]), (12, 286, 2286, 4571))
         with self.assertRaises(ValueError):
             twin(("sb_nano", "tx12"), {})
         for channel in [1, 5, 13, 16]:
             with self.assertRaises(ValueError):
                 twin(("tx12", "bf_nano"), {"autotune_channel": channel})
         p = twin(("tx12", "sb_nano"), {}, 44)
-        self.assertEqual((p["sf"], p["rc_ms"], p["aux_ms"], p["loss_ms"]), (9, 68, 727, 1091))
+        self.assertEqual((p["sf"], p["rc_ms"], p["aux_ms"], p["loss_ms"]), (9, 45, 364, 727))
         self.assertEqual(radio_settings({"autotune_enabled": False}), [0] * 7 + [50] + [0] * 4)
         self.assertEqual(radio_settings({"autotune_channel": 32})[0], 17)
+
+    def test_time_and_snapshot_bounds(self):
+        pair = "tx12", "sb_nano"
+        cfg = {"snapshot": True}
+        for ratio, rc_loss in [(4, 166.7), (8, 125), (16, 125)]:
+            samples = [twin(pair, cfg, 24, "Hybrid", ratio, ch) for ch in range(6, 13)]
+            self.assertTrue(all(p["snapshot"] and not p["priority"] for p in samples))
+            self.assertEqual(samples[0]["rc_loss_ms"], rc_loss)
+            self.assertAlmostEqual(samples[0]["margin_ms"], 150 - rc_loss)
+            self.assertEqual([p["aux_ms"] for p in samples[:4]], [round(rc_loss)] * 4)
+            self.assertTrue(all(p["reacquire_ms"] == samples[-1]["aux_ms"] for p in samples))
+        self.assertFalse(twin(pair, cfg, 24, "Wide")["snapshot"])
 
     def test_fast_switch_conservative_bound_is_hybrid_only(self):
         pair = "tx12", "bf_nano"

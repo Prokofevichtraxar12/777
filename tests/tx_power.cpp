@@ -40,7 +40,11 @@ static void sample(uint32_t value)
 {
     uint32_t channels[CRSF_NUM_CHANNELS] = {};
     channels[11] = value;
-    input.RCDataReceived(channels, CRSF_NUM_CHANNELS);
+    input.RCDataReceived(channels, CRSF_NUM_CHANNELS, false);
+    Zarnitsa::RcFrame frame;
+    input.readFromISR(frame);
+    assert(frame.received == nowUs && frame.channels[11] == value);
+    assert(frame.channels[4] == CRSF_CHANNEL_VALUE_1000);
 }
 
 int main()
