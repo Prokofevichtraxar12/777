@@ -30,7 +30,7 @@ constexpr Profile profile800(uint8_t index, expresslrs_RFrates_e rate, uint8_t h
                              int16_t sensitivity, int8_t up, int8_t down)
 {
     return profile(index, rate, hz, sf, preamble, airtime, sensitivity, up, down,
-                   SX1280_LORA_BW_0800, TLM_RATIO_1_4);
+                   SX1280_LORA_BW_0800, TLM_RATIO_1_16);
 }
 
 constexpr Profile rate24 = profile800(0, RATE_ZARNITSA_24HZ, 24, SX1280_LORA_SF10, 10,
@@ -42,13 +42,14 @@ constexpr Profile rate7 = profile800(2, RATE_ZARNITSA_7HZ, 7, SX1280_LORA_SF12, 
 constexpr Profile rate44 = profile800(3, RATE_ZARNITSA_44HZ, 44, SX1280_LORA_SF9, 12,
                                       20410, -118, SNR_SCALE(-2), SNR_SCALE(5.5));
 // BW406 doubles the SF12 symbol time: the same waveform class as 7 Hz with
-// 2 dB more link budget. Replies are rarer (1:8) to space out the 666 ms
-// uplink gaps a reply slot costs at this period.
+// 2 dB more link budget. Std replies are 1:16, same as the other flight rates.
 constexpr Profile rate3 = profile(4, RATE_ZARNITSA_3HZ, 3, SX1280_LORA_SF12, 8,
                                   254672, -129, SNR_SCALE(-5), SNR_SCALE(2.5),
-                                  SX1280_LORA_BW_0400, TLM_RATIO_1_8);
-constexpr Profile bind50 = profile800(0, RATE_LORA_2G4_50HZ, 50, SX1280_LORA_SF8, 12,
-                                      10798, -115, SNR_SCALE(-1), SNR_SCALE(6.5));
+                                  SX1280_LORA_BW_0400, TLM_RATIO_1_16);
+// Bind keeps the previous reply ratio. It is not a flight Packet Rate.
+constexpr Profile bind50 = profile(0, RATE_LORA_2G4_50HZ, 50, SX1280_LORA_SF8, 12,
+                                   10798, -115, SNR_SCALE(-1), SNR_SCALE(6.5),
+                                   SX1280_LORA_BW_0800, TLM_RATIO_1_4);
 
 // A single fixed bind waveform on both sides, never a saved Packet Rate.
 #ifndef BINDING_RATE

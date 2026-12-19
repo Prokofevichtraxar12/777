@@ -14,7 +14,7 @@ local rowEnd = {}
 
 local function fields()
   -- TXModuleParameters.cpp order/encoding for the first two slow-link fields.
-  local unit = showStd and ratio == 0 and (rate == 4 and " (1:8)" or " (1:4)") or ""
+  local unit = showStd and ratio == 0 and " (1:16)" or ""
   return {
     bytes(0, 9, "Packet Rate", "7Hz;14Hz;24Hz;44Hz;3Hz", rate, 0, 4, 0, ""),
     ratio and bytes(0, 9, "Telem Ratio", "Std;;;;;1:16;1:8;1:4;1:2", ratio, 0, 8, 0, unit)
@@ -274,8 +274,8 @@ showStd = true
 rate, ratio, writes, queue = 4, 0, {}, {}
 tick = start()
 settle()
-assert(screen["3Hz"] and screen["Std (1:8)"])
-for _, change in ipairs({{PREV, 3, "44Hz", "Std (1:4)"}, {NEXT, 4, "3Hz", "Std (1:8)"}}) do
+assert(screen["3Hz"] and screen["Std (1:16)"])
+for _, change in ipairs({{PREV, 3, "44Hz", "Std (1:16)"}, {NEXT, 4, "3Hz", "Std (1:16)"}}) do
   local count = #writes
   tick(ENTER)
   tick(change[1])
@@ -298,7 +298,7 @@ tick(ENTER)
 tick(NEXT)
 tick(ENTER)
 settle()
-assert(screen["Std (1:8)"] and writes[3][4] == 5)
+assert(screen["Std (1:16)"] and writes[3][4] == 5)
 waitingRatio = true
 settle()
 txReads = {}

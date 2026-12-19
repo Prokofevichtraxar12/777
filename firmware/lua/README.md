@@ -31,7 +31,7 @@ The `mockup` directory is for host tests only; no script on the radio loads it.
 
 For **Packet Rate**, connect a matching RX with live RC input and telemetry
 before editing. Remain disarmed. The slow-link menu offers **7, 14, 24, 44, 3 Hz**
-in that order. Standard telemetry is 1:8 at 3 Hz and 1:4 otherwise.
+in that order. Standard telemetry is 1:16 at every flight rate.
 The TX may retain the old value during `Rate: wait RX`.
 `Rate unchanged` means the request expired. Wait for telemetry to return,
 reload the menu and verify the actual rate and controls before use.

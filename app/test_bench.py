@@ -98,10 +98,10 @@ class BenchTests(unittest.TestCase):
     def test_three_hz_time_and_standard_telemetry(self):
         pair = "tx12", "sb_nano"
         for hz in (7, 14, 24, 44):
-            self.assertEqual(twin(pair, {}, hz)["ratio"], 4)
+            self.assertEqual(twin(pair, {}, hz)["ratio"], 16)
         for mode, cfg in (("Wide", {}), ("Hybrid", {}), ("Hybrid", {"snapshot": True})):
             p = twin(pair, cfg, 3, mode)
-            self.assertEqual((p["ratio"], p["sf"], p["rc_ms"]), (8, 12, 667))
+            self.assertEqual((p["ratio"], p["sf"], p["rc_ms"]), (16, 12, 667))
             self.assertEqual((p["rc_loss_ms"], p["margin_ms"]), (1000, -850))
             self.assertEqual(twin(pair, cfg, 3, mode, 4)["rc_loss_ms"], 1333.3)
         with self.assertRaises(ValueError):
