@@ -228,11 +228,17 @@ def appendConfiguration(source, target, env):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description="Configure Unified Firmware")
     parser.add_argument("--target", type=str, help="Path into 'targets.json' file for hardware configuration")
-    parser.add_argument("--options", type=str, help="JSON document with configuration options")
+    options = parser.add_mutually_exclusive_group(required=True)
+    options.add_argument("--options", type=str, help="JSON document with configuration options")
+    options.add_argument("--options-stdin", action="store_true", help="Read options from standard input")
 
     parser.add_argument("file", type=argparse.FileType("r+b"), help="The firmware file to configure")
 
     args = parser.parse_args()
+    if args.options_stdin:
+        args.options = sys.stdin.buffer.read().decode("utf-8")
+        if not isinstance(json.loads(args.options), dict):
+            parser.error("Expected a JSON object for options")
 
     targets = {}
     with open('hardware/targets.json') as f:

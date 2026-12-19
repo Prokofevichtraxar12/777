@@ -1,21 +1,22 @@
 """Зашифрованное хранилище ключей биндинга.
 
-AES-256-GCM, ключ выводится из парольной фразы через PBKDF2-HMAC-SHA256
-(300k итераций) с солью, привязанной к машине: файл хранилища, украденный
-вместе с паролем, на другом ПК не расшифруется.
+AES-256-GCM + scrypt. Старые файлы MILV открываются с PBKDF2 до смены
+пароля. Соль хранится в файле и не является привязкой к компьютеру.
 """
 
 import json
 import os
-import platform
-import subprocess
+import tempfile
 import time
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from cryptography.exceptions import InvalidTag
 
-MAGIC = b"MILV"
+LEGACY_MAGIC = b"MILV"
+MAGIC = b"ZNV2"
 INNER_MAGIC = "MILVAULT1"
 PBKDF2_ROUNDS = 300_000
 
@@ -28,50 +29,19 @@ class VaultLocked(VaultError):
     pass
 
 
-def machine_id():
-    """Стабильный идентификатор машины; пустая строка, если недоступен."""
-    system = platform.system()
-    try:
-        if system == "Windows":
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
-                                r"SOFTWARE\Microsoft\Cryptography") as key:
-                return winreg.QueryValueEx(key, "MachineGuid")[0]
-        if system == "Linux":
-            for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
-                if os.path.isfile(path):
-                    with open(path) as f:
-                        return f.read().strip()
-        if system == "Darwin":
-            out = subprocess.check_output(
-                ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], timeout=5)
-            for line in out.decode(errors="ignore").splitlines():
-                if "IOPlatformUUID" in line:
-                    return line.split('"')[-2]
-    except Exception:
-        pass
-    return ""
-
-
-def _machine_salt():
-    # Привязка к машине без хранения самого идентификатора в открытом виде.
-    digest = hashes.Hash(hashes.SHA256())
-    digest.update(machine_id().encode("utf-8"))
-    return digest.finalize()[:8]
-
-
-def _derive_key(passphrase, salt):
-    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32,
-                     salt=salt, iterations=PBKDF2_ROUNDS)
+def _derive_key(passphrase, salt, magic):
+    if magic == LEGACY_MAGIC:
+        kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32,
+                         salt=salt, iterations=PBKDF2_ROUNDS)
+    else:
+        kdf = Scrypt(salt=salt, length=32, n=2**17, r=8, p=1)
     return kdf.derive(passphrase.encode("utf-8"))
 
 
 class Vault:
     def __init__(self, path):
         self.path = path
-        self._raw_key = None
-        self._salt = None
-        self._keys = []
+        self.lock()
 
     @property
     def is_open(self):
@@ -81,44 +51,72 @@ class Vault:
         return os.path.isfile(self.path)
 
     def create(self, passphrase):
-        if not passphrase:
-            raise VaultError("Пустая парольная фраза")
-        self._salt = os.urandom(8) + _machine_salt()
-        self._raw_key = _derive_key(passphrase, self._salt)
-        self._keys = []
-        self._flush()
+        if self.exists():
+            raise VaultError("Хранилище уже существует")
+        self._save_new_format(passphrase, [], create=True)
 
     def open(self, passphrase):
+        self.lock()
         if not self.exists():
             raise VaultError("Хранилище не создано")
         with open(self.path, "rb") as f:
             blob = f.read()
-        if len(blob) < 4 + 16 + 12 or blob[:4] != MAGIC:
-            raise VaultError("Файл не является хранилищем MILStudio")
+        magic = blob[:4]
+        if len(blob) < 4 + 16 + 12 + 16 or magic not in (MAGIC, LEGACY_MAGIC):
+            raise VaultError("Неизвестный формат или повреждённое хранилище")
         salt, nonce, ct = blob[4:20], blob[20:32], blob[32:]
-        raw_key = _derive_key(passphrase, salt)
+        raw_key = _derive_key(passphrase, salt, magic)
         try:
-            plain = json.loads(AESGCM(raw_key).decrypt(nonce, ct, None).decode("utf-8"))
-        except Exception:
-            raise VaultError("Неверная парольная фраза")
-        if plain.get("magic") != INNER_MAGIC:
+            aad = blob[:20] if magic == MAGIC else None
+            plain = json.loads(AESGCM(raw_key).decrypt(nonce, ct, aad))
+        except (InvalidTag, ValueError):
+            raise VaultError("Неверная парольная фраза или повреждённый файл") from None
+        if (not isinstance(plain, dict) or plain.get("magic") != INNER_MAGIC
+                or not isinstance(plain.get("keys"), list)):
             raise VaultError("Хранилище повреждено")
+        self._magic = magic
         self._salt = salt
         self._raw_key = raw_key
-        self._keys = plain.get("keys", [])
+        self._keys = plain["keys"]
 
     def lock(self):
+        self._magic = None
         self._raw_key = None
         self._salt = None
         self._keys = []
 
-    def _flush(self):
-        self._require_open()
+    @property
+    def legacy(self):
+        return self._magic == LEGACY_MAGIC
+
+    def _save_new_format(self, passphrase, keys, create=False):
+        if len(passphrase.strip()) < 12:
+            raise VaultError("Новый пароль: минимум 12 символов")
+        salt = os.urandom(16)
+        self._save(keys, MAGIC, salt, _derive_key(passphrase, salt, MAGIC), create)
+
+    def _save(self, keys, magic, salt, key, create=False):
+        header = magic + salt
         nonce = os.urandom(12)
-        plain = json.dumps({"magic": INNER_MAGIC, "keys": self._keys}).encode("utf-8")
-        ct = AESGCM(self._raw_key).encrypt(nonce, plain, None)
-        with open(self.path, "wb") as f:
-            f.write(MAGIC + self._salt + nonce + ct)
+        plain = json.dumps({"magic": INNER_MAGIC, "keys": keys}).encode("utf-8")
+        ct = AESGCM(key).encrypt(nonce, plain, header if magic == MAGIC else None)
+        # Commit only a complete ciphertext, with owner-only permissions on POSIX.
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(self.path)))
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(header + nonce + ct)
+                f.flush()
+                os.fsync(f.fileno())
+            if create:
+                os.link(tmp, self.path)  # never overwrite an existing vault
+            else:
+                os.replace(tmp, self.path)
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+        self._magic, self._salt, self._raw_key, self._keys = magic, salt, key, keys
 
     def _require_open(self):
         if not self.is_open:
@@ -126,28 +124,29 @@ class Vault:
 
     def keys(self):
         self._require_open()
-        return list(self._keys)
+        return [k.copy() for k in self._keys]
 
     def add_key(self, label, phrase):
         self._require_open()
         if not label or not phrase:
             raise VaultError("Нужны название и фраза")
-        self._keys.append({
+        if phrase in label:
+            raise VaultError("Название не должно содержать фразу")
+        if any(k["label"] == label for k in self._keys):
+            raise VaultError("Это название уже занято")
+        keys = self._keys + [{
             "label": label,
             "phrase": phrase,
             "created": int(time.time()),
-        })
-        self._flush()
+        }]
+        self._save(keys, self._magic, self._salt, self._raw_key)
 
     def delete_key(self, index):
         self._require_open()
-        del self._keys[index]
-        self._flush()
+        keys = self._keys.copy()
+        del keys[index]
+        self._save(keys, self._magic, self._salt, self._raw_key)
 
     def change_passphrase(self, new_passphrase):
         self._require_open()
-        if not new_passphrase:
-            raise VaultError("Пустая парольная фраза")
-        self._salt = os.urandom(8) + _machine_salt()
-        self._raw_key = _derive_key(new_passphrase, self._salt)
-        self._flush()
+        self._save_new_format(new_passphrase, self._keys)

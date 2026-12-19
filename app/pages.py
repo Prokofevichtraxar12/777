@@ -3,6 +3,7 @@
 import random
 import time
 import tkinter as tk
+from tkinter import simpledialog
 
 import customtkinter as ctk
 
@@ -60,10 +61,7 @@ def labeled_spin(parent, label, var, from_, to):
     return row
 
 
-def mask_phrase(phrase):
-    if len(phrase) <= 3:
-        return "***"
-    return phrase[:2] + "*" * (len(phrase) - 3) + phrase[-1]
+MASK = "••••••••"
 
 
 class DevicesPage(ctk.CTkScrollableFrame):
@@ -81,9 +79,8 @@ class DevicesPage(ctk.CTkScrollableFrame):
         pair.pack(fill="x", pady=(0, theme.PAD))
         h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Оба устройства собираются с одним super_defines.txt — "
-                    "ключ биндинга и AUTO_TUNE гарантированно совпадут. "
-                    "Сначала запишите параметры на вкладке «Связь».",
+        muted(pair, "Откройте хранилище и сохраните параметры на вкладке «Связь». "
+                    "Фраза привязки не записывается в super_defines.txt.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         accent_button(pair, "Собрать и прошить пару",
                       self.flash_pair, height=40).pack(padx=theme.PAD,
@@ -194,9 +191,8 @@ class LinkPage(ctk.CTkScrollableFrame):
         key_card.pack(fill="x", pady=(0, theme.PAD))
         h1(key_card, "Ключ биндинга").pack(anchor="w", padx=theme.PAD,
                                            pady=(theme.PAD, 4))
-        muted(key_card, "Заменяет bind-фразу: из неё выводятся UID, FHSS-последовательность "
-                        "и CRC-инициализатор пары. В прошивку попадает только в "
-                        "обфусцированном виде (соль на каждую сборку).",
+        muted(key_card, "Фраза задаёт идентификатор пары ExpressLRS. Она не шифрует "
+                        "радиоканал. Не используйте пароль от хранилища или других сервисов.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         row = ctk.CTkFrame(key_card, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=(theme.PAD, 4))
@@ -380,15 +376,18 @@ class LinkPage(ctk.CTkScrollableFrame):
         if labels:
             self.key_box.configure(values=labels)
             if self.key_var.get() not in labels:
-                self.key_var.set(labels[0])
+                saved = self.app.cfg.get("binding_label")
+                self.key_var.set(saved if saved in labels else labels[0])
             self._key_picked(self.key_var.get())
         else:
             self.key_box.configure(values=["— откройте хранилище —"])
+            self.key_var.set("")
+            self.key_preview.configure(text="")
 
     def _key_picked(self, label):
         phrase = self.app.vault_phrase(label)
         self.key_preview.configure(
-            text=mask_phrase(phrase) if phrase else "ключ не найден")
+            text=MASK if phrase else "ключ не найден")
 
     def collect(self):
         cfg = {
@@ -430,9 +429,13 @@ class VaultPage(ctk.CTkFrame):
         super().__init__(master, fg_color=theme.BG_APP, corner_radius=0)
         self.app = app
         self._body = None
+        self._reveal_timers = {}
         self.refresh()
 
     def refresh(self):
+        for timer in self._reveal_timers.values():
+            self.after_cancel(timer)
+        self._reveal_timers.clear()
         if self._body is not None:
             self._body.destroy()
         self._body = ctk.CTkFrame(self, fg_color="transparent")
@@ -448,9 +451,8 @@ class VaultPage(ctk.CTkFrame):
         exists = self.app.vault.exists()
         h1(box, "Хранилище ключей" if exists else "Создание хранилища").pack(
             anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(box, "AES-256-GCM, ключ из парольной фразы (PBKDF2, 300k итераций) "
-                   "с привязкой к этому ПК. Украденный файл на другой машине "
-                   "не расшифровывается.",
+        muted(box, "Хранилище защищено паролем, а не привязкой к ПК. "
+                   "Новый пароль — от 12 символов. Автоблокировка через 5 минут бездействия.",
               wraplength=640, justify="left").pack(anchor="w", padx=theme.PAD)
         self._pass = entry(box, show="•", placeholder_text="Парольная фраза")
         self._pass.pack(padx=theme.PAD, pady=theme.PAD, fill="x")
@@ -467,18 +469,48 @@ class VaultPage(ctk.CTkFrame):
             if self.app.vault.exists():
                 self.app.vault.open(self._pass.get())
             else:
+                if not self._confirm(self._pass.get()):
+                    return
                 self.app.vault.create(self._pass.get())
         except Exception as exc:
             self._msg.configure(text=str(exc))
             return
+        finally:
+            self._pass.delete(0, "end")
         self.app.on_vault_opened()
         self.refresh()
+
+    def _confirm(self, password):
+        repeat = simpledialog.askstring("Зарница", "Повторите новый пароль:",
+                                        show="•", parent=self)
+        if repeat is None:
+            return False
+        if password != repeat:
+            raise ValueError("Пароли не совпадают")
+        return True
+
+    def _change_password(self):
+        password = simpledialog.askstring("Зарница", "Новый пароль (от 12 символов):",
+                                          show="•", parent=self)
+        if password is None or not self.app.vault.is_open:
+            return
+        try:
+            if self._confirm(password):
+                self.app.vault.change_passphrase(password)
+                self.refresh()
+        except Exception as exc:
+            self.app.log("Хранилище: %s" % exc)
 
     def _open_view(self):
         top = ctk.CTkFrame(self._body, fg_color="transparent")
         top.pack(fill="x", pady=(0, theme.PAD))
         h1(top, "Ключи биндинга").pack(side="left")
         ghost_button(top, "Закрыть хранилище", self._lock).pack(side="right")
+        ghost_button(top, "Сменить пароль", self._change_password).pack(side="right", padx=8)
+        if self.app.vault.legacy:
+            muted(self._body, "Старый формат. Смена пароля обновит его до scrypt + AES-256-GCM. "
+                  "Старые версии приложения не откроют новый файл.",
+                  wraplength=640, justify="left").pack(anchor="w", pady=(0, 10))
 
         add = card(self._body)
         add.pack(fill="x", pady=(0, theme.PAD))
@@ -488,8 +520,8 @@ class VaultPage(ctk.CTkFrame):
         self._label = entry(row, placeholder_text="Название (например «основная пара»)",
                             width=220)
         self._label.pack(side="left")
-        self._phrase = entry(row, placeholder_text="Фраза биндинга", width=320)
-        self._phrase.pack(side="left", padx=8)
+        self._phrase = entry(row, placeholder_text="Фраза биндинга", show="•", width=180)
+        self._phrase.pack(side="left", padx=8, expand=True, fill="x")
         ghost_button(row, "Сгенерировать", self._generate, width=130).pack(side="left")
         accent_button(row, "Добавить", self._add, width=110).pack(side="left", padx=8)
 
@@ -506,24 +538,24 @@ class VaultPage(ctk.CTkFrame):
             h2(row, key["label"]).pack(side="left", padx=theme.PAD, pady=10)
             muted(row, time.strftime("%d.%m.%Y", time.localtime(key["created"]))
                   ).pack(side="left", padx=6)
-            preview = muted(row, mask_phrase(key["phrase"]))
+            preview = muted(row, MASK)
             preview.pack(side="left", padx=12)
             ghost_button(row, "Удалить", lambda n=i: self._delete(n),
                          width=90).pack(side="right", padx=theme.PAD)
             btn = ghost_button(row, "Показать", None, width=100)
             btn.pack(side="right")
-            btn.configure(command=lambda b=btn, p=preview, k=key:
-                          self._reveal(b, p, k["phrase"]))
+            btn.configure(command=lambda b=btn, p=preview, n=i: self._reveal(b, p, n))
 
-    def _reveal(self, btn, label, phrase):
-        label.configure(text=phrase)
-        btn.configure(text="Скрыть",
-                      command=lambda: self._hide(btn, label, phrase))
+    def _reveal(self, btn, label, index):
+        label.configure(text=self.app.vault.keys()[index]["phrase"])
+        self._reveal_timers[index] = self.after(10000, lambda: self._hide(btn, label, index))
+        btn.configure(text="Скрыть", command=lambda: self._hide(btn, label, index))
 
-    def _hide(self, btn, label, phrase):
-        label.configure(text=mask_phrase(phrase))
+    def _hide(self, btn, label, index):
+        self.after_cancel(self._reveal_timers.pop(index))
+        label.configure(text=MASK)
         btn.configure(text="Показать",
-                      command=lambda: self._reveal(btn, label, phrase))
+                      command=lambda: self._reveal(btn, label, index))
 
     def _generate(self):
         phrase = "-".join("%04d" % random.SystemRandom().randint(0, 9999)
@@ -547,9 +579,7 @@ class VaultPage(ctk.CTkFrame):
         self.refresh()
 
     def _lock(self):
-        self.app.vault.lock()
-        self.app.on_vault_opened()
-        self.refresh()
+        self.app.lock_vault()
 
 
 class ProfilesPage(ctk.CTkScrollableFrame):

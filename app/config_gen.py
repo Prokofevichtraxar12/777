@@ -1,17 +1,19 @@
 """Генерация firmware/super_defines.txt из настроек приложения.
 
-super_defines.txt обрабатывается после user_defines.txt и входит в .gitignore
-прошивки — секреты (фраза биндинга) не попадают в git.
+Сборка из приложения получает только производный идентификатор через
+окружение дочернего процесса. Фраза не входит в сгенерированные файлы.
 """
 
+import hashlib
 import os
 import re
+import tempfile
 
 SUPER_DEFINES_NAME = "super_defines.txt"
 
 HEADER = (
     "### Зарница — сгенерировано автоматически, не редактируйте вручную.\n"
-    "### Файл в .gitignore: ключи биндинга не уходят в репозиторий.\n"
+    "### Собирать через приложение с открытым хранилищем.\n"
 )
 
 
@@ -72,9 +74,15 @@ def validate(cfg):
     return errors
 
 
+def binding_id(phrase):
+    # Existing ExpressLRS identifier format; not a password hash.
+    define = '-DMY_BINDING_PHRASE="%s"' % phrase.strip()
+    return hashlib.md5(define.encode("utf-8"), usedforsecurity=False).hexdigest()[:12]
+
+
 def render(cfg):
     lines = [HEADER]
-    lines.append('-DMY_BINDING_PHRASE="%s"\n' % cfg["binding_phrase"].strip())
+    lines.append("-DZARNITSA_VAULT_BINDING\n")
 
     callsign = cfg.get("callsign", "").strip()
     if callsign:
@@ -127,6 +135,12 @@ def write(repo_root, cfg):
     if errors:
         raise ValueError("\n".join(errors))
     path = super_defines_path(repo_root)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(render(cfg))
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(render(cfg))
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     return path
