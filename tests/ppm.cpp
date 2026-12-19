@@ -1,5 +1,6 @@
 // Drive the production RMT decoder, callbacks and RC publication with a fake clock.
 #include <cassert>
+#include "AutoDetect.h"
 #include "PPMHandset.h"
 
 Handset *handset;
@@ -10,10 +11,11 @@ bool isArmed;
 static rmt_item32_t items[CRSF_NUM_CHANNELS + 1];
 static size_t length;
 static bool installed, queued, borrowed;
-static int resumes, stops, overrides, received;
+static int rmtStops, resumes, stops, overrides, received;
 static size_t channels;
 
 void rmt_driver_install(int, int, int) { assert(!installed); installed = true; }
+void rmt_rx_stop(int) { assert(installed && !borrowed); ++rmtStops; }
 void rmt_driver_uninstall(int) { assert(installed && !borrowed); installed = false; }
 void rmt_get_ringbuf_handle(int, RingbufHandle_t *rb) { *rb = items; }
 void *xRingbufferReceive(RingbufHandle_t rb, size_t *bytes, int)
@@ -32,20 +34,56 @@ void vRingbufferReturnItem(RingbufHandle_t rb, void *data)
     borrowed = false;
 }
 
-static void frame(size_t count, bool arm)
+// Stop at the UART boundary: the detector itself and its handoff are real.
+void CRSFHandset::Begin() { assert(handset == this && !installed && RequestedRCpacketInterval == 7000); }
+void CRSFHandset::End() {}
+void CRSFHandset::handleInput() {}
+void CRSFHandset::setPacketInterval(int32_t interval) { Handset::setPacketInterval(interval); }
+void CRSFHandset::JustSentRFpacket() {}
+void CRSFHandset::forwardMessage(const crsf_header_t *) {}
+int CRSFHandset::getMinPacketInterval() const { return 1; }
+
+static void deliver(size_t bytes)
 {
-    for (size_t i = 0; i < count; ++i)
-        items[i] = {1200, uint16_t(4 * ((i == AUX1 && arm) ? 2000 : 1000) - 1200)};
-    items[count] = {1200, 0}; // RMT end marker is not another channel
-    length = (count + 1) * sizeof(*items);
+    length = bytes;
     queued = true;
     handset->handleInput();
     assert(!queued && !borrowed);
 }
 
+static void checkSerial()
+{
+    AutoDetect detector;
+    handset = &detector;
+    handset->setPacketInterval(7000);
+    handset->Begin();
+    nowMs = UINT32_MAX - 500;
+    for (int i = 0; i < 100; ++i)
+        deliver(sizeof(*items));
+    nowMs += 1001; // a real gap, across wrap, must discard the previous votes
+    handset->handleInput();
+    for (int i = 0; i < 100; ++i)
+        deliver(sizeof(*items));
+    assert(handset == &detector && installed);
+    nowMs += 1000;
+    handset->handleInput();
+    deliver(sizeof(*items));
+    auto *serial = dynamic_cast<CRSFHandset *>(handset);
+    assert(serial && !installed && rmtStops == 1);
+    delete serial;
+}
+
+static void frame(size_t count, bool arm)
+{
+    for (size_t i = 0; i < count; ++i)
+        items[i] = {1200, uint16_t(4 * ((i == AUX1 && arm) ? 2000 : 1000) - 1200)};
+    items[count] = {1200, 0}; // RMT end marker is not another channel
+    deliver((count + 1) * sizeof(*items));
+}
+
 static void resume()
 {
-    assert(resumes == stops);
+    assert(dynamic_cast<PPMHandset *>(handset) && resumes == stops);
 #if defined(ZARNITSA_SLOW_LINK)
     Zarnitsa::RcFrame input;
     handset->readFromISR(input);
@@ -62,12 +100,21 @@ static void stop()
 
 int main()
 {
-    PPMHandset ppm;
-    handset = &ppm;
+    checkSerial();
+    AutoDetect detector;
+    handset = &detector;
     handset->registerCallbacks(resume, stop);
     handset->setRcChannelsOverrideCallback([](uint32_t *, size_t n) { ++overrides; channels = n; });
     handset->setRCDataCallback([] { ++received; });
     handset->Begin();
+    nowMs = 10;
+    for (int i = 0; i < 100; ++i)
+        deliver(0);
+    handset->handleInput(); // idle poll during the first second must not erase votes
+    assert(handset == &detector && !resumes);
+    deliver(0);
+    auto *ppm = dynamic_cast<PPMHandset *>(handset);
+    assert(ppm && installed && rmtStops == 2);
 #if defined(ZARNITSA_SLOW_LINK)
 #if defined(ZN_SNAPSHOT)
     constexpr size_t minimum = 12;
@@ -120,4 +167,5 @@ int main()
 #endif
     handset->End();
     assert(!installed);
+    delete ppm;
 }

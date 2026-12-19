@@ -37,6 +37,7 @@ void AutoDetect::Begin()
 
 void AutoDetect::End()
 {
+    rmt_rx_stop(PPM_RMT_CHANNEL);
     rmt_driver_uninstall(PPM_RMT_CHANNEL);
 }
 
@@ -45,10 +46,12 @@ void AutoDetect::migrateTo(Handset *that) const
     that->setRcChannelsOverrideCallback(RcChannelsOverrideCallback);
     that->setRCDataCallback(RCdataCallback);
     that->registerCallbacks(connected, disconnected);
-    that->Begin();
     that->setPacketInterval(RequestedRCpacketInterval);
+    // Begin can resume the RF timer via connected(). It must see the new handset.
     handset = that;
-    delete this;
+    that->Begin();
+    // Detection runs only once per boot. Keep the detector alive for tasks
+    // that may have sampled the old handset pointer just before the swap.
 }
 
 void AutoDetect::startPPM() const
@@ -58,9 +61,6 @@ void AutoDetect::startPPM() const
 
 void AutoDetect::startCRSF() const
 {
-    // Stop the RMT from running
-    rmt_rx_stop(PPM_RMT_CHANNEL);
-    rmt_driver_uninstall(PPM_RMT_CHANNEL);
     // If we're using a default serial PIN then reattach to the UART module and call the default UART
     // Begin function to get things setup correctly
     if (GPIO_PIN_RCSIGNAL_RX == U0TXD_GPIO_NUM || GPIO_PIN_RCSIGNAL_RX == U0RXD_GPIO_NUM)
@@ -77,7 +77,7 @@ void AutoDetect::startCRSF() const
 void AutoDetect::handleInput()
 {
     size_t length = 0;
-    const auto now = millis();
+    const uint32_t now = millis();
 
     const auto items = static_cast<rmt_item32_t *>(xRingbufferReceive(rb, &length, 0));
     if (items)
@@ -91,7 +91,7 @@ void AutoDetect::handleInput()
             if (input_detect > 100)
             {
                 DBGLN("PPM signal detected");
-                rmt_driver_uninstall(PPM_RMT_CHANNEL);
+                End();
                 startPPM();
             }
         }
@@ -101,14 +101,14 @@ void AutoDetect::handleInput()
             if (input_detect < -100)
             {
                 DBGLN("Serial signal detected");
-                rmt_driver_uninstall(PPM_RMT_CHANNEL);
+                End();
                 startCRSF();
             }
         }
     }
     else
     {
-        if (now - 1000 > lastDetect && input_detect != 0)
+        if (input_detect != 0 && now - lastDetect > 1000U)
         {
             DBGLN("No signal detected");
             input_detect = 0;
