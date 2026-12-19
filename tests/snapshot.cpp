@@ -88,9 +88,35 @@ static uint8_t transmit(bool drop = false)
     return code;
 }
 
+static void testStickPrecision()
+{
+    // Every 11-bit input on each axis, including extended limits. Compare
+    // actual packed bytes and decoded endpoints, not only representative sticks.
+    for (unsigned n = 0; n < 2048; ++n)
+    {
+        for (unsigned i = 0; i < 4; ++i)
+            input[i] = (n + 517 * i) % 2048;
+        setState(n % 54);
+        input[4] = pos[n & 2];
+        OTA_Packet_s wide{}, snapshot{};
+        OtaUpdateSerializers(smWideOr8ch, OTA4_PACKET_SIZE);
+        OtaPackChannelData(&wide, input, n & 1);
+        OtaUpdateSerializers(smHybridOr16ch, OTA4_PACKET_SIZE);
+        OtaPackChannelData(&snapshot, input, n & 1);
+        assert(!memcmp(&wide.std.rc.ch, &snapshot.std.rc.ch, sizeof(OTA_Channels_4x10)));
+        assert(OtaUnpackChannelData(&snapshot, output) == bool(n & 1));
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            const unsigned limited = constrain(input[i], CRSF_CHANNEL_VALUE_STD_MIN, CRSF_CHANNEL_VALUE_STD_MAX);
+            assert(output[i] == UINT10_to_CRSF(CRSF_to_UINT10(limited)));
+        }
+    }
+}
+
 int main()
 {
     testFrameHandoff();
+    testStickPrecision();
     static_assert(Zarnitsa::wireRevision == 5, "Snapshot requires a distinct paired revision");
     for (int rate = 40; rate <= 43; ++rate)
         for (int power = 0; power < 16; ++power)
