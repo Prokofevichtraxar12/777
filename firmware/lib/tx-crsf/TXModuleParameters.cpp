@@ -1103,7 +1103,8 @@ void TXModuleEndpoint::updateParameters()
   bool isMavlinkMode = config.GetLinkMode() == TX_MAVLINK_MODE;
   uint8_t currentRate = adjustPacketRateForBaud(config.GetRate());
 #if defined(ZARNITSA_SLOW_LINK)
-  if (isArmed && ExpressLRS_currAirRate_Modparams)
+  // A live model selection can retain a different SF than its saved default.
+  if (ExpressLRS_currAirRate_Modparams && !InBindingMode)
     currentRate = ExpressLRS_currAirRate_Modparams->index;
 #endif
 #if defined(RADIO_LR1121)

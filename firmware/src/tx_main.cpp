@@ -91,6 +91,7 @@ static volatile bool ModelUpdatePending;
 
 #if defined(ZARNITSA_SLOW_LINK)
 Zarnitsa::RateRequest operatorRate;
+static Zarnitsa::ModelRate modelRate;
 static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
 static uint32_t pairSessionMs; // exclude RX reports from an earlier link/model
 
@@ -283,6 +284,9 @@ static bool ICACHE_RAM_ATTR ProcessDownlinkPacket(SX12xxDriverCommon::rx_status 
 #endif
 
   LastTLMpacketRecv_Ms = millis();
+#if defined(ZARNITSA_SLOW_LINK)
+  modelRate.onDownlink();
+#endif
   LqTQly.add();
 
   Radio.CheckForSecondPacket();
@@ -469,11 +473,12 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
 void ICACHE_RAM_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
 {
   const uint8_t SwitchEncMode = config.GetSwitchMode();
-  bool announceChange = syncSpamCounter != 0;
 #if defined(ZARNITSA_SLOW_LINK)
-  announceChange &= !isArmed;
+  // Only the cleared rateSync branch may override the actual on-air SF.
+  const uint8_t Index = ExpressLRS_currAirRate_Modparams->index;
+#else
+  const uint8_t Index = syncSpamCounter ? config.GetRate() : ExpressLRS_currAirRate_Modparams->index;
 #endif
-  const uint8_t Index = announceChange ? config.GetRate() : ExpressLRS_currAirRate_Modparams->index;
 
   if (syncSpamCounter)
     --syncSpamCounter;
@@ -1006,7 +1011,12 @@ static void ChangeRadioParams()
 {
   ModelUpdatePending = false;
   ResetPower(); // Call before SetRFLinkRate(). The LR1121 Radio lib can now set the correct output power in Config().
-  SetRFLinkRate(config.GetRate());
+  uint8_t rate = config.GetRate();
+#if defined(ZARNITSA_SLOW_LINK)
+  if (ExpressLRS_currAirRate_Modparams)
+    rate = modelRate.forCommit(rate, ExpressLRS_currAirRate_Modparams->index);
+#endif
+  SetRFLinkRate(rate);
   LbtEnableIfRequired();
 }
 
@@ -1023,8 +1033,11 @@ void ModelUpdateReq()
     pairSessionMs = millis();
     operatorRate.cancel();
     connectionHasModelMatch = false;
-#endif
+    // Select the startup waveform before sending any old-rate model SYNCs.
+    syncSpamCounter = modelRate.startup() ? 0 : syncSpamAmount;
+#else
     syncSpamCounter = syncSpamAmount;
+#endif
     syncSpamCounterAfterRateChange = syncSpamAmountAfterRateChange;
     ModelUpdatePending = true;
   }
@@ -1073,7 +1086,7 @@ static void CheckConfigChangePending()
 #if defined(ZARNITSA_SLOW_LINK)
     // Do not spin in the main loop for a whole SF12 packet.
     if (busyTransmitting || (TelemetryRcvPhase == ttrpExpectingTelem && !LqTQly.currentIsSet()) ||
-        (isArmed && config.GetRate() != ExpressLRS_currAirRate_Modparams->index))
+        (isArmed && modelRate.startup() && config.GetRate() != ExpressLRS_currAirRate_Modparams->index))
       return;
 #else
     while (busyTransmitting);
@@ -1767,6 +1780,9 @@ void setup()
     eeprom.Begin(); // Init the eeprom
     config.SetStorageProvider(&eeprom); // Pass pointer to the Config class for access to storage
     config.Load(); // Load the stored values from eeprom
+#if defined(ZARNITSA_SLOW_LINK) && defined(PLATFORM_ESP32)
+    config.SetModelId(crsfTransmitter.modelId);
+#endif
 
     Radio.currFreq = FHSSgetInitialFreq(); //set frequency first or an error will occur!!!
     #if defined(RADIO_SX127X)

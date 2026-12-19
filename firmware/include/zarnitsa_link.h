@@ -109,6 +109,30 @@ public:
 };
 
 #if defined(TARGET_TX) || defined(UNIT_TEST)
+// Model Match reads the live ID even before settings are committed. Reject
+// the command before publishing either copy, including the warm-boot ID.
+inline bool selectModel(unsigned id, unsigned count, bool armed, uint8_t &live, int *rtc = nullptr)
+{
+    if (armed || id >= count)
+        return false;
+    live = id;
+    if (rtc)
+        *rtc = id;
+    return true;
+}
+
+// A saved SF is a startup preference. Once a peer has replied, even losing
+// telemetry is not proof that it is safe to change SF without a handshake.
+class ModelRate
+{
+    std::atomic<bool> linked{false};
+
+public:
+    void onDownlink() { linked = true; }
+    bool startup() const { return !linked; }
+    uint8_t forCommit(uint8_t saved, uint8_t active) const { return startup() ? saved : active; }
+};
+
 // The handset, RF interrupt and main loop run independently. Keep a manual
 // choice out of the saved model until its last old-rate SYNC was sent.
 class RateRequest

@@ -414,6 +414,39 @@ static void testQuality()
 }
 
 #if defined(ZARNITSA_SLOW_LINK)
+static void testModelRate()
+{
+    using namespace Zarnitsa;
+    uint8_t live = 0;
+    int rtc = 17;
+    ModelRate rate;
+    assert(selectModel(rtc, 64, false, live) && live == 17);
+    assert(selectModel(5, 64, false, live, &rtc) && live == 5 && rtc == 5);
+    assert(!selectModel(6, 64, true, live, &rtc));
+    assert(!selectModel(64, 64, false, live, &rtc));
+    assert(live == 5 && rtc == 5);
+
+    // No downlink is needed to start on the selected model's saved SF.
+    assert(rate.startup());
+    uint8_t active = rate.forCommit(2, defaultRate);
+    assert(active == 2);
+    rate.onDownlink();
+    assert(!rate.startup());
+    // Switching models, then losing telemetry and committing an unrelated
+    // setting must not release the new model's SF. Only cleared TX_DONE can.
+    assert(selectModel(6, 64, false, live, &rtc));
+    assert(rate.forCommit(1, active) == active);
+    RateRequest request;
+    assert(request.select(1, true, false, 0) && request.startPoll(1));
+    assert(request.take(false, false, true) == rateCount);
+    assert(rate.forCommit(1, active) == active);
+    assert(request.select(1, true, false, 8) && request.startPoll(9));
+    request.confirm(9, 12);
+    request.announced(1);
+    active = request.take(true, false, true);
+    assert(active == 1 && rate.forCommit(2, active) == 1);
+}
+
 static void testRateSelection()
 {
     using namespace Zarnitsa;
@@ -1161,6 +1194,7 @@ int main()
 #if defined(ZARNITSA_SLOW_LINK)
     testPairRestore();
     testPairOrder();
+    testModelRate();
     testRateSelection();
     testMissedDisarm();
     testBenchChannels();
