@@ -29,17 +29,24 @@ def validate(cfg):
     if cfg.get("autotune_enabled"):
         ch = int(cfg.get("autotune_channel", 7))
         if not 0 <= ch <= 32:
-            errors.append("AUTO_TUNE: канал должен быть 0..16 (17+ = всегда авто)")
+            errors.append("AUTO_TUNE: канал должен быть 0..32 (17..32 = всегда авто)")
+        # SX1280: 80 centres from 2400.4 to 2479.4 MHz. Sync (index 40)
+        # remains available even if neither band includes it.
+        subbands = {40 * 24 // 80}
         for band in (1, 2):
-            fmin = int(cfg.get("band%d_min" % band, 0))
-            fmax = int(cfg.get("band%d_max" % band, 0))
+            fmin = int(cfg.get("band%d_min" % band, 2400 if band == 1 else 0))
+            fmax = int(cfg.get("band%d_max" % band, 2480 if band == 1 else 0))
             if (fmin == 0 and fmax == 0):
                 if band == 1:
                     errors.append("AUTO_TUNE: основной поддиапазон обязателен")
                 continue
-            if not 2100 <= fmin < fmax <= 2700:
-                errors.append("AUTO_TUNE: поддиапазон %d вне 2100..2700 МГц "
+            if not 2400 <= fmin < fmax <= 2480:
+                errors.append("AUTO_TUNE: поддиапазон %d вне 2400..2480 МГц "
                               "или min >= max" % band)
+                continue
+            subbands.update(i * 24 // 80 for i in range(fmin - 2400, fmax - 2400))
+        if len(subbands) < 4:
+            errors.append("AUTO_TUNE: выберите не менее 4 из 24 поддиапазонов вместе с SYNC")
     if cfg.get("relay_enabled"):
         led_ch = int(cfg.get("relay_led_channel", 0))
         if not 0 <= led_ch <= 16:
@@ -89,6 +96,8 @@ def render(cfg):
             int(cfg.get("band2_max", 0)),
         )
         lines.append('-DAUTO_TUNE="%s"\n' % value)
+    else:
+        lines.append("!-DAUTO_TUNE\n")
 
     if cfg.get("lock_rate_armed", True):
         lines.append("-DLOCK_RATE_WHEN_ARMED\n")

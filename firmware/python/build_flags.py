@@ -107,10 +107,16 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DHOME_WIFI_PASSWORD=" + string_to_ascii(parts.group(2))
-        if "AUTO_TUNE=" in define:
-            parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
-            if parts and parts.group(2):
-                define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(2))
+        if define == "!-DAUTO_TUNE" or define.startswith("-DAUTO_TUNE="):
+            # A valueless !-D must remove the *whole* ASCII list, not just
+            # the macro name. The last profile wins over user_defines.txt.
+            build_flags[:] = [f for f in build_flags if f.split("=", 1)[0] != "-DAUTO_TUNE"]
+            if define == "!-DAUTO_TUNE":
+                return
+            parts = re.fullmatch(r'-DAUTO_TUNE="(\d+(?:,\d+){4})"', define)
+            if not parts:
+                raise ValueError('Expected -DAUTO_TUNE="ch,min1,max1,min2,max2"')
+            define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(1))
         if "RELAY=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):

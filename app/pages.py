@@ -229,27 +229,26 @@ class LinkPage(ctk.CTkScrollableFrame):
         self.at_var = tk.BooleanVar(value=cfg.get("autotune_enabled", True))
         ctk.CTkSwitch(head, text="", variable=self.at_var,
                       progress_color=theme.ACCENT).pack(side="right")
-        muted(at, "RX делит диапазон на 24 поддиапазона, меряет качество каждого и "
-                  "шлёт маску исключений на TX по телеметрии. Гистерезис 50/65% и "
-                  "пауза 5 с между перестройками защищают от дребезга маски. "
-                  "Нужна телеметрия не реже 1:16.",
+        muted(at, "Низ — заданные частоты, середина — автоподбор, верх — весь диапазон. "
+                  "Частота синхронизации 2440,4 МГц сохраняется всегда. Для смены карты "
+                  "нужны подтверждение TX и телеметрия 1:2–1:16. Обновите обе платы вместе.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         grid = ctk.CTkFrame(at, fg_color="transparent")
         grid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
         self.at_ch = tk.IntVar(value=cfg.get("autotune_channel", 7))
-        labeled_spin(grid, "Канал режима CH1..CH16 (0 = выкл, 17+ = всегда авто)",
+        labeled_spin(grid, "Канал CH1..CH16 (0 = только заданные частоты, 17+ = авто)",
                      self.at_ch, 0, 32).grid(row=0, column=0, sticky="w", pady=3)
         self.b1min = tk.IntVar(value=cfg.get("band1_min", 2400))
         self.b1max = tk.IntVar(value=cfg.get("band1_max", 2480))
         self.b2min = tk.IntVar(value=cfg.get("band2_min", 0))
         self.b2max = tk.IntVar(value=cfg.get("band2_max", 0))
-        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, 2100, 2700
+        labeled_spin(grid, "Поддиапазон 1, min (МГц)", self.b1min, 2400, 2480
                      ).grid(row=1, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, 2100, 2700
+        labeled_spin(grid, "Поддиапазон 1, max (МГц)", self.b1max, 2400, 2480
                      ).grid(row=2, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, 2700
+        labeled_spin(grid, "Поддиапазон 2, min (0 = выкл)", self.b2min, 0, 2480
                      ).grid(row=3, column=0, sticky="w", pady=3)
-        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2700
+        labeled_spin(grid, "Поддиапазон 2, max", self.b2max, 0, 2480
                      ).grid(row=4, column=0, sticky="w", pady=3)
 
         guard = card(self)
@@ -557,7 +556,7 @@ class ProfilesPage(ctk.CTkScrollableFrame):
                   "разрыва. Рекомендуемый пакетрейт: 500 Hz / F1000.",
          {"autotune_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по AUX7, разрыв "
+        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по каналу CH7, разрыв "
                       "только через 30 с тишины. Рекомендуемый пакетрейт: "
                       "100 Hz Full, телеметрия 1:16.",
          {"autotune_enabled": True, "autotune_channel": 7,
