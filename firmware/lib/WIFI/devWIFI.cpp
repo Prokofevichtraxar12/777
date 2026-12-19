@@ -31,6 +31,9 @@
 #include "hwTimer.h"
 #include "logging.h"
 #include "options.h"
+#if defined(ZARNITSA_RADIO_OPTIONS)
+#include "OTA.h"
+#endif
 #include "helpers.h"
 #include "devButton.h"
 #include "devAnalogVbat.h"
@@ -268,6 +271,24 @@ static void UpdateSettings(AsyncWebServerRequest *request, JsonVariant &json)
     request->send(500);
     return;
   }
+#if defined(ZARNITSA_RADIO_OPTIONS)
+  if (json["zn-radio"].is<JsonVariant>()) {
+    if (connectionState != wifiUpdate || isArmed) {
+      request->send(409, "text/plain", "Radio settings require disarmed WiFi update mode.");
+      return;
+    }
+    if (const char *error = WebOptions::editRadio(options, json.as<JsonObjectConst>())) {
+      request->send(400, "text/plain", error);
+      return;
+    }
+    if (!persistOptions(options)) {
+      request->send(500, "text/plain", "Could not save radio settings");
+      return;
+    }
+    request->send(200);
+    return;
+  }
+#endif
   WebOptions::merge(options, json.as<JsonObjectConst>());
   if (!persistOptions(options)) {
     request->send(500, "text/plain", "Could not save options");
@@ -481,6 +502,11 @@ static void GetConfiguration(AsyncWebServerRequest *request)
   if (!exportMode)
   {
     const auto settings = json["settings"].to<JsonObject>();
+    #if defined(ZARNITSA_RADIO_OPTIONS)
+    // Keep radio changes out of the whole-options POST used by unrelated panels.
+    WebOptions::radioInfo(settings["zn-radio"].to<JsonObject>(), json["options"]["zn-radio"]);
+    json["options"].remove("zn-radio");
+    #endif
     #if defined(TARGET_RX)
     cfg["serial-protocol"] = config.GetSerialProtocol();
     #if defined(PLATFORM_ESP32)

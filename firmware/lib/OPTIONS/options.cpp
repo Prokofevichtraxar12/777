@@ -46,6 +46,21 @@ extern bool hardware_init(EspFlashStream &strmFlash);
 
 static StreamString builtinOptions;
 
+#if defined(ZARNITSA_RADIO_OPTIONS)
+#include "zarnitsa_radio_options.h"
+
+static ZarnitsaRadio::Values bootRadio;
+static bool hasBootRadio;
+
+bool ZarnitsaGetRadioOverride(uint16_t *values)
+{
+    if (!hasBootRadio || !values)
+        return false;
+    memcpy(values, bootRadio, sizeof(bootRadio));
+    return true;
+}
+#endif
+
 // Must match uid_keystream() in python/build_flags.py exactly.
 // This is obfuscation, not protection from physical access: the salt is
 // compiled into the same image and local options can contain the decoded UID.
@@ -125,6 +140,10 @@ void saveOptions(Stream &stream, bool customised)
     doc["domain"] = firmwareOptions.domain;
     doc["customised"] = customised;
     doc["flash-discriminator"] = firmwareOptions.flash_discriminator;
+#if defined(ZARNITSA_RADIO_OPTIONS)
+    if (hasBootRadio)
+        copyArray(bootRadio, doc["zn-radio"].to<JsonArray>());
+#endif
 
     serializeJson(doc, stream);
     builtinOptions.clear();
@@ -243,6 +262,18 @@ static void options_LoadFromFlashOrFile(EspFlashStream &strmFlash)
     #endif
     firmwareOptions.domain = doc["domain"] | 0;
     firmwareOptions.flash_discriminator = doc["flash-discriminator"] | 0U;
+#if defined(ZARNITSA_RADIO_OPTIONS)
+    hasBootRadio = false;
+    if (doc["zn-radio"].is<JsonVariant>())
+    {
+        const char *error = ZarnitsaRadio::read(doc["zn-radio"], bootRadio);
+        hasBootRadio = !error;
+        if (error)
+        {
+            DBGLN("Rejected saved radio settings: %s", error);
+        }
+    }
+#endif
 
     builtinOptions.clear();
     saveOptions(builtinOptions, doc["customised"] | false);
