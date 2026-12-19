@@ -53,11 +53,15 @@ static bool outputActive(const relay_output_t *out)
 {
     // Absolute RC channel number CH1..CH16 -> ChannelData index 0..15
     const uint32_t val = ChannelData[out->channel - 1];
-    uint32_t pos = 1 + (val - CRSF_CHANNEL_VALUE_1000) * out->posCount /
-        (CRSF_CHANNEL_VALUE_2000 - CRSF_CHANNEL_VALUE_1000 + 1);
-    if (pos > out->posCount)
+    uint32_t pos = 1;
+    if (val > CRSF_CHANNEL_VALUE_1000)
     {
-        pos = out->posCount;
+        pos = 1 + (val - CRSF_CHANNEL_VALUE_1000) * out->posCount /
+            (CRSF_CHANNEL_VALUE_2000 - CRSF_CHANNEL_VALUE_1000 + 1);
+        if (pos > out->posCount)
+        {
+            pos = out->posCount;
+        }
     }
     bool active = (pos == out->activePos);
     return out->inverted ? !active : active;
@@ -92,6 +96,16 @@ void Relay_Init()
     DBGLN("RELAY btnCh=%u ledCh=%u", relayConfig.button.channel, relayConfig.led.channel);
 }
 
+bool Relay_OwnsRedLed()
+{
+    return relayConfig.led.channel != 0 && GPIO_PIN_LED_RED != UNDEF_PIN;
+}
+
+bool Relay_OwnsButton()
+{
+    return relayConfig.button.channel != 0 && GPIO_PIN_BUTTON != UNDEF_PIN;
+}
+
 void Relay_Update(uint32_t now)
 {
     if (now - lastUpdateMs < RELAY_UPDATE_INTERVAL_MS)
@@ -100,6 +114,15 @@ void Relay_Update(uint32_t now)
     }
     lastUpdateMs = now;
 
+    // Button init runs after Relay_Init and sets the pad back to an input.
+    if (relayConfig.led.channel != 0 && GPIO_PIN_LED_RED != UNDEF_PIN)
+    {
+        pinMode(GPIO_PIN_LED_RED, OUTPUT);
+    }
+    if (relayConfig.button.channel != 0 && GPIO_PIN_BUTTON != UNDEF_PIN)
+    {
+        pinMode(GPIO_PIN_BUTTON, OUTPUT);
+    }
     driveOutput(&relayConfig.led, GPIO_PIN_LED_RED);
     driveOutput(&relayConfig.button, GPIO_PIN_BUTTON);
 }

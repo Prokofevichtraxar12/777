@@ -402,15 +402,20 @@ bool ICACHE_RAM_ATTR AutoTune_RxGetTelemetry(OTA_AutoTune_s *pkt)
 
 void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt)
 {
-    if (pkt->version == activeVersion || (pendingValid && pkt->version == pendingVersion))
+    const uint32_t mask = (uint32_t)pkt->mask[0]
+        | ((uint32_t)pkt->mask[1] << 8)
+        | ((uint32_t)pkt->mask[2] << 16);
+    // version is 4 bits and wraps. A wrapped version that carries a new mask
+    // must still be applied; an identical mask is ignored.
+    if ((pkt->version == activeVersion && mask == activeMask)
+        || (pendingValid && pkt->version == pendingVersion && mask == pendingMask))
     {
-        return; // already applied or already scheduled
+        return;
     }
-    pendingMask = (uint32_t)pkt->mask[0] | ((uint32_t)pkt->mask[1] << 8) | ((uint32_t)pkt->mask[2] << 16);
+    pendingMask = mask;
     pendingVersion = pkt->version;
     pendingApplyNonce = pkt->applyNonce;
     pendingValid = true;
-    DBGLN("AUTO_TUNE mask v%u blocked=%u", pkt->version, pkt->free[0]);
 }
 
 #endif // TARGET_TX

@@ -9,4 +9,5 @@ extern device_t Serial1_device;
 extern void sendImmediateRC();
 extern void handleSerialIO();
 extern void crsfRCFrameAvailable();
+extern void crsfMarkRCFrame();
 extern void crsfRCFrameMissed();

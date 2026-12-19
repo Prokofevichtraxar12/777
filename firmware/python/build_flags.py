@@ -92,12 +92,13 @@ def process_json_flag(define):
         json_flags['lock-on-first-connection'] = True
 
 def process_build_flag(define):
+    global build_flags
     if define.startswith("-D") or define.startswith("!-D"):
         if "MY_BINDING_PHRASE" in define:
             bindingPhraseHash = hashlib.md5(define.encode()).digest()
             UIDbytes = ",".join(list(map(str, bindingPhraseHash))[0:6])
             define = "-DMY_UID=" + UIDbytes
-            sys.stdout.write("\u001b[32mUID bytes: " + UIDbytes + "\n")
+            sys.stdout.write("\u001b[32mUID configured (not printed)\n")
             sys.stdout.flush()
         if "HOME_WIFI_SSID=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
@@ -127,7 +128,13 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*'?\"(.*)\"'?$", define)
             if parts and parts.group(2):
                 env['DEVICE_NAME'] = parts.group(2)
-        if not define in build_flags:
+        # super_defines.txt is parsed after user_defines.txt and must replace
+        # the same macro, not add a second -D that the compiler rejects.
+        name = define[2:].split("=", 1)[0] if define.startswith("-D") else None
+        if name:
+            build_flags = [f for f in build_flags
+                           if not (f.startswith("-D") and f[2:].split("=", 1)[0] == name)]
+        if define not in build_flags:
             build_flags.append(define)
 
 def parse_flags(path):

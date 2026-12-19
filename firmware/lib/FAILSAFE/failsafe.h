@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "targets.h"
 
 // FAILSAFE (MILELRS-style two-stage failsafe, RX only)
 // Config: -DFAILSAFE="ch,delay,c1,v1,c2,v2,c3,v3,c4,v4"
@@ -28,11 +29,15 @@ typedef struct
 extern failsafe_config_t failsafeConfig;
 
 void Failsafe_Init();
+// Live RC frame is about to be sent: remember the sticks and, in the
+// forced-high test position, overlay stage 2 onto this frame.
+void ICACHE_RAM_ATTR Failsafe_BeforeSend(uint32_t now);
 void Failsafe_Update(uint32_t now);
 
 #else
 
 static inline void Failsafe_Init() {}
+static inline void ICACHE_RAM_ATTR Failsafe_BeforeSend(uint32_t now) {}
 static inline void Failsafe_Update(uint32_t now) {}
 
 #endif

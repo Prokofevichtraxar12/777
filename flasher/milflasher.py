@@ -50,7 +50,8 @@ def die(msg):
 
 def run(cmd, cwd=None):
     print('+ %s' % ' '.join(cmd))
-    result = subprocess.run(cmd, cwd=cwd)
+    # No stdin: PlatformIO must not stop and ask which hardware target to append.
+    result = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL)
     if result.returncode != 0:
         die('команда завершилась с кодом %d' % result.returncode)
 
@@ -191,11 +192,9 @@ def flash_wifi(preset, address, force):
         result = post_update(address, upload_file, force)
         status = result.get('status')
         msg = result.get('msg', '')
-        if status == 'mismatch' and not force:
-            print('Несовпадение таргета, повтор с force=1...')
-            result = post_update(address, upload_file, True)
-            status = result.get('status')
-            msg = result.get('msg', '')
+        if status == 'mismatch':
+            die('модель в файле не совпала с устройством, прошивка не записана.\n'
+                'Повторите с --force только если это точно нужный модуль.\n%s' % msg)
         if status != 'ok':
             die('устройство ответило: %s' % msg)
         print('=== Успешно: %s ===' % msg)

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "common.h"
+#include "config.h"
 #include "crsf_protocol.h"
 #include "POWERMGNT.h"
 #include "logging.h"
@@ -80,22 +81,30 @@ void TxPower_Update(uint32_t now)
     lastUpdateMs = now;
 
     const uint32_t val = ChannelData[txPowerConfig.channel - 1];
-    uint32_t pos = 1 + (val - CRSF_CHANNEL_VALUE_1000) * txPowerConfig.posCount /
-        (CRSF_CHANNEL_VALUE_2000 - CRSF_CHANNEL_VALUE_1000 + 1);
-    if (pos > txPowerConfig.posCount)
+    uint32_t pos = 1;
+    if (val > CRSF_CHANNEL_VALUE_1000)
     {
-        pos = txPowerConfig.posCount;
+        pos = 1 + (val - CRSF_CHANNEL_VALUE_1000) * txPowerConfig.posCount /
+            (CRSF_CHANNEL_VALUE_2000 - CRSF_CHANNEL_VALUE_1000 + 1);
+        if (pos > txPowerConfig.posCount)
+        {
+            pos = txPowerConfig.posCount;
+        }
     }
     if (pos == lastPos)
     {
-        return; // apply only on position change; Dynamic Power owns the rest
+        return;
     }
     lastPos = pos;
 
     const int16_t mw = txPowerConfig.powerMw[pos - 1];
-    // Negative = dynamic power capped at abs(mw); the cap is set here and
-    // DynamicPower_Update works below it. Fixed value = direct level.
-    PowerMGNT::setPower(mwToLevel(mw < 0 ? -mw : mw));
+    const PowerLevels_e level = mwToLevel(mw < 0 ? -mw : mw);
+    // The dynamic-power ceiling is config.GetPower(), not the last setPower().
+    // A positive value is fixed. A negative value is that ceiling with
+    // dynamic power enabled. Hardware max (250 mW on the TX12) still clamps it.
+    config.SetDynamicPower(mw < 0);
+    config.SetPower(level);
+    POWERMGNT::setPower(level);
     DBGLN("TX_POWER pos=%u mw=%d", pos, mw);
 }
 

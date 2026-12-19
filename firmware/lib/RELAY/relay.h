@@ -29,10 +29,15 @@ extern relay_config_t relayConfig;
 
 void Relay_Init();
 void Relay_Update(uint32_t now);
+// True when the red LED pad is a relay output and the link LED must leave it alone.
+bool Relay_OwnsRedLed();
+bool Relay_OwnsButton();
 
 #else
 
 static inline void Relay_Init() {}
 static inline void Relay_Update(uint32_t now) {}
+static inline bool Relay_OwnsRedLed() { return false; }
+static inline bool Relay_OwnsButton() { return false; }
 
 #endif

@@ -344,8 +344,9 @@ class LinkPage(ctk.CTkScrollableFrame):
         ctk.CTkSwitch(head, text="", variable=self.tp_var,
                       progress_color=theme.ACCENT).pack(side="right")
         muted(tp, "До 6 позиций, мВт на позицию; число позиций = значения до "
-                  "первого нуля. Отрицательное = динамическая мощность с потолком "
-                  "(включите Dynamic Power в LUA; для фиксированных — выключите).",
+                  "первого нуля. Отрицательное включает динамику с этим потолком, "
+                  "положительное — фиксированный уровень. У внутреннего модуля "
+                  "TX12 потолок железа 250 мВт.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         tgrid = ctk.CTkFrame(tp, fg_color="transparent")
         tgrid.pack(fill="x", padx=theme.PAD, pady=theme.PAD)
@@ -557,7 +558,7 @@ class ProfilesPage(ctk.CTkScrollableFrame):
                   "разрыва. Рекомендуемый пакетрейт: 500 Hz / F1000.",
          {"autotune_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по AUX7, разрыв "
+        ("Дальность", "Полный пул 2400–2480 МГц, AUTO_TUNE по каналу CH7, разрыв "
                       "только через 30 с тишины. Рекомендуемый пакетрейт: "
                       "100 Hz Full, телеметрия 1:16.",
          {"autotune_enabled": True, "autotune_channel": 7,

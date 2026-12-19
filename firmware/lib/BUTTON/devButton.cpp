@@ -5,6 +5,7 @@
 #include "config.h"
 #include "helpers.h"
 #include "handset.h"
+#include "relay.h"
 
 static Button button1;
 static Button button2;
@@ -101,7 +102,7 @@ static int event()
 static int timeout()
 {
     int timeout = DURATION_NEVER;
-    if (GPIO_PIN_BUTTON != UNDEF_PIN)
+    if (GPIO_PIN_BUTTON != UNDEF_PIN && !Relay_OwnsButton())
     {
         timeout = button1.update();
     }

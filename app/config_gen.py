@@ -5,6 +5,7 @@ super_defines.txt обрабатывается после user_defines.txt и в
 """
 
 import os
+import re
 
 SUPER_DEFINES_NAME = "super_defines.txt"
 
@@ -24,8 +25,8 @@ def validate(cfg):
     if not phrase:
         errors.append("Не задана фраза биндинга (возьмите ключ из хранилища)")
     callsign = cfg.get("callsign", "").strip()
-    if callsign and (len(callsign) > 16 or not callsign.isascii()):
-        errors.append("Позывной: до 16 латинских символов")
+    if callsign and not re.fullmatch(r"[A-Za-z0-9_-]{1,16}", callsign):
+        errors.append("Позывной: до 16 символов, латиница, цифры, _ и -")
     if cfg.get("autotune_enabled"):
         ch = int(cfg.get("autotune_channel", 7))
         if not 0 <= ch <= 32:

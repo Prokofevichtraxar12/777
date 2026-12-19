@@ -51,8 +51,8 @@
 
 ### DISCONNECT (link-drop timeout, MILELRS-style) ###
 # -DDISCONNECT_TIMEOUT_SEC=30 drops the link after N seconds without any valid
-# packet (stock firmware uses a per-rate timeout of a few hundred ms, which
-# makes failsafe trigger almost instantly). 0 = never drop on silence.
+# packet. Stock firmware uses the per-rate DisconnectTimeoutMs, about 2.5–4 s
+# on 2.4 GHz. 0 = never drop on silence.
 #-DDISCONNECT_TIMEOUT_SEC=30
 
 ### RELAY (AUX-driven LED/button outputs, MILELRS-style) ###

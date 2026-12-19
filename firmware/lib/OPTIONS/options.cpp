@@ -1,5 +1,6 @@
 #include "options.h"
 
+#include <string.h>
 #include "logging.h"
 
 #define QUOTE(arg) #arg
@@ -113,9 +114,27 @@ void saveOptions(Stream &stream, bool customised)
     doc["customised"] = customised;
     doc["flash-discriminator"] = firmwareOptions.flash_discriminator;
 
-    serializeJson(doc, stream);
+    // The web UI reads builtinOptions, so that copy stays the real UID.
     builtinOptions.clear();
     serializeJson(doc, builtinOptions);
+    // options_LoadFromFlashOrFile refreshes the web copy by passing builtinOptions
+    // itself. A different stream is the LittleFS file: store the UID XOR'd.
+    if (&stream != static_cast<Stream *>(&builtinOptions))
+    {
+#if defined(UID_OBF_SALT)
+        if (firmwareOptions.hasUID)
+        {
+            uint8_t storedUid[sizeof(firmwareOptions.uid)];
+            memcpy(storedUid, firmwareOptions.uid, sizeof(storedUid));
+            deobfuscateUid(storedUid);
+            JsonArray uid = doc["uid"].to<JsonArray>();
+            uid.clear();
+            copyArray(storedUid, sizeof(storedUid), uid);
+            doc["uid-obf"] = true;
+        }
+#endif
+        serializeJson(doc, stream);
+    }
 }
 
 void saveOptions()

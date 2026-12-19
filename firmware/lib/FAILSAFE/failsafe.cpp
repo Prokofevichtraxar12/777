@@ -11,7 +11,7 @@
 #if defined(TARGET_RX)
 
 extern uint32_t LastValidPacket; // rx_main.cpp, updated from ISR
-extern void crsfRCFrameAvailable();
+extern void crsfMarkRCFrame();
 
 failsafe_config_t failsafeConfig;
 
@@ -55,13 +55,11 @@ void Failsafe_Init()
 
 typedef enum { fsPosLow, fsPosMid, fsPosHigh } fsPos_e;
 
-static fsPos_e controlPosition()
+static fsPos_e lastPos = fsPosLow;
+static bool snapshotValid = false;
+
+static fsPos_e ICACHE_RAM_ATTR positionOf(uint32_t val)
 {
-    if (failsafeConfig.channel == 0 || failsafeConfig.channel > 16)
-    {
-        return fsPosLow;
-    }
-    const uint32_t val = snapshot[failsafeConfig.channel - 1];
     if (val < 592)  // ~1250us
     {
         return fsPosLow;
@@ -73,7 +71,21 @@ static fsPos_e controlPosition()
     return fsPosMid;
 }
 
-static uint32_t overrideValue(int16_t v, uint32_t baseCrsf)
+// Channel above 16 means "always the normal mode" (MILELRS 3.62+).
+static fsPos_e ICACHE_RAM_ATTR controlPosition()
+{
+    if (failsafeConfig.channel == 0)
+    {
+        return fsPosLow;
+    }
+    if (failsafeConfig.channel > 16)
+    {
+        return fsPosMid;
+    }
+    return positionOf(ChannelData[failsafeConfig.channel - 1]);
+}
+
+static uint32_t ICACHE_RAM_ATTR overrideValue(int16_t v, uint32_t baseCrsf)
 {
     int32_t us;
     if (v >= 988 && v <= 2012)
@@ -90,7 +102,7 @@ static uint32_t overrideValue(int16_t v, uint32_t baseCrsf)
                 CRSF_CHANNEL_VALUE_STD_MIN, CRSF_CHANNEL_VALUE_STD_MAX);
 }
 
-static void applyOverrides()
+static void ICACHE_RAM_ATTR applyOverrides()
 {
     for (int i = 0; i < FAILSAFE_MAX_OVERRIDES; i++)
     {
@@ -110,54 +122,59 @@ static void injectFrame(uint32_t now)
         return;
     }
     lastInjectMs = now;
-    crsfRCFrameAvailable();
+    crsfMarkRCFrame();
+}
+
+void ICACHE_RAM_ATTR Failsafe_BeforeSend(uint32_t now)
+{
+    // ChannelData has just been unpacked from a live packet.
+    if (failsafeConfig.channel == 0 || connectionState != connected)
+    {
+        return;
+    }
+    memcpy(snapshot, ChannelData, sizeof(snapshot));
+    snapshotValid = true;
+    lastPos = controlPosition();
+    lossStartMs = now;
+    holding = false;
+    if (lastPos == fsPosHigh)
+    {
+        // Bench test: this frame already carries stage 2.
+        holding = true;
+        applyOverrides();
+    }
 }
 
 void Failsafe_Update(uint32_t now)
 {
-    if (failsafeConfig.channel == 0)
-    {
-        return;
-    }
-
     const uint32_t localLastValidPacket = LastValidPacket; // ISR-updated
     const bool linkAlive = (connectionState == connected)
         && ((int32_t)(now - localLastValidPacket) < (int32_t)FAILSAFE_HOLD_START_MS);
-
     if (linkAlive)
     {
-        memcpy(snapshot, ChannelData, sizeof(snapshot));
-        holding = false;
-        if (controlPosition() == fsPosHigh)
-        {
-            // Bench test: force stage 2 values onto the live stream
-            applyOverrides();
-        }
-        return;
+        return; // Failsafe_BeforeSend owns the live frames
     }
 
-    const fsPos_e pos = controlPosition();
-    if (pos == fsPosLow)
+    // BeforeSend writes the snapshot from the packet ISR.
+    noInterrupts();
+    if (failsafeConfig.channel == 0 || !snapshotValid || lastPos == fsPosLow)
     {
-        holding = false; // failsafe disabled by the switch: stock behaviour
+        holding = false; // off, or never linked: stock "no pulses"
+        interrupts();
         return;
     }
-    if (pos == fsPosHigh)
-    {
-        lossStartMs = now; // forced: straight to stage 2
-    }
-    else if (!holding)
+    if (!holding)
     {
         holding = true;
         lossStartMs = now;
     }
-
-    // Stage 1: hold the snapshot. Stage 2: snapshot + overrides.
+    const bool stage2 = lastPos == fsPosHigh || now - lossStartMs >= failsafeConfig.delayMs;
     memcpy(ChannelData, snapshot, sizeof(snapshot));
-    if (pos == fsPosHigh || now - lossStartMs >= failsafeConfig.delayMs)
+    if (stage2)
     {
         applyOverrides();
     }
+    interrupts();
     injectFrame(now);
 }
 

@@ -90,7 +90,7 @@ class Runner:
         try:
             env = dict(os.environ, PYTHONIOENCODING="utf-8")
             self._proc = subprocess.Popen(
-                cmd, cwd=self.repo_root, env=env,
+                cmd, cwd=self.repo_root, env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1)
             for line in self._proc.stdout:

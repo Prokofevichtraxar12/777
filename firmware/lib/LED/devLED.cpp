@@ -1,6 +1,7 @@
 #include "targets.h"
 #include "common.h"
 #include "devLED.h"
+#include "relay.h"
 
 #if defined(TARGET_TX)
 #include "POWERMGNT.h"
@@ -21,6 +22,15 @@ static uint8_t _counter = 0;
 static bool hasRGBLeds = false;
 static bool hasGBLeds = false;
 
+static void writeRed(uint8_t level)
+{
+    if (Relay_OwnsRedLed() || GPIO_PIN_LED_RED == UNDEF_PIN)
+    {
+        return;
+    }
+    digitalWrite(GPIO_PIN_LED_RED, level);
+}
+
 static uint16_t updateLED()
 {
     if (_pin == UNDEF_PIN)
@@ -40,6 +50,10 @@ static uint16_t updateLED()
 
 static uint16_t flashLED(int8_t pin, uint8_t pin_inverted, const uint8_t durations[], uint8_t count)
 {
+    if (pin == GPIO_PIN_LED_RED && Relay_OwnsRedLed())
+    {
+        return DURATION_NEVER;
+    }
     _counter = 0;
     _pin = pin;
     _pin_inverted = pin_inverted;
@@ -66,14 +80,14 @@ static bool initialize()
     if (GPIO_PIN_LED_RED != UNDEF_PIN)
     {
         pinMode(GPIO_PIN_LED_RED, OUTPUT);
-        digitalWrite(GPIO_PIN_LED_RED, LOW ^ GPIO_LED_RED_INVERTED);
+        writeRed( LOW ^ GPIO_LED_RED_INVERTED);
         hasLED = true;
     }
     if (GPIO_PIN_LED_BLUE != UNDEF_PIN && GPIO_PIN_LED_GREEN != UNDEF_PIN && GPIO_PIN_LED_RED != UNDEF_PIN)
     {
         hasRGBLeds = true;
         digitalWrite(GPIO_PIN_LED_GREEN, LOW);
-        digitalWrite(GPIO_PIN_LED_RED, HIGH);
+        writeRed( HIGH);
         digitalWrite(GPIO_PIN_LED_BLUE, LOW);
     }
     else if (GPIO_PIN_LED_BLUE != UNDEF_PIN && GPIO_PIN_LED_GREEN != UNDEF_PIN && GPIO_PIN_LED_RED == UNDEF_PIN)
@@ -132,7 +146,7 @@ static int event()
         if (hasRGBLeds)
         {
             digitalWrite(GPIO_PIN_LED_GREEN, HIGH);
-            digitalWrite(GPIO_PIN_LED_RED, LOW);
+            writeRed( LOW);
             digitalWrite(GPIO_PIN_LED_BLUE, LOW);
         }
         else if (GPIO_PIN_LED_GREEN != UNDEF_PIN)
@@ -147,7 +161,7 @@ static int event()
             }
             else if (!hasRGBLeds)
             {
-                digitalWrite(GPIO_PIN_LED_RED, HIGH ^ GPIO_LED_RED_INVERTED); // turn on led
+                writeRed( HIGH ^ GPIO_LED_RED_INVERTED); // turn on led
             }
         }
         return DURATION_NEVER;
@@ -161,7 +175,7 @@ static int event()
         else if (GPIO_PIN_LED_GREEN != UNDEF_PIN && GPIO_PIN_LED_RED != UNDEF_PIN)
         {
             digitalWrite(GPIO_PIN_LED_GREEN, LOW ^ GPIO_LED_GREEN_INVERTED);
-            digitalWrite(GPIO_PIN_LED_RED, LOW ^ GPIO_LED_RED_INVERTED);
+            writeRed( LOW ^ GPIO_LED_RED_INVERTED);
         }
         else if (GPIO_PIN_LED_RED != UNDEF_PIN)
         {
@@ -176,7 +190,7 @@ static int event()
         if (hasRGBLeds)
         {
             digitalWrite(GPIO_PIN_LED_GREEN, LOW);
-            digitalWrite(GPIO_PIN_LED_RED, LOW);
+            writeRed( LOW);
             return flashLED(GPIO_PIN_LED_BLUE, GPIO_LED_BLUE_INVERTED, LEDSEQ_WIFI_UPDATE, sizeof(LEDSEQ_WIFI_UPDATE));
         }
         else if (GPIO_PIN_LED_RED != UNDEF_PIN)

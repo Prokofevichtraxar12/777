@@ -2074,6 +2074,9 @@ void setup()
 #if defined(RELAY)
         Relay_Init();
 #endif
+#if defined(FAILSAFE)
+        Failsafe_Init();
+#endif
 
         setupRadio();
 
@@ -2196,6 +2199,9 @@ void loop()
 #endif
 #if defined(RELAY)
     Relay_Update(now);
+#endif
+#if defined(FAILSAFE)
+    Failsafe_Update(now);
 #endif
     debugRcvrLinkstats();
     debugRcvrSignalStats(now);

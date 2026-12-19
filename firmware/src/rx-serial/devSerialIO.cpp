@@ -7,6 +7,7 @@
 #include "config.h"
 #include "crsf_protocol.h"
 #include "device.h"
+#include "failsafe.h"
 
 #define NO_SERIALIO_INTERVAL 1000
 
@@ -36,12 +37,18 @@ static devserial_ctx_t serial0;
 static devserial_ctx_t serial1;
 #endif
 
-void ICACHE_RAM_ATTR crsfRCFrameAvailable()
+void ICACHE_RAM_ATTR crsfMarkRCFrame()
 {
     serial0.frameAvailable = true;
 #if defined(PLATFORM_ESP32)
     serial1.frameAvailable = true;
 #endif
+}
+
+void ICACHE_RAM_ATTR crsfRCFrameAvailable()
+{
+    Failsafe_BeforeSend(millis());
+    crsfMarkRCFrame();
 }
 
 void ICACHE_RAM_ATTR crsfRCFrameMissed()
