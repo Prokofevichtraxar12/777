@@ -1,4 +1,4 @@
-"""Small non-blocking MSP v1 reader for a Betaflight USB port."""
+"""Small non-blocking MSP v1 reader for a flight controller USB port."""
 
 from functools import reduce
 from operator import xor
@@ -51,7 +51,7 @@ class Reader:
         if data[:3] not in (b"$M>", b"$M!") or data[4] != self.pending:
             raise ValueError("Неожиданный ответ MSP.")
         offset, size = 5, data[3]
-        # Betaflight 2026 sends 30 × 10 bytes of adjustments. MSP v1
+        # The 2026 FC firmware sends 30 × 10 bytes of adjustments. MSP v1
         # Jumbo adds a little-endian length after the command, also XORed.
         if size == 255:
             if len(data) < 7:
@@ -84,7 +84,7 @@ class Reader:
             self.mask = (1 << payload.index(0)) | (1 << payload.index(27))
         elif command == STATUS:
             # MSP_STATUS has four unconditional mode bytes and, on newer
-            # Betaflight versions, an extension after the header at byte 15.
+            # FC firmware versions, an extension after the header at byte 15.
             extra = payload[15] & 15 if len(payload) >= 16 else 0
             flags = payload[6:10] + payload[16:16 + extra]
             if (len(payload) < 11 or len(flags) != 4 + extra or len(self.box_ids) > 8 * len(flags)

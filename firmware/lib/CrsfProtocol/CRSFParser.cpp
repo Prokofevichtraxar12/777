@@ -15,7 +15,7 @@ bool CRSFParser::processByte(CRSFConnector *origin, const uint8_t inputByte, con
 {
     switch(telemetry_state) {
         case TELEMETRY_IDLE:
-            // Telemetry from Betaflight/iNav starts with CRSF_SYNC_BYTE (CRSF_ADDRESS_FLIGHT_CONTROLLER)
+            // Telemetry from the flight controller starts with CRSF_SYNC_BYTE (CRSF_ADDRESS_FLIGHT_CONTROLLER)
             // from a TX module it will be addressed to CRSF_ADDRESS_RADIO_TRANSMITTER (RX used as a relay)
             // and things addressed to CRSF_ADDRESS_CRSF_RECEIVER I guess we should take too since that's us, but we'll just forward them
             if (inputByte == CRSF_SYNC_BYTE || inputByte == CRSF_ADDRESS_RADIO_TRANSMITTER || inputByte == CRSF_ADDRESS_CRSF_RECEIVER)

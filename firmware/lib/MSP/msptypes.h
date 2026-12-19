@@ -2,8 +2,8 @@
 
 #define MSP_ELRS_FUNC       0x4578 // ['E','x']
 
-#define MSP_VTX_CONFIG      88   //out message         Get vtx settings - betaflight
-#define MSP_SET_VTX_CONFIG  89   //in message          Set vtx settings - betaflight
+#define MSP_VTX_CONFIG      88   //out message         Get vtx settings - FC
+#define MSP_SET_VTX_CONFIG  89   //in message          Set vtx settings - FC
 
 #define MSP_VTXTABLE_BAND               137 //out message         vtxTable band/channel data
 #define MSP_SET_VTXTABLE_BAND           227 //in message          set vtxTable band/channel data (one band at a time)

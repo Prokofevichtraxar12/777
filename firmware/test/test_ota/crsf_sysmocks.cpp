@@ -1,7 +1,7 @@
 #include "crsf_sysmocks.h"
 #include "crsf_protocol.h"
 /**
- * Functions to replicate the CRSF conversion routines in OpenTX / Betaflight
+ * Functions to replicate the CRSF conversion routines in OpenTX / the FC
  **/
 extern "C" {
 
