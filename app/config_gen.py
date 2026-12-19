@@ -248,7 +248,15 @@ def write(repo_root, cfg):
 
 def atomic_write(path, text):
     """Never truncate the last saved configuration on an interrupted write."""
+    atomic_update(path, lambda: text)
+
+
+def atomic_update(path, render_update):
+    """Reject a stale read-modify-write if another instance published first."""
     previous = _revision(path)
+    text = render_update()
+    if text is None:
+        return
     with _staged(path, text) as tmp:
         if _revision(path) != previous:
             raise FileExistsError

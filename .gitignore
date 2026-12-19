@@ -5,7 +5,10 @@
 /de_tracker.config.local
 /de_tracker.config.module.json
 app/settings.json
+app/settings.json.saving/
 app/bench-cases.json
+app/bench-cases.json.saving/
+firmware/super_defines.txt.saving/
 app/vault.dat
 app/assets/
 app/build/

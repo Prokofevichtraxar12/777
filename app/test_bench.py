@@ -157,6 +157,21 @@ class BenchTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 box.replay()
 
+    def test_blackbox_preserves_an_intervening_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second = BlackBox(tmp), BlackBox(tmp)
+            read_cases = first._cases
+            a, b = [7, 1, 0, 0, 1], [8, 1, 0, 0, 1]
+
+            def read_and_interleave():
+                cases = read_cases()
+                second.record(b)
+                return cases
+
+            with patch.object(first, "_cases", side_effect=read_and_interleave):
+                first.record(a)
+            self.assertEqual(first.replay(), [b, a])
+
     @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
     def test_usb_wrong_switch_export_and_navigation_cleanup(self):
         import milstudio

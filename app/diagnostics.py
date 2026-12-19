@@ -2,12 +2,10 @@
 
 import hashlib
 import json
-import os
 from pathlib import Path
 import struct
-import tempfile
 
-from config_gen import BIND_RATES, RATES, fast_mask, radio_plan, render
+from config_gen import BIND_RATES, RATES, atomic_update, fast_mask, radio_plan, render
 from devices import RECEIVERS, TRANSMITTERS
 
 
@@ -242,17 +240,17 @@ class BlackBox:
         return cases
 
     def record(self, incident):
-        cases = self._cases()
-        if incident in cases:
-            return
-        cases.append(incident)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent)
+        def append():
+            cases = self._cases()
+            if incident not in cases:
+                return json.dumps([*cases[-99:], incident])
+
+        # Re-read once if another window finished recording an incident.
+        # A still-busy destination is reported by the caller, not overwritten.
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
-                json.dump(cases[-100:], out)
-            os.replace(tmp, self.path)
-        finally:
-            Path(tmp).unlink(missing_ok=True)
+            atomic_update(self.path, append)
+        except FileExistsError:
+            atomic_update(self.path, append)
 
     def replay(self):
         cases = self._cases()
