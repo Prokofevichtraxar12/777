@@ -137,6 +137,11 @@ static inline uint8_t FHSSmapChannel(uint8_t channel)
 static inline uint8_t FHSSgetCurrChannel()
 {
     const uint8_t index = FHSSptr;
+#if defined(CUSTOM_FREQ2)
+    // The two passes may assign the same logical channel to different
+    // bands. Look up by hop, not by logical channel or local packet count.
+    return FHSSchannelRemap[index];
+#else
     const uint8_t channel = FHSSsequence[index];
 #if defined(AUTO_TUNE)
     if (FHSSprobeActive && FHSSprobeSlot[index])
@@ -145,6 +150,7 @@ static inline uint8_t FHSSgetCurrChannel()
     }
 #endif
     return FHSSmapChannel(channel);
+#endif
 }
 
 // get the initial frequency, which is also the sync channel

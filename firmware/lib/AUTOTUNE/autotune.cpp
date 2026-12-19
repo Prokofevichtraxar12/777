@@ -10,6 +10,8 @@
 #include "logging.h"
 #if defined(TARGET_NATIVE)
 #include "SX1280_Regs.h"
+#elif defined(ZARNITSA_SLOW_LINK) && !defined(CUSTOM_FREQ2)
+#include "options.h"
 #endif
 
 autotune_config_t autoTuneConfig;
@@ -31,7 +33,7 @@ static bool confirmed;
 static uint8_t sendsLeft;
 
 #if defined(TARGET_RX)
-typedef enum { atModeOff, atModeAuto, atModeForced } atMode_e;
+typedef enum { atModeOff, atModeAuto, atModeForced, atModeUnset } atMode_e;
 static volatile atMode_e candidateMode;
 // Per-sub-band link quality, EMA of packet success in percent
 static volatile uint8_t sbLqEma[AUTOTUNE_SUBBANDS];
@@ -131,6 +133,50 @@ static void buildSubBandTable(uint16_t low = 0, uint16_t high = 0)
     }
 }
 
+#if defined(CUSTOM_FREQ2)
+// Single radio: one plan per position, indexed by the shared FHSS pointer.
+// Build once outside the ISR. Neither missed frames nor SYNC advance a
+// local band counter. Keep SYNC at its original frequency in every plan.
+static constexpr uint16_t secondBand[] = {CUSTOM_FREQ2};
+static constexpr unsigned bandChannel = secondBand[3] / 10;
+static uint8_t switchPlans[3][FHSS_SEQUENCE_LEN];
+
+static void buildSwitchPlans()
+{
+    uint8_t centres[2][FHSS_SEQUENCE_LEN];
+    unsigned count[2] = {};
+    for (unsigned i = 0; i < primaryBandCount / 2U; ++i)
+    {
+        const uint8_t ch = FHSSsequence[i];
+        if (ch == sync_channel || !inPool[ch])
+            continue;
+        const unsigned band = inBase[ch] ? 0 : 1;
+        centres[band][count[band]++] = ch;
+    }
+    unsigned n = 0;
+    for (unsigned i = 0; i < primaryBandCount; ++i)
+    {
+        if (FHSSsequence[i] == sync_channel || !count[0] || !count[1])
+        {
+            for (auto &plan : switchPlans)
+                plan[i] = FHSSsequence[i];
+            continue;
+        }
+        switchPlans[0][i] = centres[0][n % count[0]];
+        switchPlans[1][i] = centres[n & 1][(n / 2) % count[n & 1]];
+        switchPlans[2][i] = centres[1][n % count[1]];
+        ++n;
+    }
+}
+
+static void ICACHE_RAM_ATTR installMap(uint32_t mask)
+{
+    const unsigned plan = mask == AUTOTUNE_BASE ? 0 : mask == poolMask ? 1 : 2;
+    FHSSremapActive = FHSSprobeActive = false;
+    memcpy(FHSSchannelRemap, switchPlans[plan], primaryBandCount);
+    activeMask = mask;
+}
+#else
 static inline bool ICACHE_RAM_ATTR allowedChannel(uint32_t mask, unsigned ch)
 {
     if (mask == AUTOTUNE_BASE)
@@ -168,6 +214,7 @@ static void ICACHE_RAM_ATTR installMap(uint32_t mask)
     }
     activeMask = mask;
 }
+#endif
 
 static uint32_t ICACHE_RAM_ATTR packetMask(const OTA_AutoTune_s &pkt)
 {
@@ -208,7 +255,7 @@ void ICACHE_RAM_ATTR AutoTune_MaybeApply(uint8_t nonce)
     {
         activeVersion = pending.version;
         const uint32_t mask = packetMask(pending);
-#if defined(TARGET_RX)
+#if defined(TARGET_RX) && !defined(CUSTOM_FREQ2)
         // Require fresh probe samples before restoring an excluded band.
         // Preserve the LQ history of working bands and the low EMA of misses.
         const uint32_t added = (activeMask & AUTOTUNE_BASE) ? 0 : mask & ~activeMask & poolMask;
@@ -263,13 +310,42 @@ void AutoTune_Init()
     parseConfig();
 #if defined(CUSTOM_FREQ)
     constexpr uint16_t base[] = {CUSTOM_FREQ};
-    buildSubBandTable(base[0], base[1]);
 #else
-    buildSubBandTable();
+    constexpr uint16_t base[] = {0, 0};
 #endif
-
+    uint16_t values[] = {autoTuneConfig.channel, autoTuneConfig.freqMin[0], autoTuneConfig.freqMax[0],
+                         autoTuneConfig.freqMin[1], autoTuneConfig.freqMax[1], base[0], base[1]};
+#if defined(ZARNITSA_SLOW_LINK) && !defined(TARGET_NATIVE) && !defined(CUSTOM_FREQ2)
+    if (ZarnitsaGetRadioOverride(values))
+    {
+        autoTuneConfig.channel = values[0];
+        autoTuneConfig.freqMin[0] = values[1];
+        autoTuneConfig.freqMax[0] = values[2];
+        autoTuneConfig.freqMin[1] = values[3];
+        autoTuneConfig.freqMax[1] = values[4];
+    }
+#endif
+    buildSubBandTable(values[5], values[6]);
+#if defined(ZARNITSA_SLOW_LINK)
+    // Reject a peer with a different effective grid/plan (including a
+    // one-sided Wi-Fi change) before accepting RC even on common SYNC hops.
+    uint16_t profile[] = {3, channelCount, values[0], values[1], values[2], values[3],
+                          values[4], values[5], values[6],
+#if defined(CUSTOM_FREQ2)
+                          secondBand[0], secondBand[1], secondBand[3]
+#else
+                          0, 0, 0
+#endif
+    };
+    OtaSetRadioProfile(profile, sizeof(profile));
+#endif
     activeVersion = 0;
+#if defined(CUSTOM_FREQ2)
+    buildSwitchPlans();
+    installMap(poolMask);
+#else
     installMap(autoTuneConfig.channel > 16 ? preferredPlan : AUTOTUNE_BASE);
+#endif
     AutoTune_ResetLink();
 #if defined(TARGET_RX)
     lastIssuedVersion = 0;
@@ -321,15 +397,24 @@ void ICACHE_RAM_ATTR AutoTune_RxNoise(int8_t dbm)
 
 static atMode_e ICACHE_RAM_ATTR currentMode()
 {
-    if (autoTuneConfig.channel == 0)
+#if defined(CUSTOM_FREQ2)
+    const unsigned channel = bandChannel ? bandChannel : 17;
+#else
+    const unsigned channel = autoTuneConfig.channel;
+#endif
+    if (channel == 0)
     {
         return atModeOff;
     }
-    if (autoTuneConfig.channel > 16)
+    if (channel > 16)
     {
         return atModeAuto;
     }
-    const uint32_t chValue = ChannelData[autoTuneConfig.channel - 1];
+    const uint32_t chValue = ChannelData[channel - 1];
+#if defined(CUSTOM_FREQ2)
+    if (chValue == CRSF_CHANNEL_VALUE_UNSET)
+        return atModeUnset;
+#endif
     if (chValue == CRSF_CHANNEL_VALUE_UNSET || chValue < 592)  // ~1250us
     {
         return atModeOff;
@@ -341,6 +426,7 @@ static atMode_e ICACHE_RAM_ATTR currentMode()
     return atModeAuto;
 }
 
+#if !defined(CUSTOM_FREQ2)
 static uint32_t computeAutoMask(uint32_t now)
 {
     uint32_t mask = activeMask;
@@ -440,6 +526,7 @@ static uint32_t computeAutoMask(uint32_t now)
     }
     return mask;
 }
+#endif
 
 void AutoTune_RxUpdate(uint32_t now)
 {
@@ -464,6 +551,12 @@ void AutoTune_RxUpdate(uint32_t now)
     lastEvalMs = now;
 
     uint32_t targetMask;
+#if defined(CUSTOM_FREQ2)
+    if (mode == atModeUnset)
+        return;
+    targetMask = mode == atModeOff ? AUTOTUNE_BASE :
+                 mode == atModeAuto ? poolMask : AUTOTUNE_BASE | poolMask;
+#else
     switch (mode)
     {
     case atModeForced:
@@ -476,6 +569,7 @@ void AutoTune_RxUpdate(uint32_t now)
         targetMask = AUTOTUNE_BASE;
         break;
     }
+#endif
 
     if (targetMask != activeMask)
         candidate = targetMask;
@@ -557,11 +651,17 @@ void ICACHE_RAM_ATTR AutoTune_TxReceive(const OTA_AutoTune_s *pkt)
     if (!autoTuneConfig.channel || InBindingMode || !FHSSusePrimaryFreqBand || FHSSuseDualBand ||
         (pkt->kind != AT_REPORT && pkt->kind != AT_PROPOSE) || lead == 0 || lead > 127)
         return;
+#if defined(CUSTOM_FREQ2)
+    if (pkt->blocked || (mask != poolMask && (!bandChannel ||
+        (mask != AUTOTUNE_BASE && mask != (AUTOTUNE_BASE | poolMask)))))
+        return;
+#else
     if (pkt->base && mask != AUTOTUNE_BASE && mask != preferredPlan)
         return;
     if (!pkt->base && (!(mask & syncBit) || (mask & ~poolMask) ||
         (mask != poolMask && __builtin_popcount(mask) < AUTOTUNE_MIN_SUBBANDS)))
         return;
+#endif
 
     // Four-bit versions wrap. A report with a different map still repairs a
     // missed switch; duplicate reports must not postpone its application.

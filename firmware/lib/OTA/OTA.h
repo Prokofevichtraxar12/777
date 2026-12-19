@@ -207,6 +207,9 @@ extern uint16_t OtaCrcInitializer;
 extern OtaSwitchMode_e OtaSwitchModeCurrent;
 
 void OtaUpdateCrcInitFromUid();
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+void OtaSetRadioProfile(uint16_t *profile, uint8_t bytes);
+#endif
 uint32_t OtaGetUidSeed();
 void OtaUpdateSerializers(OtaSwitchMode_e const mode, uint8_t packetSize);
 bool OtaUidIsBound(const uint8_t uid[UID_LEN]);

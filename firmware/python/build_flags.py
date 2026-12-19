@@ -11,6 +11,7 @@ import elrs_helpers
 build_flags = env.get('BUILD_FLAGS', [])
 radio_ranges = {}
 auto_channel = 0
+switch_code = fast_mask = 0
 json_flags = {}
 define = ""
 target_name = env.get('PIOENV', '').upper()
@@ -100,8 +101,22 @@ def process_json_flag(define):
         json_flags['lock-on-first-connection'] = True
 
 def check_radio_ranges():
+    if "CUSTOM_FREQ2" in radio_ranges:
+        if "-DZARNITSA_RATES" not in build_flags or auto_channel != 17 or "CUSTOM_FREQ" not in radio_ranges:
+            raise ValueError("CUSTOM_FREQ2 needs ZARNITSA_RATES, AUTO_TUNE=17 and CUSTOM_FREQ")
+        a, b = radio_ranges["CUSTOM_FREQ"][0], radio_ranges["CUSTOM_FREQ2"][0]
+        if max(a[0], b[0]) < min(a[1], b[1]):
+            raise ValueError("CUSTOM_FREQ and CUSTOM_FREQ2 must be disjoint")
+        # Reuse only the timed map exchange, never the adaptive pool.
+        if radio_ranges["AUTO_TUNE"] not in ([(2100, 2700), (0, 0)], [a, b]):
+            raise ValueError("CUSTOM_FREQ2: remove conflicting AUTO_TUNE ranges")
+        radio_ranges["AUTO_TUNE"] = [a, b]
+        build_flags[:] = [f for f in build_flags if not f.startswith("-DAUTO_TUNE=")]
+        build_flags.append("-DAUTO_TUNE=" + string_to_ascii(f"17,{a[0]},{a[1]},{b[0]},{b[1]}"))
     if "-DZARNITSA_RATES" not in build_flags:
         return
+    if auto_channel not in (0, 17) and not 6 <= auto_channel <= 12:
+        raise ValueError("AUTO_TUNE: use CH6..12, 0 or 17+")
     # Match zarnitsa_link.h in kHz. Preserve the finer grid for existing
     # narrow profiles; otherwise they could cover too few bins for AUTO_TUNE.
     selected = [pair for ranges in radio_ranges.values() for pair in ranges if pair != (0, 0)]
@@ -134,10 +149,12 @@ def check_radio_ranges():
     if bind and (len(bind) != 1 or not re.fullmatch(r"-DBINDING_RATE=(7|14|24|44|50)", bind[0])):
         raise ValueError("BINDING_RATE: expected one of 7,14,24,44,50 Hz")
     bind_hz = int(bind[0].split("=")[1]) if bind else 50
-    json_flags["zn-link"] = [2, channels, auto_channel, *first_band, *second_band, *custom, bind_hz, env.get("GIT_SHA")]
+    custom2 = radio_ranges.get("CUSTOM_FREQ2", [(0, 0)])[0]
+    json_flags["zn-link"] = [3, channels, auto_channel, *first_band, *second_band, *custom,
+                             bind_hz, *custom2, switch_code, fast_mask, env.get("GIT_SHA")]
 
 def process_build_flag(define):
-    global auto_channel
+    global auto_channel, switch_code, fast_mask
     if define.startswith("-D") or define.startswith("!-D"):
         # Only process_json_flag needs the phrase. Do not pass it or the
         # derived identifier to the compiler, build cache or console.
@@ -151,8 +168,28 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DHOME_WIFI_PASSWORD=" + string_to_ascii(parts.group(2))
-        if re.match(r"-D\s*CUSTOM_FREQ2\b", define):
-            raise ValueError("CUSTOM_FREQ2 is unsupported; AUTO_TUNE can pool two ranges, not switch radio modes")
+        if re.match(r"!?-D\s*CUSTOM_FREQ2\b", define):
+            build_flags[:] = [f for f in build_flags if not f.startswith("-DCUSTOM_FREQ2=")]
+            if define == "!-DCUSTOM_FREQ2":
+                radio_ranges.pop("CUSTOM_FREQ2", None)
+                switch_code = 0
+                return
+            parts = re.fullmatch(r'-DCUSTOM_FREQ2="([0-9]+),([0-9]+),0,(0|[6-9]0|1[0-2]0)"', define)
+            if not parts:
+                raise ValueError('CUSTOM_FREQ2: expected "min,max,0,code" (0 or CH6..12 × 10); single radio only')
+            low, high, switch_code = map(int, parts.groups())
+            radio_ranges["CUSTOM_FREQ2"] = [(low, high)]
+            define = f"-DCUSTOM_FREQ2={low},{high},0,{switch_code}"
+        if re.match(r"!?-D\s*ZN_FAST_MASK\b", define):
+            build_flags[:] = [f for f in build_flags if not f.startswith("-DZN_FAST_MASK=")]
+            if define == "!-DZN_FAST_MASK":
+                fast_mask = 0
+                return
+            parts = re.fullmatch(r'-DZN_FAST_MASK=([0-9]+)', define)
+            if not parts or int(parts[1]) > 127 or bin(int(parts[1])).count("1") > 4:
+                raise ValueError("ZN_FAST_MASK: at most four bits for CH6..12")
+            fast_mask = int(parts[1])
+            define = f"-DZN_FAST_MASK={fast_mask}"
         if define.startswith("-DBINDING_RATE="):
             build_flags[:] = [f for f in build_flags if not f.startswith("-DBINDING_RATE=")]
         if define == "!-DAUTO_TUNE" or define.startswith("-DAUTO_TUNE="):

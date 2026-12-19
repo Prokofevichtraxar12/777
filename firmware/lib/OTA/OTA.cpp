@@ -25,6 +25,21 @@ static Crc2Byte ota_crc;
 ValidatePacketCrc_t OtaValidatePacketCrc;
 GeneratePacketCrc_t OtaGeneratePacketCrc;
 
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+// Configuration consistency check, not authentication. Binding itself
+// uses OTA_VERSION_ID; restore the tag on exit along with the normal UID.
+static uint16_t radioProfileTag;
+void OtaSetRadioProfile(uint16_t *profile, uint8_t bytes)
+{
+    Crc2Byte crc{};
+    crc.init(14, ELRS_CRC14_POLY);
+    radioProfileTag = crc.calc(reinterpret_cast<uint8_t *>(profile), bytes, 0);
+    if (!radioProfileTag)
+        radioProfileTag = 1;
+    OtaUpdateCrcInitFromUid();
+}
+#endif
+
 void OtaUpdateCrcInitFromUid()
 {
 #if OTA_VERSION_ID > 15
@@ -36,6 +51,9 @@ void OtaUpdateCrcInitFromUid()
     // shift OTA_VERSION_ID to the high byte to leave room for
     // xor-ing in the nonce in the GenerateCRC and ValidateCRC function
     OtaCrcInitializer ^= (uint16_t)OTA_VERSION_ID << 8;
+#if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
+    OtaCrcInitializer ^= radioProfileTag;
+#endif
 }
 
 uint32_t OtaGetUidSeed()

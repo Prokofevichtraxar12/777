@@ -85,6 +85,79 @@ static void reset(uint8_t denom = 16, bool startInAuto = true)
     nowMs = AUTOTUNE_MIN_DWELL_MS;
 }
 
+#if defined(CUSTOM_FREQ2)
+static void checkBands(unsigned mode)
+{
+    assert(!FHSSprobeActive && !tx::FHSSprobeActive && rx::activeMask == tx::activeMask);
+    unsigned n = 0;
+    for (FHSSptr = 0; FHSSptr < primaryBandCount; ++FHSSptr)
+    {
+        const auto ch = FHSSgetCurrChannel();
+        assert(ch == tx::FHSSchannelRemap[FHSSptr]);
+        if (FHSSonSyncChannel())
+        {
+            assert(ch == sync_channel);
+            continue;
+        }
+        const unsigned band = mode == 1 ? (n & 1) : mode / 2;
+        assert(ch != sync_channel);
+        assert(rx::channelHz(ch) >= rx::autoTuneConfig.freqMin[band] * 1000000UL);
+        assert(rx::channelHz(ch) < rx::autoTuneConfig.freqMax[band] * 1000000UL);
+        ++n;
+    }
+    assert(n == 2 * (domain.freq_count - 1));
+    FHSSptr = primaryBandCount - 1;
+    assert(FHSSgetNextFreq() == FHSSgetInitialFreq());
+}
+
+int main()
+{
+    reset(4, false);
+    checkBands(1);
+    ChannelData[6] = CRSF_CHANNEL_VALUE_UNSET;
+    rx::AutoTune_RxUpdate(nowMs);
+    assert(!rx::candidate);
+    OTA_AutoTune_s pkt{};
+    rx::fillPacket(pkt, rx::poolMask & ~1U, AT_PROPOSE, 1, 24);
+    tx::AutoTune_TxReceive(&pkt);
+    assert(!tx::AutoTune_TxPending());
+    for (unsigned mode : {0, 2, 1})
+    {
+        ChannelData[6] = mode == 0 ? CRSF_CHANNEL_VALUE_1000 :
+                         mode == 2 ? CRSF_CHANNEL_VALUE_2000 : CRSF_CHANNEL_VALUE_MID;
+        nowMs += AUTOTUNE_MIN_DWELL_MS;
+        OtaNonce = 248;
+        rx::AutoTune_RxUpdate(nowMs);
+        if (!rx::bandChannel)
+        {
+            assert(!rx::candidate);
+            checkBands(1);
+            continue;
+        }
+        assert(rx::candidate);
+        assert(!rx::AutoTune_RxGetTelemetry(&pkt));
+        assert(rx::AutoTune_RxGetTelemetry(&pkt) && pkt.kind == AT_PROPOSE && !pkt.blocked);
+        tx::AutoTune_TxReceive(&pkt);
+        ++OtaNonce;
+        assert(tx::AutoTune_TxGetConfirmation(&pkt));
+        tx::AutoTune_TxConfirmationSent();
+        rx::AutoTune_RxConfirm(&pkt);
+        rx::AutoTune_MaybeApply(14);
+        tx::AutoTune_MaybeApply(14);
+        assert(tx::AutoTune_TxPending());
+        rx::AutoTune_MaybeApply(16);
+        tx::AutoTune_MaybeApply(16);
+        checkBands(mode);
+    }
+    ChannelData[6] = CRSF_CHANNEL_VALUE_2000;
+    nowMs += AUTOTUNE_MIN_DWELL_MS;
+    ExpressLRS_currTlmDenom = 32;
+    rx::AutoTune_RxUpdate(nowMs);
+    assert(!rx::candidate);
+    checkBands(1);
+    puts("CUSTOM_FREQ2: alternating, locks, SYNC, telemetry and wrap passed");
+}
+#else
 static void sample(uint8_t channel, bool good, bool telemetry = false)
 {
     FHSSsequence[0] = channel;
@@ -872,6 +945,19 @@ static void testReportAndReset()
 static void testCrc()
 {
     reset();
+#if defined(ZARNITSA_SLOW_LINK)
+    OtaUpdateSerializers(smWideOr8ch, OTA4_PACKET_SIZE);
+    OTA_Packet_s sync{};
+    sync.std.type = PACKET_TYPE_SYNC;
+    OtaGeneratePacketCrc(&sync);
+    uint16_t different[] = {3, 96, 17, 2300, 2410, 0, 0, 0, 0, 0, 0, 0};
+    OtaSetRadioProfile(different, sizeof(different));
+    auto mismatched = sync;
+    assert(!OtaValidatePacketCrc(&mismatched));
+    rx::AutoTune_Init();
+    OtaUpdateCrcInitFromUid();
+    assert(OtaValidatePacketCrc(&sync));
+#endif
     for (auto size : {OTA4_PACKET_SIZE, OTA8_PACKET_SIZE})
     {
         OtaUpdateSerializers(smWideOr8ch, size);
@@ -909,3 +995,4 @@ int main()
     testCrc();
     puts("AUTO_TUNE: 64 loss scenarios, FHSS, link reset and both OTA sizes passed");
 }
+#endif
