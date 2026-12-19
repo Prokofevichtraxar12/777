@@ -320,7 +320,8 @@ class LinkPage(ctk.CTkScrollableFrame):
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
         muted(guard, "После подключения RX в меню Lua: Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11) "
-                     "или 7 Гц (SF12). При ARM выбор заблокирован. Rate: wait RX — ожидание подтверждения "
+                     "или 7 Гц (SF12). При ARM выбор заблокирован. Wait session — дождитесь сеанса "
+                     "и повторите выбор. Rate: wait RX — ожидание подтверждения "
                      "приёмника, не контроллера. Rate unchanged — скорость не изменилась, проверьте DISARM "
                      "и телеметрию. Check RC input — проверьте каналы пульта. До ARM дождитесь повторной "
                      "синхронизации и проверьте каналы на контроллере. На 7 Гц при 1:4 телеметрия и SYNC "
@@ -328,7 +329,7 @@ class LinkPage(ctk.CTkScrollableFrame):
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
         row = ctk.CTkFrame(guard, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=6)
-        muted(row, "Скорость привязки TX и RX, Гц (только Bind)").pack(side="left")
+        muted(row, "Скорость привязки TX и RX, Гц (Restore Pair)").pack(side="left")
         self.bind_rate = ctk.CTkOptionMenu(row, values=[str(hz) for hz in BIND_RATES],
                                            width=100, fg_color=theme.BG_INPUT, text_color=theme.TEXT,
                                            button_color=theme.ACCENT_DIM)
