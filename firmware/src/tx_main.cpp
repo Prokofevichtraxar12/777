@@ -508,6 +508,9 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   // InitialFreq has been set, so lets also reset the FHSS Idx and Nonce.
   FHSSsetCurrIndex(0);
   OtaNonce = 0;
+#if defined(AUTO_TUNE)
+  AutoTune_ResetPending();
+#endif
 
   OtaUpdateSerializers(newSwitchMode, ModParams->PayloadLength);
   DataUlSender.setMaxPackageIndex(ELRS_MSP_MAX_PACKAGES);
@@ -549,6 +552,9 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   // ESP requires word aligned buffer
   WORD_ALIGNED_ATTR OTA_Packet_s otaPkt = {0};
   static uint8_t syncSlot;
+#if defined(AUTO_TUNE)
+  static bool sendAutoTuneState;
+#endif
 
   const bool isTlmDisarmed = config.GetTlm() == TLM_RATIO_DISARMED;
   uint32_t SyncInterval = (connectionState == connected && !isTlmDisarmed) ? ExpressLRS_currAirRate_RFperfParams->SyncPktIntervalConnected : ExpressLRS_currAirRate_RFperfParams->SyncPktIntervalDisconnected;
@@ -572,7 +578,20 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     otaPkt.std.type = PACKET_TYPE_SYNC;
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
     syncSlot = (syncSlot + 1) % (ExpressLRS_currAirRate_Modparams->FHSShopInterval * 2);
+#if defined(AUTO_TUNE)
+    // A receiver rejoining on the fixed sync hop may have lost the active map.
+    sendAutoTuneState = true;
+#endif
   }
+#if defined(AUTO_TUNE)
+  else if (!InBindingMode && AutoTune_TxGetReply(
+             OtaIsFullRes ? &otaPkt.full.autotune.autotune : &otaPkt.std.autotune,
+             sendAutoTuneState))
+  {
+    otaPkt.std.type = PACKET_TYPE_AUTOTUNE_REPLY;
+    sendAutoTuneState = false;
+  }
+#endif
   else
   {
     if (firmwareOptions.is_airport)

@@ -32,18 +32,20 @@
 
 -DLOCK_ON_FIRST_CONNECTION
 
-### AUTO_TUNE (automatic control-frequency selection, MILELRS-style) ###
+### AUTO_TUNE (RX-driven control-frequency selection) ###
 # Format: -DAUTO_TUNE="ch,f1min,f1max,f2min,f2max" (frequencies in MHz)
 #   ch      - absolute channel CH1..CH16 (AUXn = CH(n+4)) selecting the mode:
-#             low = AUTO_TUNE off (pool only), mid = auto (quality-driven),
-#             high = forced (widest domain); 0 = feature off, >16 = always auto
+#             low = base grid, mid = automatic, high = full configured pool;
+#             0 = feature off, >16 = always auto
 #   f1min/f1max - primary sub-band (MHz), f2min/f2max - secondary sub-band
 #             (0,0 disables the secondary sub-band)
-# The 2.4GHz ISM band is split into 24 sub-bands; the RX measures per-sub-band
-# link quality and sends an exclusion mask to the TX over the telemetry link.
-# Both TX and RX must be built with the SAME AUTO_TUNE value.
+# Bounds filter the existing FHSS grid, not modem bandwidth. The fixed sync
+# hop is retained. Build BOTH ends with identical flags and firmware version.
+# Use telemetry 1:16 or more often. See lib/AUTOTUNE/README.md.
 # Example below: CH7 (=AUX3), full 2400-2480 MHz pool, no secondary sub-band.
 -DAUTO_TUNE="7,2400,2480,0,0"
+# Optional base range in MHz (min,max,0). Omit for stock FHSS.
+#-DCUSTOM_FREQ="2410,2460,0"
 
 # Forbid changing the packet rate from the handset while the craft is armed.
 # The operator picks the rate on the bench before arming.

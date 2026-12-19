@@ -56,6 +56,10 @@ extern const fhss_config_t *FHSSconfigDualBand;
 // so TX and RX always compute identical mappings. Primary band only.
 extern bool FHSSremapActive;
 extern uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
+#if defined(AUTO_TUNE)
+extern bool FHSSprobeActive;
+extern bool FHSSprobeSlot[FHSS_SEQUENCE_LEN];
+#endif
 
 // version/domain string
 extern char version_domain[];
@@ -128,6 +132,21 @@ static inline uint8_t FHSSmapChannel(uint8_t channel)
     return channel;
 }
 
+// Probe slots are selected from the shared seeded sequence, not a local timer.
+// RX quality accounting and both radios must resolve the exact same channel.
+static inline uint8_t FHSSgetCurrChannel()
+{
+    const uint8_t index = FHSSptr;
+    const uint8_t channel = FHSSsequence[index];
+#if defined(AUTO_TUNE)
+    if (FHSSprobeActive && FHSSprobeSlot[index])
+    {
+        return channel;
+    }
+#endif
+    return FHSSmapChannel(channel);
+}
+
 // get the initial frequency, which is also the sync channel
 static inline uint32_t FHSSgetInitialFreq()
 {
@@ -175,7 +194,7 @@ static inline uint32_t FHSSgetNextFreq()
 
     if (FHSSusePrimaryFreqBand)
     {
-        return FHSSconfig->freq_start + (freq_spread * FHSSmapChannel(FHSSsequence[FHSSptr]) / FREQ_SPREAD_SCALE) - FreqCorrection;
+        return FHSSconfig->freq_start + (freq_spread * FHSSgetCurrChannel() / FREQ_SPREAD_SCALE) - FreqCorrection;
     }
     else
     {

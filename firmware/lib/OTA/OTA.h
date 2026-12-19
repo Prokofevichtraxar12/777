@@ -20,6 +20,7 @@
 // Uplink only header types
 #define PACKET_TYPE_RCDATA      0b00
 #define PACKET_TYPE_SYNC        0b10
+#define PACKET_TYPE_AUTOTUNE_REPLY 0b11
 // Downlink only header types
 #define PACKET_TYPE_LINKSTATS   0b00
 #define PACKET_TYPE_AUTOTUNE    0b10
@@ -54,15 +55,15 @@ typedef struct {
     uint8_t raw[5]; // 4x 10-bit channels, see PackUInt11ToChannels4x10 for encoding
 } PACKED OTA_Channels_4x10;
 
-// PACKET_TYPE_AUTOTUNE downlink payload (RX -> TX).
-// Carries the AUTO_TUNE sub-band mask the link must switch to.
-// mask bit i = sub-band i allowed (0 = jammed/blocked).
+// RX proposal, TX echo or TX state after SYNC. Zero mask = base grid.
 typedef struct {
-    uint8_t version:4,      // mask version, incremented on every mask change
-            reserved:4;
+    uint8_t version:4,
+            preferred:1,   // restrict normal hops to the base/pool intersection
+            snapshot:1,    // active state, not a scheduled switch
+            format:2;
     uint8_t applyNonce;     // OtaNonce value at which both sides install the new map
     uint8_t mask[3];        // 24 sub-bands, LSB = sub-band 0
-    uint8_t free[1];
+    uint8_t blocked;
 } PACKED OTA_AutoTune_s;
 
 typedef struct {

@@ -169,6 +169,9 @@ bool doStartTimer = false;
 ///////////////////////////////////////////////
 
 static bool alreadyTLMresp = false;
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+static bool lastPacketWasTelemetry = false;
+#endif
 
 //////////////////////////////////////////////////////////////
 
@@ -484,7 +487,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
 
 #if defined(AUTO_TUNE)
     OTA_AutoTune_s autoTunePkt;
-    if (AutoTune_RxGetTelemetry(&autoTunePkt))
+    if (!config.GetForceTlmOff() && AutoTune_RxGetTelemetry(&autoTunePkt))
     {
         // Send the AUTO_TUNE sub-band mask instead of a LinkStats packet;
         // the LINKSTATS/DATA rotation is left undisturbed for the next slot
@@ -805,8 +808,9 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     sendImmediateRC();
 
 #if defined(AUTO_TUNE)
-    // Account this slot against the sub-band it was received on
-    AutoTune_RxSlot(LQCalc.currentIsSet());
+    // Tick has already cleared alreadyTLMresp; don't sample our own downlink.
+    if (!lastPacketWasTelemetry)
+        AutoTune_RxSlot(LQCalc.currentIsSet());
 #endif
 
     OtaNonce++;
@@ -816,10 +820,11 @@ void ICACHE_RAM_ATTR HWtimerCallbackTock()
     updatePhaseLock();
 
     #if defined(DEBUG_RX_SCOREBOARD)
-    static bool lastPacketWasTelemetry = false;
     if (!LQCalc.currentIsSet() && !lastPacketWasTelemetry)
         DBGW(lastPacketCrcError ? '.' : '_');
     lastPacketCrcError = false;
+    #endif
+    #if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
     lastPacketWasTelemetry = tlmSent;
     #else
     UNUSED(tlmSent);
@@ -841,6 +846,9 @@ void LostConnection(bool resumeRx)
     LPF_Offset.init(0);
     LPF_OffsetDx.init(0);
     alreadyTLMresp = false;
+#if defined(AUTO_TUNE) || defined(DEBUG_RX_SCOREBOARD)
+    lastPacketWasTelemetry = false;
+#endif
     OtaResetChannelDataComplete();
 
     if (!InBindingMode)
@@ -1115,6 +1123,9 @@ static bool ICACHE_RAM_ATTR ProcessRfPacket_SYNC(uint32_t const now, OTA_Sync_s 
         //DBGLN("\r\n%ux%ux%u", OtaNonce, otaSync->nonce, otaSync->fhssIndex);
         FHSSsetCurrIndex(otaSync->fhssIndex);
         OtaNonce = otaSync->nonce;
+#if defined(AUTO_TUNE)
+        AutoTune_ResetPending();
+#endif
         TentativeConnection(now);
         // connectionHasModelMatch must come after TentativeConnection, which resets it
         connectionHasModelMatch = modelMatched;
@@ -1182,6 +1193,11 @@ bool ICACHE_RAM_ATTR ProcessRFPacket(SX12xxDriverCommon::rx_status const status)
     case PACKET_TYPE_DATA:
         ProcessRfPacket_DataUl(otaPktPtr);
         break;
+#if defined(AUTO_TUNE)
+    case PACKET_TYPE_AUTOTUNE_REPLY:
+        AutoTune_RxReceive(OtaIsFullRes ? &otaPktPtr->full.autotune.autotune : &otaPktPtr->std.autotune);
+        break;
+#endif
     default:
         break;
     }
@@ -1732,6 +1748,9 @@ static void ExitBindingMode()
 
     OtaUpdateCrcInitFromUid();
     FHSSrandomiseFHSSsequence(OtaGetUidSeed());
+#if defined(AUTO_TUNE)
+    AutoTune_Init();
+#endif
 
     webserverPreventAutoStart = true;
 

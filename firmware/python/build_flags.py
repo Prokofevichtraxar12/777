@@ -103,10 +103,30 @@ def process_build_flag(define):
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):
                 define = "-DHOME_WIFI_PASSWORD=" + string_to_ascii(parts.group(2))
-        if "AUTO_TUNE=" in define:
-            parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
-            if parts and parts.group(2):
-                define = "-DAUTO_TUNE=" + string_to_ascii(parts.group(2))
+        # The desktop profile overrides the example in user_defines.txt,
+        # including when the switch is off. Never emit two competing macros.
+        for name, size in (("AUTO_TUNE", 5), ("CUSTOM_FREQ", 3)):
+            prefix = "-D" + name + "="
+            if define == "!-D" + name or define.startswith(prefix):
+                build_flags[:] = [f for f in build_flags if not f.startswith(prefix)]
+                if define.startswith("!"):
+                    return
+                fields = dequote(define[len(prefix):]).split(",")
+                if len(fields) != size or not all(re.fullmatch(r"[0-9]+", f.strip()) for f in fields):
+                    raise ValueError("Invalid " + name)
+                values = list(map(int, fields))
+                def band_ok(lo, hi):
+                    return 0 < lo < hi <= 4294
+                if name == "AUTO_TUNE":
+                    ch, lo, hi, lo2, hi2 = values
+                    valid = ch <= 65535 and (band_ok(lo, hi) or not (ch or lo or hi)) and (
+                        band_ok(lo2, hi2) or not (lo2 or hi2))
+                else:
+                    lo, hi, reserved = values
+                    valid = band_ok(lo, hi) and reserved == 0
+                if not valid:
+                    raise ValueError("Invalid " + name + " range")
+                define = prefix + ",".join(map(str, values))
         if "RELAY=" in define:
             parts = re.search(r"(.*)=\w*\"(.*)\"$", define)
             if parts and parts.group(2):

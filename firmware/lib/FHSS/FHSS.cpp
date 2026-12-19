@@ -83,6 +83,10 @@ bool FHSSuseDualBand = false;
 // AUTO_TUNE channel remapping table (identity when inactive)
 bool FHSSremapActive = false;
 uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
+#if defined(AUTO_TUNE)
+bool FHSSprobeActive = false;
+bool FHSSprobeSlot[FHSS_SEQUENCE_LEN];
+#endif
 
 uint16_t primaryBandCount;
 uint16_t secondaryBandCount;
