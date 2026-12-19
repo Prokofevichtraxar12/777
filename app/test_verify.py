@@ -28,6 +28,7 @@ class FC:
         self.channels = [1500] * 3 + [1000] * 9
         self.buffer = bytearray()
         self.commands = []
+        self.box_ids = bytes((1, 0, 27, 13))
         self.profile = self.flags = 0
         self.active_modes = ()
         self.closed = False
@@ -37,7 +38,7 @@ class FC:
         if (command not in (1, 2, 3, 34, 52, 64, 101, 105, 119, 238)
                 or packet != b"$M<\0" + bytes((command, command))):
             raise AssertionError("Unexpected MSP request")
-        data = {BOXIDS: bytes((1, 0, 27)), STATUS: struct.pack("<6xIB5x", self.flags, self.profile),
+        data = {BOXIDS: self.box_ids, STATUS: struct.pack("<6xIB5x", self.flags, self.profile),
                 RC: struct.pack("<12H", *self.channels), **self.info}[command]
         self.commands.append(command)
         length = len(data or b"")
@@ -123,6 +124,43 @@ class VerifyTests(unittest.TestCase):
         findings = analyze(port, dict(autotune_channel=7, dual_enabled=True), 9)
         self.assertIn("CUSTOM_FREQ2", " ".join(findings["conflicts"]))
 
+    def test_mode_links_use_permanent_ids_even_without_an_aux_range(self):
+        port = FC()
+        # Third row is link-only: BEEPER follows ANGLE, even when neither
+        # mode is set in STATUS. A zero link on the other rows means none.
+        port.info[MODE_RANGES] = port.info[MODE_RANGES][:8] + bytes((13, 0, 0, 0))
+        extra = bytes((3, 0, 0, 0, 1, 0, 0, 13, 0, 1))
+        port.info[MODE_RANGES_EXTRA] = extra
+        audit = analyze(port, {}, 7)
+        self.assertEqual(audit["links"], ["BEEPER ← ANGLE"])
+        self.assertFalse(audit["unknown"] + audit["conflicts"])
+        for ids in (None, bytes((0, 27, 13)), bytes((1, 0, 27))):
+            with self.subTest(box_ids=ids), patch.object(port, "box_ids", ids):
+                self.assertTrue(analyze(port, {}, 7)["unknown"])
+        # An unknown permanent ID can't be resolved even if the FC lists it.
+        port.box_ids += b"\xff"
+        for invalid in (None, extra[:-1], extra[:-1] + b"\xff",
+                        bytes((3, 0, 0, 0, 1, 0, 255, 13, 0, 0))):
+            with self.subTest(extra=invalid), patch.dict(port.info, {MODE_RANGES_EXTRA: invalid}):
+                audit = analyze(port, {}, 7)
+                self.assertTrue(audit["unknown"])
+                self.assertFalse(audit["candidates"])
+        port.info[MODE_RANGES] = port.info[MODE_RANGES][:8] + bytes((255, 0, 0, 0))
+        port.info[MODE_RANGES_EXTRA] = extra[:7] + bytes((255, 0, 1))
+        self.assertTrue(analyze(port, {}, 7)["unknown"])
+
+    def test_tx_only_power_switch_does_not_block_unrelated_aux(self):
+        port = FC()
+        for ch in range(13, 17):
+            cfg = dict(txpower_enabled=True, txpower_channel=ch, txpower_p1=25, txpower_p2=100)
+            with self.subTest(channel=ch):
+                audit = analyze(port, cfg, 7)
+                self.assertEqual(audit["assignments"], {ch: ["TX_POWER"]})
+                self.assertFalse(audit["unknown"] + audit["conflicts"])
+                self.assertIn(7, audit["candidates"])
+        self.assertTrue(analyze(port, dict(cfg, txpower_channel=7), 7)["conflicts"])
+        self.assertTrue(analyze(port, dict(relay_enabled=True, relay_led_channel=13), 7)["conflicts"])
+
     def test_unreachable_mode_depends_on_selected_codec(self):
         port = FC()
         modes = bytearray(port.info[MODE_RANGES])
@@ -170,7 +208,7 @@ class VerifyTests(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("DISPLAY") or os.name == "nt", "requires Tk display")
 class VerifyPageTests(unittest.TestCase):
-    def test_actions_report_invalidation_and_lab(self):
+    def _bench(self):
         import milstudio
 
         test_dir = self.enterContext(tempfile.TemporaryDirectory())
@@ -189,6 +227,31 @@ class VerifyPageTests(unittest.TestCase):
         page = app.pages["bench"]
         app.cfg.update(callsign="PRIVATE", binding_label="SECRET")
         clock = self.enterContext(patch("bench_page.time.monotonic_ns", return_value=0))
+        return app, page, serial, clock
+
+    def test_preflight_position_change_cannot_start_a_hold(self):
+        _, page, serial, clock = self._bench()
+        for after_samples, initial, moved in ((1, 1200, 1400), (2, 1600, 1800)):
+            with self.subTest(after_samples=after_samples):
+                port = serial.return_value = FC()
+                port.channels[6] = initial
+                page.start_usb()
+                for _ in range(100):
+                    if not page.active or page.audit:
+                        break
+                    if page.run.samples == after_samples:
+                        port.channels[6] = moved
+                    clock.return_value += 8_000_000
+                    page.after_cancel(page.timer)
+                    page._tick()
+                self.assertTrue(port.closed)
+                self.assertIn("AUX изменился", page.message.cget("text"))
+                self.assertFalse(page.run.steps)
+                self.assertIsNone(page.run.held_since)
+                self.assertIsNone(page.report)
+
+    def test_actions_report_invalidation_and_lab(self):
+        app, page, serial, clock = self._bench()
 
         def complete(move=False):
             for _ in range(250):
@@ -218,11 +281,13 @@ class VerifyPageTests(unittest.TestCase):
         self.assertEqual(page.report["result"], "conflict")
         self.assertNotIn("Шаг", page.message.cget("text"))
         app.cfg["autotune_channel"] = 17
-        serial.return_value = FC()
-        serial.return_value.info[MODE_RANGES] = None
-        page.start_usb()
-        complete()
-        self.assertEqual(page.report["result"], "unknown")
+        for command, data in ((MODE_RANGES, None), (MODE_RANGES_EXTRA, bytes((3, 0, 0, 0, 1, 0, 255, 0, 0, 0)))):
+            serial.return_value = FC()
+            serial.return_value.info[command] = data
+            page.start_usb()
+            complete()
+            self.assertEqual(page.report["result"], "unknown")
+            self.assertNotIn("Шаг", page.message.cget("text"))
         serial.return_value = FC()
         page.start_usb()
         app.cfg.update(snapshot=True)

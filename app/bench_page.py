@@ -13,7 +13,7 @@ import theme
 from bench_msp import Reader
 from config_gen import RATES, switch_assignments
 from devices import DEVICES
-from diagnostics import Passport, POSITIONS, twin
+from diagnostics import Passport, POSITIONS, position, twin
 from pages import accent_button, card, ghost_button, h1, muted
 from verify import LIMITS, analyze, describe, positions
 
@@ -269,10 +269,13 @@ class BenchPage(ctk.CTkScrollableFrame):
 
     def _sample(self, now, values):
         run = self.run
-        # A stationary baseline catches movement before asking for any actions.
-        if (not self.demo and not self.monitor and not self.audit and run.values
-                and abs(values[run.channel - 1] - run.baseline[run.channel - 1]) >= 250):
-            raise ValueError("AUX изменился до начала теста. Проверьте модель TX.")
+        # Two recognized positions can be just 200 µs apart. Don't let a
+        # transition during inventory start a hold before the first prompt.
+        if not self.demo and not self.monitor and not self.audit and run.values:
+            index = run.channel - 1
+            initial, current = run.baseline[index], values[index]
+            if abs(current - initial) >= 250 or position(current) != position(initial):
+                raise ValueError("AUX изменился до начала теста. Проверьте модель TX.")
         run.observe(now, values, monitor=self.monitor)
         for i, field in enumerate(self.channels):
             age = "—" if run.changed[i] is None else f"{now - run.changed[i]} мс"

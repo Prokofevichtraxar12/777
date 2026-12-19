@@ -97,8 +97,15 @@ def analyze(reader, cfg, channel, *, snapshot=False):
     busy = {}
     for i, (box, aux, start, end) in enumerate(modes):
         name = mode_name(box)
-        if extra and extra[3 + 3 * i]:
-            links.append(f"{name} ← {mode_name(extra[3 + 3 * i])}")
+        # linkedTo is a permanent ID (zero means no link). A link can
+        # occupy an empty range and need not be set in the current STATUS.
+        linked = extra[3 + 3 * i] if extra else 0
+        if linked:
+            link = f"{name} ← {mode_name(linked)}"
+            links.append(link)
+            available = getattr(reader, "box_ids", None)
+            if not available or any(mode not in MODES or mode not in available for mode in (box, linked)):
+                unknown.append(f"связь Modes #{i+1}: {link}")
             if box == 0:
                 conflicts.append("ARM связан с другим режимом. Проверьте Modes.")
         if start == end and start <= 48:
@@ -137,7 +144,9 @@ def analyze(reader, cfg, channel, *, snapshot=False):
 
     assignments = switch_assignments(cfg)
     for ch, labels in assignments.items():
-        if len(labels) > 1 or not 6 <= ch <= 12:
+        # TX_POWER reads handset channels locally, before OTA encoding.
+        max_channel = 16 if labels == ["TX_POWER"] else 12
+        if len(labels) > 1 or not 6 <= ch <= max_channel:
             conflicts.append(f"CH{ch}: проверьте {', '.join(labels)} в «Связь».")
     for ch, names in busy.items():
         labels = assignments.get(wire(ch), [])
