@@ -101,6 +101,87 @@ static void testQuality()
     }
 }
 
+#if defined(ZARNITSA_SLOW_LINK)
+static void testSlowLink()
+{
+    using namespace Zarnitsa;
+    assert(periodUs(7) == 142857 && periodUs(14) == 71429 && periodUs(24) == 41667);
+    assert(validRate(9) == 0 && !maySelect(3, false));
+    for (unsigned i = 0; i < rateCount; ++i)
+        assert(maySelect(i, false) && !maySelect(i, true));
+    assert(uplinkNonce(0, false, true) == 0);
+    for (auto hz : {7, 14, 24})
+    {
+        const uint32_t interval = periodUs(hz);
+        assert(quietWindow(interval / 2, interval));
+        assert(!quietWindow(airtimeUs, interval));
+        assert(!quietWindow(interval - airtimeUs - replyDelayUs, interval));
+        for (auto denom : {2, 4, 8, 16})
+        {
+            uint8_t upstream = 255, downstream = 0;
+            bool receiving = false;
+            for (int slot = 0; slot < 1024; ++slot)
+            {
+                upstream = uplinkNonce(upstream, receiving, false);
+                assert(upstream == downstream);
+                ++downstream;
+                receiving = downstream % denom == 0;
+                if (receiving)
+                {
+                    ++upstream; // TX_DONE opens the reply window
+                    assert(upstream == downstream && upstream % hopInterval == 0);
+                }
+            }
+        }
+    }
+    uint8_t hops[sequenceLength] = {};
+    for (unsigned i = 0; i < 2 * channels; ++i)
+        hops[i] = (i + sync_channel) % channels;
+    insertSyncHops(hops);
+    unsigned gap = 0;
+    for (unsigned block = 0; block < 2; ++block)
+    {
+        unsigned seen[channels] = {};
+        for (unsigned i = 0; i < expanded; ++i)
+        {
+            const auto ch = hops[block * expanded + i];
+            assert(ch < channels);
+            ++seen[ch];
+            gap = ch == sync_channel ? 0 : gap + 1;
+            assert(gap <= group);
+        }
+        for (unsigned ch = 0; ch < channels; ++ch)
+            assert(seen[ch] == (ch == sync_channel ? 8U : 1U));
+    }
+}
+
+static void testNoise()
+{
+    reset(4);
+    sample(0, true);
+    rx::AutoTune_RxNoise(0);
+    rx::AutoTune_RxNoise(-127);
+    assert(!rx::noiseSamples[0]);
+    for (int channel : {0, 4, 8, 40})
+    {
+        sample(channel, true);
+        for (int i = 0; i < AUTOTUNE_MIN_SAMPLES; ++i)
+            rx::AutoTune_RxNoise(-72);
+    }
+    assert(rx::computeAutoMask(nowMs) == rx::poolMask); // uniform background
+    sample(12, true);
+    for (int i = 0; i < AUTOTUNE_MIN_SAMPLES; ++i)
+        rx::AutoTune_RxNoise(-104);
+    assert(rx::computeAutoMask(nowMs) == (rx::poolMask & ~1U));
+    rx::installMap(rx::poolMask & ~1U);
+    FHSSsequence[0] = 0;
+    rx::AutoTune_RxNoise(-70);
+    assert(rx::noiseSamples[0] == AUTOTUNE_MIN_SAMPLES); // physical channel only
+    rx::AutoTune_ResetLink();
+    assert(!rx::noiseSamples[0] && !rx::noiseSamples[3]);
+}
+#endif
+
 static void testModeSwitches()
 {
     reset();
@@ -144,7 +225,11 @@ static void exchange(unsigned dropProposals, unsigned dropAcks, uint8_t denom)
     for (unsigned slot = 0; slot <= 192; ++slot)
     {
         OtaNonce = 208 + slot;
+#if defined(ZARNITSA_SLOW_LINK)
+        if (OtaNonce % Zarnitsa::hopInterval == 0)
+#else
         if (OtaNonce % 4 == 0)
+#endif
         {
             rx::AutoTune_MaybeApply(OtaNonce);
             tx::AutoTune_MaybeApply(OtaNonce);
@@ -160,7 +245,10 @@ static void exchange(unsigned dropProposals, unsigned dropAcks, uint8_t denom)
             if (used && (pkt.kind != AT_PROPOSE || ++proposals > dropProposals))
                 tx::AutoTune_TxReceive(&pkt);
         }
-        else if (tx::AutoTune_TxGetConfirmation(&pkt))
+#if !defined(ZARNITSA_SLOW_LINK)
+        else
+#endif
+        if (tx::AutoTune_TxGetConfirmation(&pkt))
         {
             tx::AutoTune_TxConfirmationSent();
             if (++acks > dropAcks)
@@ -222,6 +310,10 @@ static void testCrc()
 
 int main()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    testSlowLink();
+    testNoise();
+#endif
     testQuality();
     testModeSwitches();
     for (auto denom : {2, 4, 8, 16})

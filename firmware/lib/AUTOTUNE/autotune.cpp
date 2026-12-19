@@ -34,6 +34,10 @@ static uint8_t sendsLeft;
 // Per-sub-band link quality, EMA of packet success in percent
 static volatile uint8_t sbLqEma[AUTOTUNE_SUBBANDS];
 static volatile uint8_t sbSamples[AUTOTUNE_SUBBANDS];
+#if defined(ZARNITSA_SLOW_LINK)
+static volatile int8_t noiseDbm[AUTOTUNE_SUBBANDS];
+static volatile uint8_t noiseSamples[AUTOTUNE_SUBBANDS];
+#endif
 static volatile uint32_t candidate;
 static volatile uint32_t lastSwitchMs;
 static volatile uint32_t probing;
@@ -152,6 +156,9 @@ void ICACHE_RAM_ATTR AutoTune_ResetLink()
     {
         sbLqEma[sb] = 100;
         sbSamples[sb] = 0;
+#if defined(ZARNITSA_SLOW_LINK)
+        noiseSamples[sb] = 0;
+#endif
     }
 #else
     sendsLeft = 0;
@@ -177,6 +184,9 @@ void ICACHE_RAM_ATTR AutoTune_MaybeApply(uint8_t nonce)
             {
                 sbSamples[sb] = 0;
                 sbLqEma[sb] = 100;
+#if defined(ZARNITSA_SLOW_LINK)
+                noiseSamples[sb] = 0;
+#endif
             }
         }
         probing = (probing & mask) | added;
@@ -249,6 +259,20 @@ void ICACHE_RAM_ATTR AutoTune_RxSlot(bool packetReceived, bool telemetrySlot)
     }
 }
 
+#if defined(ZARNITSA_SLOW_LINK)
+void ICACHE_RAM_ATTR AutoTune_RxNoise(int8_t dbm)
+{
+    if (dbm >= 0 || dbm <= -127 || connectionState != connected || InBindingMode ||
+        !FHSSusePrimaryFreqBand || FHSSuseDualBand)
+        return;
+    const uint8_t sb = chSubBand[FHSSmapChannel(FHSSsequence[FHSSgetCurrIndex()])];
+    const uint8_t count = noiseSamples[sb];
+    noiseDbm[sb] = count ? (3 * noiseDbm[sb] + dbm - 2) / 4 : dbm;
+    if (count < 255)
+        noiseSamples[sb] = count + 1;
+}
+#endif
+
 typedef enum { atModeOff, atModeAuto, atModeForced } atMode_e;
 
 static atMode_e currentMode()
@@ -283,12 +307,40 @@ static uint32_t computeAutoMask(uint32_t now)
     // at least one measured healthy band before removing the worst one.
     int worst = -1;
     bool healthy = false;
+#if defined(ZARNITSA_SLOW_LINK)
+    int quiet = 0;
+    int loudest = -128;
+    int noisy = -1;
+    for (uint8_t sb = 0; sb < AUTOTUNE_SUBBANDS; ++sb)
+    {
+        if ((mask & (1UL << sb)) && sbSamples[sb] >= AUTOTUNE_MIN_SAMPLES &&
+            sbLqEma[sb] >= AUTOTUNE_LQ_UNBLOCK && noiseSamples[sb] >= AUTOTUNE_MIN_SAMPLES &&
+            noiseDbm[sb] < quiet)
+            quiet = noiseDbm[sb];
+    }
+#endif
     for (uint8_t sb = 0; sb < AUTOTUNE_SUBBANDS; sb++)
     {
         const uint32_t bit = 1UL << sb;
         if (!(mask & bit) || sbSamples[sb] < AUTOTUNE_MIN_SAMPLES)
             continue;
         const uint8_t lq = sbLqEma[sb];
+#if defined(ZARNITSA_SLOW_LINK)
+        // Compare against a working measured reference. Never prefer a
+        // frequency on RSSI alone if every band loses packets.
+        const int noise = noiseDbm[sb];
+        if (bit != syncBit && noiseSamples[sb] >= AUTOTUNE_MIN_SAMPLES &&
+            noise > -90 && noise >= quiet + ((probing & bit) ? 8 : 14))
+        {
+            if (noise > loudest)
+            {
+                noisy = sb;
+                loudest = noise;
+            }
+            if (lq >= AUTOTUNE_LQ_UNBLOCK)
+                continue;
+        }
+#endif
         if (lq >= AUTOTUNE_LQ_UNBLOCK)
         {
             healthy = true;
@@ -300,6 +352,10 @@ static uint32_t computeAutoMask(uint32_t now)
             worst = sb;
         }
     }
+#if defined(ZARNITSA_SLOW_LINK)
+    if (worst < 0)
+        worst = noisy;
+#endif
     if (healthy && worst >= 0 && __builtin_popcount(mask) > AUTOTUNE_MIN_SUBBANDS)
         return mask & ~(1UL << worst);
 

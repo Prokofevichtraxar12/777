@@ -104,6 +104,16 @@ void FHSSrandomiseFHSSsequence(const uint32_t seed)
 
     FHSSrandomiseFHSSsequenceBuild(seed, FHSSconfig->freq_count, sync_channel, FHSSsequence);
 
+#if defined(ZARNITSA_SLOW_LINK)
+    // A stock 80-hop rendezvous would take almost 23 seconds at 7 Hz.
+    static_assert(Zarnitsa::sequenceLength <= FHSS_SEQUENCE_LEN, "FHSS sequence too long");
+    if (FHSSconfig->freq_count == Zarnitsa::channels)
+    {
+        Zarnitsa::insertSyncHops(FHSSsequence);
+        primaryBandCount = Zarnitsa::sequenceLength;
+    }
+#endif
+
 #if defined(RADIO_LR1121)
     FHSSconfigDualBand = &domainsDualBand[0];
     sync_channel_DualBand = FHSSconfigDualBand->freq_count / 2;

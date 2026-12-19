@@ -45,10 +45,13 @@
 # the current map stays in use. Flash BOTH ends with the same version and
 # AUTO_TUNE value; older AUTO_TUNE packets cannot negotiate this protocol.
 # To disable completely, comment the define or use !-DAUTO_TUNE in super_defines.txt.
-# Example below: CH7 (=AUX3), full 2400-2480 MHz pool, no secondary sub-band.
--DAUTO_TUNE="7,2400,2480,0,0"
+# Default: always adaptive across the full 2.4 GHz domain. For a three-way
+# switch on CH7 (= AUX3), replace 17 with 7 on both ends.
+-DAUTO_TUNE="17,2400,2480,0,0"
 
-# Forbid changing the packet rate from the handset while the craft is armed.
+# The TX12 / Nano 2.4 GHz builds enable ZARNITSA_RATES in their target INIs:
+# Lua Packet Rate = 7/14/24 Hz, always locked while armed. Binding stays 50 Hz.
+# This flag also enables the handset lock on standard-rate builds.
 # The operator picks the rate on the bench before arming.
 -DLOCK_RATE_WHEN_ARMED
 

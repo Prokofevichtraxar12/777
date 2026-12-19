@@ -28,7 +28,11 @@
 #define AUTOTUNE_LQ_BLOCK        50   // block a sub-band when its EMA LQ drops below this
 #define AUTOTUNE_LQ_UNBLOCK      65   // re-admit only above this (hysteresis vs oscillation)
 #define AUTOTUNE_MIN_DWELL_MS    5000 // minimum time between two mask switches
-#define AUTOTUNE_MIN_SAMPLES     12   // samples needed before a sub-band may be blocked
+#if defined(ZARNITSA_SLOW_LINK)
+#define AUTOTUNE_MIN_SAMPLES     6    // three full hops; EMA falls below 50 after six misses
+#else
+#define AUTOTUNE_MIN_SAMPLES     12
+#endif
 #define AUTOTUNE_BURST_SENDS     3    // interleaved with regular traffic
 #define AUTOTUNE_HEARTBEAT_SLOTS 32   // telemetry slots between mask heartbeats
 
@@ -58,6 +62,10 @@ void ICACHE_RAM_ATTR AutoTune_MaybeApply(uint8_t nonce);
 
 #if defined(TARGET_RX)
 void ICACHE_RAM_ATTR AutoTune_RxSlot(bool packetReceived, bool telemetrySlot);
+#if defined(ZARNITSA_SLOW_LINK)
+// Instantaneous RSSI while listening between packets, not the wanted signal.
+void ICACHE_RAM_ATTR AutoTune_RxNoise(int8_t dbm);
+#endif
 
 // Periodic evaluation from loop(): AUX mode, mask computation, scheduling.
 void AutoTune_RxUpdate(uint32_t now);

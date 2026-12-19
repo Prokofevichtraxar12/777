@@ -492,6 +492,10 @@ TxConfig::Commit()
 void
 TxConfig::SetRate(uint8_t rate)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    if (!Zarnitsa::maySelect(rate, isArmed))
+        return;
+#endif
     if (GetRate() != rate)
     {
         m_model->rate = rate;
@@ -782,6 +786,8 @@ TxConfig::SetDefaults(bool commit)
             SetRate(enumRatetoIndexSafe(RATE_LORA_900_200HZ));
         #elif defined(RADIO_LR1121)
             SetRate(enumRatetoIndexSafe(POWER_OUTPUT_VALUES_COUNT == 0 ? RATE_LORA_2G4_250HZ : RATE_LORA_900_200HZ));
+        #elif defined(ZARNITSA_SLOW_LINK)
+            SetRate(Zarnitsa::defaultRate);
         #elif defined(RADIO_SX128X)
             SetRate(enumRatetoIndexSafe(RATE_LORA_2G4_250HZ));
         #endif

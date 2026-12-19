@@ -29,8 +29,8 @@ def validate(cfg):
     if callsign and (len(callsign) > 16 or not callsign.isascii() or
                      not callsign.isprintable() or '"' in callsign):
         errors.append("Позывной: до 16 латинских символов")
-    if cfg.get("autotune_enabled"):
-        ch = int(cfg.get("autotune_channel", 7))
+    if cfg.get("autotune_enabled", True):
+        ch = int(cfg.get("autotune_channel", 17))
         if not 0 <= ch <= 32:
             errors.append("AUTO_TUNE: канал должен быть 0..32 (17..32 = всегда авто)")
         # SX1280: 80 centres from 2400.4 to 2479.4 MHz. Sync (index 40)
@@ -96,9 +96,9 @@ def render(cfg):
         # Водяной знак владельца: имя устройства в прошивке (WiFi-сеть, LUA)
         lines.append('-DDEVICE_NAME="%s"\n' % callsign)
 
-    if cfg.get("autotune_enabled"):
+    if cfg.get("autotune_enabled", True):
         value = "%d,%d,%d,%d,%d" % (
-            int(cfg.get("autotune_channel", 7)),
+            int(cfg.get("autotune_channel", 17)),
             int(cfg.get("band1_min", 2400)),
             int(cfg.get("band1_max", 2480)),
             int(cfg.get("band2_min", 0)),
@@ -108,8 +108,7 @@ def render(cfg):
     else:
         lines.append("!-DAUTO_TUNE\n")
 
-    if cfg.get("lock_rate_armed", True):
-        lines.append("-DLOCK_RATE_WHEN_ARMED\n")
+    lines.append("-DLOCK_RATE_WHEN_ARMED\n")
 
     disconnect = int(cfg.get("disconnect_sec", 0))
     if disconnect > 0:

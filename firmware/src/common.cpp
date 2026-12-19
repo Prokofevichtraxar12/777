@@ -78,6 +78,27 @@ expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
 #include "SX1280Driver.h"
 SX1280Driver Radio;
 
+#if defined(ZARNITSA_SLOW_LINK)
+static_assert(RATE_MAX == Zarnitsa::rateCount, "Invalid profile count");
+static constexpr expresslrs_mod_settings_s slowProfile(uint8_t index, expresslrs_RFrates_e rate, uint8_t hz)
+{
+    return {index, RadioBandMod::Combined::LORA_2G4, rate, SX1280_LORA_BW_0800, SX1280_LORA_SF8,
+            SX1280_LORA_CR_LI_4_8, 12, TLM_RATIO_1_4, Zarnitsa::hopInterval,
+            (int32_t)Zarnitsa::periodUs(hz), OTA4_PACKET_SIZE, 1};
+}
+expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
+    slowProfile(0, RATE_ZARNITSA_24HZ, 24),
+    slowProfile(1, RATE_ZARNITSA_14HZ, 14),
+    slowProfile(2, RATE_ZARNITSA_7HZ, 7)
+};
+
+// Same PHY and sensitivity as 50 Hz. Slower slots do not imply extra RF gain.
+expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
+    {0, -115, Zarnitsa::airtimeUs, 4000, 2500, 0, 5000, SNR_SCALE(-1), SNR_SCALE(6.5)},
+    {1, -115, Zarnitsa::airtimeUs, 4000, 2500, 0, 5000, SNR_SCALE(-1), SNR_SCALE(6.5)},
+    {2, -115, Zarnitsa::airtimeUs, 4000, 2500, 0, 5000, SNR_SCALE(-1), SNR_SCALE(6.5)}
+};
+#else
 expresslrs_mod_settings_s ExpressLRS_AirRateConfig[RATE_MAX] = {
     {0, RadioBandMod::Combined::FLRC_2G4, RATE_FLRC_2G4_1000HZ,     SX1280_FLRC_BR_0_650_BW_0_6, SX1280_FLRC_BT_1, SX1280_FLRC_CR_1_2,    32, TLM_RATIO_1_128, 2,  1000, OTA4_PACKET_SIZE, 1},
     {1, RadioBandMod::Combined::FLRC_2G4, RATE_FLRC_2G4_500HZ,      SX1280_FLRC_BR_0_650_BW_0_6, SX1280_FLRC_BT_1, SX1280_FLRC_CR_1_2,    32, TLM_RATIO_1_128, 2,  2000, OTA4_PACKET_SIZE, 1},
@@ -102,8 +123,9 @@ expresslrs_rf_pref_params_s ExpressLRS_AirRateRFperf[RATE_MAX] = {
     {8, -112,  7605, 3500, 2500, 11, 5000, SNR_SCALE( 0), SNR_SCALE(8.5)},
     {9, -115, 10798, 4000, 2500,  0, 5000, SNR_SCALE(-1), SNR_SCALE(6.5)}};
 #endif
+#endif
 
-expresslrs_mod_settings_s *get_elrs_airRateConfig(uint8_t index)
+expresslrs_mod_settings_s * ICACHE_RAM_ATTR get_elrs_airRateConfig(uint8_t index)
 {
     if (RATE_MAX <= index)
     {
@@ -113,7 +135,7 @@ expresslrs_mod_settings_s *get_elrs_airRateConfig(uint8_t index)
     return &ExpressLRS_AirRateConfig[index];
 }
 
-expresslrs_rf_pref_params_s *get_elrs_RFperfParams(uint8_t index)
+expresslrs_rf_pref_params_s * ICACHE_RAM_ATTR get_elrs_RFperfParams(uint8_t index)
 {
     if (RATE_MAX <= index)
     {

@@ -397,7 +397,11 @@ expresslrs_tlm_ratio_e ICACHE_RAM_ATTR UpdateTlmRatioEffective()
 void ICACHE_RAM_ATTR GenerateSyncPacketData(OTA_Sync_s * const syncPtr)
 {
   const uint8_t SwitchEncMode = config.GetSwitchMode();
-  const uint8_t Index = (syncSpamCounter) ? config.GetRate() : ExpressLRS_currAirRate_Modparams->index;
+  bool announceChange = syncSpamCounter != 0;
+#if defined(ZARNITSA_SLOW_LINK)
+  announceChange &= !isArmed;
+#endif
+  const uint8_t Index = announceChange ? config.GetRate() : ExpressLRS_currAirRate_Modparams->index;
 
   if (syncSpamCounter)
     --syncSpamCounter;
@@ -446,6 +450,11 @@ uint8_t adjustSwitchModeForAirRate(OtaSwitchMode_e eSwitchMode, uint8_t packetSi
 
 void SetRFLinkRate(uint8_t index) // Set speed of RF link
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  static bool wasBinding = false;
+  if (isArmed && ExpressLRS_currAirRate_Modparams && !wasBinding)
+    index = ExpressLRS_currAirRate_Modparams->index;
+#endif
   expresslrs_mod_settings_s *const ModParams = get_elrs_airRateConfig(index);
   expresslrs_rf_pref_params_s *const RFperf = get_elrs_RFperfParams(index);
   // Binding always uses invertIQ
@@ -464,11 +473,26 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
     && (RFperf == ExpressLRS_currAirRate_RFperfParams)
     && (subGHz || invertIQ == Radio.IQinverted)
     && (OtaSwitchModeCurrent == newSwitchMode)
+#if defined(ZARNITSA_SLOW_LINK)
+    && !wasBinding
+#endif
     && (!InBindingMode))  // binding mode must always execute code below to set frequency
     return;
 
   DBGLN("set rate %u", index);
   uint32_t interval = ModParams->interval;
+#if defined(ZARNITSA_SLOW_LINK)
+  // Replacing a longer running alarm with a shorter one can miss the compare.
+  const bool restartTimer = hwTimer::running;
+  if (restartTimer)
+    hwTimer::stop();
+  wasBinding = InBindingMode;
+  if (InBindingMode)
+    interval = Zarnitsa::bindingUs;
+  TelemetryRcvPhase = ttrpTransmitting;
+  LastTLMpacketRecv_Ms = 0;
+  syncSpamCounterAfterRateChange = InBindingMode ? 0 : syncSpamAmountAfterRateChange;
+#endif
 #if defined(DEBUG_FREQ_CORRECTION) && defined(RADIO_SX128X)
   interval = interval * 12 / 10; // increase the packet interval by 20% to allow adding packet header
 #endif
@@ -520,9 +544,18 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   ExpressLRS_currAirRate_RFperfParams = RFperf;
   linkStats.rf_Mode = ModParams->enum_rate;
 
+#if defined(ZARNITSA_SLOW_LINK)
+  // Keep EdgeTX/CRSF responsive while the RF link samples the latest sticks.
+  handset->setPacketInterval(20000);
+#else
   handset->setPacketInterval(interval * ExpressLRS_currAirRate_Modparams->numOfSends);
+#endif
   setConnectionState(disconnected);
   rfModeLastChangedMS = millis();
+#if defined(ZARNITSA_SLOW_LINK)
+  if (restartTimer)
+    hwTimer::resume();
+#endif
 }
 
 void ICACHE_RAM_ATTR SendRCdataToRF()
@@ -561,8 +594,14 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 
   uint8_t NonceFHSSresult = OtaNonce % ExpressLRS_currAirRate_Modparams->FHSShopInterval;
 
-  // Sync spam only happens on slot 1 and 2 and can't be disabled
-  if ((syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) && (NonceFHSSresult == 1 || NonceFHSSresult == 2))
+  // At low rates even two consecutive service frames can starve the FC.
+#if defined(ZARNITSA_SLOW_LINK)
+  skipSync |= !NextPacketIsDataUl && connectionState == connected && !dontSendChannelData;
+  const bool allowSpam = !skipSync;
+#else
+  const bool allowSpam = true;
+#endif
+  if (allowSpam && (syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) && (NonceFHSSresult == 1 || NonceFHSSresult == 2))
   {
     otaPkt.std.type = PACKET_TYPE_SYNC;
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
@@ -629,6 +668,10 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
     }
   }
 
+#if defined(ZARNITSA_SLOW_LINK)
+  if (otaPkt.std.type == PACKET_TYPE_SYNC)
+    NextPacketIsDataUl = false;
+#endif
   ///// Next, Calculate the CRC and put it into the buffer /////
   OtaGeneratePacketCrc(&otaPkt);
 
@@ -720,6 +763,21 @@ void ICACHE_RAM_ATTR timerCallback()
     switchDiversityAntennas();
   }
 
+#if defined(ZARNITSA_SLOW_LINK)
+  // The telemetry reply fits between uplinks. TX_DONE already advanced the
+  // nonce in that case, so transmit this tick with the same hop and nonce.
+  if (TelemetryRcvPhase == ttrpExpectingTelem)
+  {
+    if (!LqTQly.currentIsSet())
+      DynamicPower_TelemetryUpdate(DYNPOWER_UPDATE_MISSED);
+#if defined(Regulatory_Domain_EU_CE_2400)
+    linkStats.downlink_Link_quality = LBTSuccessCalc.getLQ();
+#else
+    linkStats.downlink_Link_quality = LqTQly.getLQ();
+#endif
+  }
+  OtaNonce = Zarnitsa::uplinkNonce(OtaNonce, TelemetryRcvPhase == ttrpExpectingTelem, InBindingMode);
+#else
   // Nonce advances on every timer tick
   if (!InBindingMode)
     OtaNonce++;
@@ -743,6 +801,7 @@ void ICACHE_RAM_ATTR timerCallback()
     // Indicate no telemetry packet received to the DP system
     DynamicPower_TelemetryUpdate(DYNPOWER_UPDATE_MISSED);
   }
+#endif
 
   TelemetryRcvPhase = ttrpTransmitting;
 
@@ -809,6 +868,10 @@ static void ChangeRadioParams()
 
 void ModelUpdateReq()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return;
+#endif
   // Force synspam with the current rate parameters in case already have a connection established
   if (config.SetModelId(crsfTransmitter.modelId))
   {
@@ -848,6 +911,13 @@ static void CheckConfigChangePending()
 
     // wait until no longer transmitting
     while (busyTransmitting);
+#if defined(ZARNITSA_SLOW_LINK)
+    // Do not abandon a reply that has already consumed the upcoming nonce,
+    // or commit a rate selected just before the arm command arrived.
+    if (TelemetryRcvPhase == ttrpExpectingTelem ||
+        (isArmed && config.GetRate() != ExpressLRS_currAirRate_Modparams->index))
+      return;
+#endif
     // Set the commitInProgress flag to prevent any other RF SPI traffic during the commit from RX or scheduled TX
     commitInProgress = true;
     // If telemetry expected in the next interval, the radio was in RX mode
@@ -928,7 +998,15 @@ void ICACHE_RAM_ATTR TXdoneISR()
     // If TLM enabled and next packet is going to be telemetry
     if (nextIsTLM)
     {
+#if defined(ZARNITSA_SLOW_LINK)
+      // A 10.8 ms uplink, turnaround and 10.8 ms reply fit even at 24 Hz.
+      // Prepare CRC and LQ now, not at the next timer interrupt.
+      OtaNonce = nextNonce;
+      LqTQly.inc();
+      TelemetryRcvPhase = ttrpExpectingTelem;
+#else
       TelemetryRcvPhase = ttrpPreReceiveGap;
+#endif
     }
     else if (doRx)
     {
@@ -1046,6 +1124,10 @@ void SendUIDOverMSP()
 
 static void EnterBindingMode()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return;
+#endif
   if (InBindingMode)
       return;
 
