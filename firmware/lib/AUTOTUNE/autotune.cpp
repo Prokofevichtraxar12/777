@@ -31,6 +31,8 @@ static bool confirmed;
 static uint8_t sendsLeft;
 
 #if defined(TARGET_RX)
+typedef enum { atModeOff, atModeAuto, atModeForced } atMode_e;
+static volatile atMode_e candidateMode;
 // Per-sub-band link quality, EMA of packet success in percent
 static volatile uint8_t sbLqEma[AUTOTUNE_SUBBANDS];
 static volatile uint8_t sbSamples[AUTOTUNE_SUBBANDS];
@@ -207,14 +209,17 @@ void ICACHE_RAM_ATTR AutoTune_MaybeApply(uint8_t nonce)
         activeVersion = pending.version;
         const uint32_t mask = packetMask(pending);
 #if defined(TARGET_RX)
-        // Re-measure only the returning bands. Don't erase healthy history.
+        // Require fresh probe samples before restoring an excluded band.
+        // Preserve the LQ history of working bands and the low EMA of misses.
         const uint32_t added = (activeMask & AUTOTUNE_BASE) ? 0 : mask & ~activeMask & poolMask;
+        const uint32_t removed = (activeMask & AUTOTUNE_BASE ? poolMask : activeMask) & ~mask & poolMask;
         for (unsigned sb = 0; sb < AUTOTUNE_SUBBANDS; ++sb)
         {
-            if (added & (1UL << sb))
+            if ((added | removed) & (1UL << sb))
             {
                 sbSamples[sb] = 0;
-                sbLqEma[sb] = 100;
+                if (added & (1UL << sb))
+                    sbLqEma[sb] = 100;
 #if defined(ZARNITSA_SLOW_LINK)
                 noiseSamples[sb] = 0;
 #endif
@@ -314,9 +319,7 @@ void ICACHE_RAM_ATTR AutoTune_RxNoise(int8_t dbm)
 }
 #endif
 
-typedef enum { atModeOff, atModeAuto, atModeForced } atMode_e;
-
-static atMode_e currentMode()
+static atMode_e ICACHE_RAM_ATTR currentMode()
 {
     if (autoTuneConfig.channel == 0)
     {
@@ -350,6 +353,7 @@ static uint32_t computeAutoMask(uint32_t now)
     // at least one measured healthy band before removing the worst one.
     int worst = -1;
     bool healthy = false;
+    uint32_t badReserve = 0;
 #if defined(ZARNITSA_SLOW_LINK)
     int quiet = 0;
     int loudest = -128;
@@ -370,13 +374,17 @@ static uint32_t computeAutoMask(uint32_t now)
         const uint8_t lq = sbLqEma[sb];
         // While all preferred bins are usable, the others are only probes.
         const bool working = !primaryHealthy || (preferred & bit);
+        if (!working && lq < AUTOTUNE_LQ_UNBLOCK)
+            badReserve |= bit;
 #if defined(ZARNITSA_SLOW_LINK)
         // Compare against a working measured reference. Never prefer a
         // frequency on RSSI alone if every band loses packets.
         const int noise = noiseDbm[sb];
         if (bit != syncBit && noiseSamples[sb] >= AUTOTUNE_MIN_SAMPLES &&
-            noise > -90 && noise >= quiet + ((probing & bit) ? 8 : 14))
+            noise > -90 && noise >= quiet + ((!working || (probing & bit)) ? 8 : 14))
         {
+            if (!working)
+                badReserve |= bit;
             if (working && noise > loudest)
             {
                 noisy = sb;
@@ -401,8 +409,12 @@ static uint32_t computeAutoMask(uint32_t now)
     if (worst < 0)
         worst = noisy;
 #endif
-    if (healthy && worst >= 0 && __builtin_popcount(mask) > AUTOTUNE_MIN_SUBBANDS)
-        return mask & ~(1UL << worst);
+    if (healthy && worst >= 0)
+    {
+        const uint32_t wider = mask & ~badReserve & ~(1UL << worst);
+        if (__builtin_popcount(wider) >= AUTOTUNE_MIN_SUBBANDS)
+            return wider;
+    }
 
     if (primaryHealthy)
         return preferredPlan;
@@ -439,12 +451,20 @@ void AutoTune_RxUpdate(uint32_t now)
         candidate = 0;
         return;
     }
-    if (now - lastEvalMs < AUTOTUNE_EVAL_PERIOD_MS || candidate)
+    const atMode_e mode = currentMode();
+    if (mode != candidateMode)
+    {
+        // Only withdraw unsent proposals. An on-air transaction has a
+        // shared deadline and must finish on both ends, even after a toggle.
+        candidate = 0;
+        candidateMode = mode;
+    }
+    else if (now - lastEvalMs < AUTOTUNE_EVAL_PERIOD_MS || candidate)
         return;
     lastEvalMs = now;
 
     uint32_t targetMask;
-    switch (currentMode())
+    switch (mode)
     {
     case atModeForced:
         targetMask = poolMask;
@@ -488,7 +508,7 @@ bool ICACHE_RAM_ATTR AutoTune_RxGetTelemetry(OTA_AutoTune_s *pkt)
         return false;
 
     const uint32_t target = candidate;
-    if (!pendingValid && target && target != activeMask && connectionState == connected &&
+    if (!pendingValid && target && target != activeMask && candidateMode == currentMode() && connectionState == connected &&
         denom <= AUTOTUNE_MAX_DENOM)
     {
         // Count from the first telemetry opportunity. Sparse telemetry may

@@ -94,6 +94,32 @@ static void checkMaps()
     assert(FHSSmapChannel(sync_channel) == sync_channel);
 }
 
+// Follow the hop table at the real samples-per-hop cadence. Do not credit
+// an entire recovery window to a single visit to the excluded sub-band.
+static unsigned probeCycle(uint8_t sb, bool good)
+{
+    unsigned probes = 0;
+    for (FHSSptr = 0; FHSSptr < primaryBandCount; ++FHSSptr)
+    {
+        const auto ch = FHSSgetCurrChannel();
+        assert(rx::inPool[ch]);
+        const bool probe = rx::chSubBand[ch] == sb;
+        probes += probe;
+#if defined(ZARNITSA_SLOW_LINK)
+        for (unsigned i = 0; i < Zarnitsa::hopInterval; ++i)
+        {
+            rx::AutoTune_RxNoise(probe && !good ? -70 : -104);
+            rx::AutoTune_RxSlot(!probe || good, false);
+        }
+#else
+        for (unsigned i = 0; i < 4; ++i)
+            rx::AutoTune_RxSlot(!probe || good, false);
+#endif
+    }
+    FHSSptr = 0;
+    return probes;
+}
+
 static void testQuality()
 {
     reset();
@@ -112,23 +138,11 @@ static void testQuality()
     assert(rx::computeAutoMask(30000) == (rx::poolMask & ~3U)); // time alone is not recovery
     assert(rx::sbSamples[2] == 2 * AUTOTUNE_MIN_SAMPLES);
     seedGrid();
-    unsigned probes = 0;
-    for (FHSSptr = 0; FHSSptr < primaryBandCount; ++FHSSptr)
-    {
-        const auto ch = FHSSgetCurrChannel();
-        assert(rx::inPool[ch]);
-        if (rx::chSubBand[ch] == 0)
-        {
-            ++probes;
-            for (int i = 0; i < 12; ++i)
-                rx::AutoTune_RxSlot(true, false);
-        }
-    }
-    FHSSptr = 0;
-    assert(probes == 1);
+    for (int cycle = 0; cycle < 6; ++cycle)
+        assert(probeCycle(0, true) == 1);
     assert(rx::computeAutoMask(60000) == (rx::poolMask & ~2U));
     rx::installMap(rx::syncBit | 7U);
-    assert(rx::computeAutoMask(31000) == (rx::syncBit | 7U));
+    assert(rx::computeAutoMask(61000) == (rx::syncBit | 7U));
     ChannelData[6] = CRSF_CHANNEL_VALUE_UNSET;
     assert(rx::currentMode() == rx::atModeOff);
     for (uint8_t denom : {1, 32, 64, 128})
@@ -261,17 +275,27 @@ static void testFullDomain()
         assert(FHSSmapChannel(channel) < 77 && FHSSmapChannel(channel) == tx::FHSSchannelRemap[channel]);
     assert(rx::computeAutoMask(AUTOTUNE_RECOVER_MS) == reduced);
     seedGrid();
-    for (FHSSptr = 0; FHSSptr < primaryBandCount; ++FHSSptr)
-        if (FHSSgetCurrChannel() >= 77)
-            for (int i = 0; i < 12; ++i)
-                rx::AutoTune_RxNoise(-104);
-    FHSSptr = 0;
-    assert(rx::computeAutoMask(2 * AUTOTUNE_RECOVER_MS) == AUTOTUNE_MASK_FULL);
+    assert(probeCycle(23, true) == 1);
+    assert(rx::computeAutoMask(2 * AUTOTUNE_RECOVER_MS) == reduced);
+    for (int cycle = 0; cycle < 2; ++cycle)
+        assert(probeCycle(23, true) == 1);
+    assert(rx::computeAutoMask(3 * AUTOTUNE_RECOVER_MS) == AUTOTUNE_MASK_FULL);
 }
 #endif
 
 static void testModeSwitches()
 {
+    reset(16, false);
+    ChannelData[6] = CRSF_CHANNEL_VALUE_2000;
+    rx::AutoTune_RxUpdate(nowMs);
+    assert(rx::candidate == rx::poolMask);
+    ChannelData[6] = CRSF_CHANNEL_VALUE_1000; // before the next downlink
+    OTA_AutoTune_s report = {};
+    assert(!rx::AutoTune_RxGetTelemetry(&report));
+    assert(rx::AutoTune_RxGetTelemetry(&report) && report.kind == AT_REPORT);
+    rx::AutoTune_RxUpdate(nowMs + 1);
+    assert(!rx::candidate);
+
     reset(16, false);
     assert(!FHSSremapActive && !FHSSprobeActive);
     for (auto value : {CRSF_CHANNEL_VALUE_2000, CRSF_CHANNEL_VALUE_1000})
@@ -328,17 +352,19 @@ static void testBaseRange()
     tx::AutoTune_MaybeApply(24);
     checkMaps();
     assert(FHSSprobeActive && FHSSmapChannel(60) != 60);
+    seedGrid();
+    for (int cycle = 0; cycle < 6; ++cycle)
+        assert(probeCycle(rx::chSubBand[70], false) == 1);
+    assert(rx::computeAutoMask(nowMs) == rx::preferredPlan);
     sample(12, false);
     sample(20, true);
     const auto wider = rx::computeAutoMask(nowMs);
-    assert(wider == (rx::poolMask & ~(1UL << rx::chSubBand[12])));
+    assert(wider == (rx::poolMask & ~(1UL << rx::chSubBand[12]) & ~(1UL << rx::chSubBand[70])));
     rx::installMap(wider);
     assert(FHSSmapChannel(60) == 60 && FHSSmapChannel(12) != 12);
     seedGrid();
-    for (FHSSptr = 0; FHSSptr < primaryBandCount; ++FHSSptr)
-        if (rx::chSubBand[FHSSgetCurrChannel()] == rx::chSubBand[12])
-            for (int i = 0; i < 12; ++i)
-                rx::AutoTune_RxSlot(true, false);
+    for (int cycle = 0; cycle < 6; ++cycle)
+        assert(probeCycle(rx::chSubBand[12], true) == 1);
     assert(rx::computeAutoMask(AUTOTUNE_RECOVER_MS) == rx::preferredPlan);
 
     reset(4, false);
