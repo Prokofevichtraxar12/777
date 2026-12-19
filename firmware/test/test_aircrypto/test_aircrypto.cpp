@@ -68,7 +68,7 @@ void test_derive_key_vector(void)
 void test_session_start_activates_and_stop_clears(void)
 {
     TEST_ASSERT_FALSE(AirCrypto_IsActive());
-    AirCrypto_SessionStart(0x12345678, 10);
+    AirCrypto_SessionStart(0x12345678, 10, false);
     TEST_ASSERT_TRUE(AirCrypto_IsActive());
     AirCrypto_SessionStop();
     TEST_ASSERT_FALSE(AirCrypto_IsActive());
@@ -79,7 +79,7 @@ void test_crypt_packet_uses_slot_counter(void)
 {
     const uint8_t expectStream[16] = { 0xba, 0xd2, 0x22, 0xdc, 0xe1, 0x32, 0xa6, 0xbb,
                                        0x98, 0xcf, 0x5e, 0xc4, 0x30, 0x83, 0xc2, 0xd3 };
-    AirCrypto_SessionStart(0x12345678, 0);
+    AirCrypto_SessionStart(0x12345678, 0, false);
     for (uint8_t n = 1; n <= 42; n++)
         AirCrypto_NonceSync(n); // cryptoSlot = 42
 
@@ -105,7 +105,7 @@ void test_crypt_packet_full_res_length(void)
 {
     OtaIsFullRes = true;
     OtaUpdateSerializers(smWideOr8ch, OTA8_PACKET_SIZE);
-    AirCrypto_SessionStart(0x12345678, 0);
+    AirCrypto_SessionStart(0x12345678, 0, false);
 
     OTA_Packet_s pkt;
     memset(&pkt, 0x5A, sizeof(pkt));
@@ -125,7 +125,7 @@ void test_crypt_packet_full_res_length(void)
 
 void test_sync_packet_never_encrypted(void)
 {
-    AirCrypto_SessionStart(0x12345678, 0);
+    AirCrypto_SessionStart(0x12345678, 0, false);
     OTA_Packet_s pkt;
     memset(&pkt, 0xA5, sizeof(pkt));
     pkt.std.type = PACKET_TYPE_SYNC;
@@ -149,7 +149,7 @@ void test_inactive_crypto_is_transparent(void)
 
 void test_nonce_sync_wraps_and_corrects(void)
 {
-    AirCrypto_SessionStart(0x12345678, 250);
+    AirCrypto_SessionStart(0x12345678, 250, false);
     // Walk 10 slots forward across the wrap
     for (uint16_t n = 251; n < 261; n++)
         AirCrypto_NonceSync((uint8_t)n);
@@ -163,7 +163,7 @@ void test_nonce_sync_wraps_and_corrects(void)
 
 void test_validator_binds_counter_high_bytes(void)
 {
-    AirCrypto_SessionStart(0x12345678, 0);
+    AirCrypto_SessionStart(0x12345678, 0, false);
     // Two full nonce wraps: cryptoSlot = 512, high bytes enter the validator
     for (uint32_t n = 1; n <= 512; n++)
         AirCrypto_NonceSync((uint8_t)n);
@@ -179,7 +179,7 @@ void test_two_sides_stay_aligned(void)
     memset(&a, 0x11, sizeof(a));
     a.std.type = PACKET_TYPE_RCDATA;
 
-    AirCrypto_SessionStart(0xCAFEBABE, 100);
+    AirCrypto_SessionStart(0xCAFEBABE, 100, false);
     for (uint16_t n = 101; n <= 200; n++)
         AirCrypto_NonceSync((uint8_t)n);
     AirCrypto_CryptPacket(&a);
@@ -188,7 +188,7 @@ void test_two_sides_stay_aligned(void)
 
     memset(&b, 0x11, sizeof(b));
     b.std.type = PACKET_TYPE_RCDATA;
-    AirCrypto_SessionStart(0xCAFEBABE, 100);
+    AirCrypto_SessionStart(0xCAFEBABE, 100, false);
     for (uint16_t n = 101; n <= 200; n++)
         AirCrypto_NonceSync((uint8_t)n);
     AirCrypto_CryptPacket(&b);
@@ -259,6 +259,118 @@ void test_sessionlink_link_down_stops_crypto(void)
     TEST_ASSERT_EQUAL_UINT16(OtaNonce, OtaCrcSlotValidator());
 }
 
+// A backwards nonce delta (rate change resets OtaNonce to 0) revisits old
+// cryptoSlot values; the IV epoch must make the keystream differ anyway
+void test_backward_delta_bumps_iv_epoch(void)
+{
+    OTA_Packet_s first, second;
+
+    AirCrypto_SessionStart(0x12345678, 0, false);
+    for (uint8_t n = 1; n <= 10; n++)
+        AirCrypto_NonceSync(n); // cryptoSlot = 10
+    memset(&first, 0, sizeof(first));
+    first.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&first);
+
+    // Rate change: nonce resets 10 -> 0 (delta -10, epoch++), walk back to 10
+    AirCrypto_NonceSync(0);
+    for (uint8_t n = 1; n <= 10; n++)
+        AirCrypto_NonceSync(n); // cryptoSlot = 10 again, epoch = 1
+    TEST_ASSERT_EQUAL_UINT16(10, OtaCrcSlotValidator());
+    memset(&second, 0, sizeof(second));
+    second.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&second);
+
+    // Same slot counter, same plaintext: ciphertext must differ (no reuse)
+    TEST_ASSERT_NOT_EQUAL(0, memcmp(&first, &second, 8));
+}
+
+// The initiator applies one slot before its OtaNonce reaches the anchor, so
+// its apply-tick packet must not consume IV 0 (the peer uses IV 0 a slot
+// later); it gets a reserved IV, and only for that one packet
+void test_initiator_first_packet_uses_alternate_iv(void)
+{
+    OTA_Packet_s reference, first, second;
+
+    AirCrypto_SessionStart(0x12345678, 0, false);
+    memset(&reference, 0, sizeof(reference));
+    reference.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&reference); // normal IV 0 keystream
+
+    AirCrypto_SessionStart(0x12345678, 0, true);
+    memset(&first, 0, sizeof(first));
+    first.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&first); // reserved IV: must differ from IV 0
+    TEST_ASSERT_NOT_EQUAL(0, memcmp(&reference, &first, 8));
+
+    memset(&second, 0, sizeof(second));
+    second.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&second); // alternate IV consumed: back to IV 0
+    TEST_ASSERT_EQUAL_UINT8_ARRAY((const uint8_t *)&reference, (const uint8_t *)&second, 8);
+}
+
+// An unconsumed alternate IV dies at the next nonce observation, so it can
+// never leak into a regular slot when the apply tick sends nothing
+void test_alternate_iv_expires_on_nonce_sync(void)
+{
+    OTA_Packet_s reference, pkt;
+
+    AirCrypto_SessionStart(0x12345678, 0, false);
+    memset(&reference, 0, sizeof(reference));
+    reference.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&reference); // normal IV 0
+
+    AirCrypto_SessionStart(0x12345678, 0, true);
+    AirCrypto_NonceSync(0); // the apply tick passed with no transmit (delta 0)
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&pkt);
+    TEST_ASSERT_EQUAL_UINT8_ARRAY((const uint8_t *)&reference, (const uint8_t *)&pkt, 8);
+}
+
+void test_binding_mode_is_transparent(void)
+{
+    AirCrypto_SessionStart(0x12345678, 0, false);
+    InBindingMode = true;
+    OTA_Packet_s pkt;
+    memset(&pkt, 0x5A, sizeof(pkt));
+    pkt.std.type = PACKET_TYPE_RCDATA;
+    AirCrypto_CryptPacket(&pkt);
+    const uint8_t *raw = (const uint8_t *)&pkt;
+    for (int i = 0; i < 8; i++)
+        TEST_ASSERT_EQUAL_UINT8(i == 0 ? (0x58 | PACKET_TYPE_RCDATA) : 0x5A, raw[i]);
+}
+
+// Gemini telemetry spans two different payloads over one slot IV; a unit in
+// gemini mode declares itself incapable and gets a plaintext session instead
+void test_sessionlink_crypto_capability_gate(void)
+{
+    SessionLink_SetCryptoCapable(false);
+    connectionState = connected;
+    OtaNonce = 10;
+    SessionLink_TxArmRequest();
+    SessionLink_TxUpdate();
+
+    OTA_AutoTune_s pkt;
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+    TEST_ASSERT_EQUAL(1, pkt.fullDomain); // the TX still offers
+
+    // The RX is a second device: wipe the TX-side statics this process shares
+    SessionLink_OnLinkDown();
+    connectionState = connected;
+    OtaNonce = 10;
+
+    SessionLink_RxReceive(&pkt);
+    OTA_AutoTune_s echo;
+    TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
+    TEST_ASSERT_EQUAL(0, echo.fullDomain); // but this RX cannot take it
+
+    SessionLink_MaybeApply(pkt.applyNonce);
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+    TEST_ASSERT_FALSE(AirCrypto_IsActive());
+    SessionLink_SetCryptoCapable(true);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -276,5 +388,10 @@ int main(int argc, char **argv)
     RUN_TEST(test_sessionlink_negotiates_crypto);
     RUN_TEST(test_sessionlink_plaintext_offer_gets_plaintext_session);
     RUN_TEST(test_sessionlink_link_down_stops_crypto);
+    RUN_TEST(test_backward_delta_bumps_iv_epoch);
+    RUN_TEST(test_initiator_first_packet_uses_alternate_iv);
+    RUN_TEST(test_alternate_iv_expires_on_nonce_sync);
+    RUN_TEST(test_binding_mode_is_transparent);
+    RUN_TEST(test_sessionlink_crypto_capability_gate);
     return UNITY_END();
 }

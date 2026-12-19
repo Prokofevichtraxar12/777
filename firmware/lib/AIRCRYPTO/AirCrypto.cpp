@@ -4,6 +4,11 @@
 
 #include <string.h>
 
+// Defined in common.cpp (firmware) / test stub (native); declared here
+// because include/common.h drags in the radio driver headers, which are not
+// on this library's include path in the native test build
+extern bool InBindingMode;
+
 // ---------------------------------------------------------------------------
 // AES-128, encryption direction only (CTR needs nothing else). The tables
 // are deliberately NOT const so they land in DRAM: every entry point runs in
@@ -35,6 +40,8 @@ static uint8_t roundKeys[176];
 
 static uint32_t cryptoSlot;   // slots since the session apply, tracks OtaNonce deltas
 static uint8_t lastNonce;     // OtaNonce anchor for delta tracking
+static uint8_t ivEpoch;       // bumps on backwards deltas: (key, IV) never recurs
+static bool firstAltIv;       // initiator: mark the apply-tick packet with a reserved IV
 static bool active;
 
 void ICACHE_RAM_ATTR AirCrypto_KeySchedule(const uint8_t key[16], uint8_t scheduleOut[176])
@@ -121,10 +128,11 @@ void ICACHE_RAM_ATTR AirCrypto_DeriveKey(const uint8_t uid[6], uint32_t sessionN
     uint8_t kuidSchedule[176];
     AirCrypto_KeySchedule(kuid, kuidSchedule);
     AirCrypto_Aes128EncryptBlock(kuidSchedule, block, keyOut);
+    memset(kuid, 0, sizeof(kuid));
     memset(kuidSchedule, 0, sizeof(kuidSchedule));
 }
 
-void ICACHE_RAM_ATTR AirCrypto_SessionStart(uint32_t sessionNonce, uint8_t atNonce)
+void ICACHE_RAM_ATTR AirCrypto_SessionStart(uint32_t sessionNonce, uint8_t atNonce, bool alternateFirstIv)
 {
     uint8_t key[16];
     AirCrypto_DeriveKey(UID, sessionNonce, key);
@@ -132,6 +140,8 @@ void ICACHE_RAM_ATTR AirCrypto_SessionStart(uint32_t sessionNonce, uint8_t atNon
     memset(key, 0, sizeof(key));
     cryptoSlot = 0;
     lastNonce = atNonce;
+    ivEpoch = 0;
+    firstAltIv = alternateFirstIv;
     active = true;
 }
 
@@ -139,6 +149,8 @@ void ICACHE_RAM_ATTR AirCrypto_SessionStop()
 {
     active = false;
     cryptoSlot = 0;
+    ivEpoch = 0;
+    firstAltIv = false;
     memset(roundKeys, 0, sizeof(roundKeys));
 }
 
@@ -148,9 +160,19 @@ void ICACHE_RAM_ATTR AirCrypto_NonceSync(uint8_t newNonce)
     {
         return;
     }
+    // A fresh nonce observation ends the apply tick: an unconsumed
+    // alternate IV must not leak into a regular slot
+    firstAltIv = false;
     // OtaNonce deltas are always small; a correction larger than +/-127 slots
-    // means the link is lost and a fresh session follows anyway
-    cryptoSlot += (int8_t)(newNonce - lastNonce);
+    // means the link is lost and a fresh session follows anyway. A backwards
+    // delta (rate change resets the nonce to 0) would revisit old cryptoSlot
+    // values, so it bumps the IV epoch: CTR keystream is never reused.
+    const int8_t delta = (int8_t)(newNonce - lastNonce);
+    if (delta < 0)
+    {
+        ivEpoch++;
+    }
+    cryptoSlot += delta;
     lastNonce = newNonce;
 }
 
@@ -172,14 +194,22 @@ uint16_t ICACHE_RAM_ATTR OtaCrcSlotValidator()
 
 void ICACHE_RAM_ATTR AirCrypto_CryptPacket(OTA_Packet_s *pkt)
 {
-    if (!active || pkt->std.type == PACKET_TYPE_SYNC)
+    if (!active || InBindingMode || pkt->std.type == PACKET_TYPE_SYNC)
     {
         return;
     }
     uint8_t iv[16] = {
         (uint8_t)cryptoSlot, (uint8_t)(cryptoSlot >> 8),
         (uint8_t)(cryptoSlot >> 16), (uint8_t)(cryptoSlot >> 24),
+        ivEpoch,
     };
+    if (firstAltIv)
+    {
+        // One-off IV for the initiator's apply-tick packet (see the header);
+        // 0xA5 never appears here in regular operation
+        iv[5] = 0xA5;
+        firstAltIv = false;
+    }
     uint8_t stream[16];
     AirCrypto_Aes128EncryptBlock(roundKeys, iv, stream);
 

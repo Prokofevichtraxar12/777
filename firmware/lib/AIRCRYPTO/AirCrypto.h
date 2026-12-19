@@ -15,8 +15,10 @@
 //
 //   key  = AES-128-ECB(Kuid, sessionNonce || "ZARNITSA-AIR")
 //          where Kuid = UID[0..5] || UID[0..5] || UID[0..3]
-//   IV   = cryptoSlot (32-bit LE, zero-padded), cryptoSlot = 0 at the session
-//          apply slot and tracks every OtaNonce delta on both sides
+//   IV   = cryptoSlot (32-bit LE) || ivEpoch (8-bit), zero-padded.
+//          cryptoSlot = 0 at the session apply slot and tracks every OtaNonce
+//          delta on both sides; ivEpoch bumps on every backwards delta (rate
+//          change nonce reset), so a (key, IV) pair never recurs in a session
 //
 // Byte 0 (packet type + crcHigh) and the CRC bytes stay in the clear. While
 // crypto is active the software CRC validator binds the full counter
@@ -36,8 +38,12 @@
 
 #if defined(ZARNITSA_AIR_CRYPTO)
 
-// Session lifecycle, called by SessionLink (ISR context)
-void ICACHE_RAM_ATTR AirCrypto_SessionStart(uint32_t sessionNonce, uint8_t atNonce);
+// Session lifecycle, called by SessionLink (ISR context). The initiator
+// applies one slot before its own OtaNonce reaches atNonce, so the packet it
+// may still send in the apply tick would reuse IV 0; alternateFirstIv marks
+// that single packet with a reserved IV byte instead (the peer drops it: it
+// has not applied yet, so the IV choice only matters for recorded traffic).
+void ICACHE_RAM_ATTR AirCrypto_SessionStart(uint32_t sessionNonce, uint8_t atNonce, bool alternateFirstIv);
 void ICACHE_RAM_ATTR AirCrypto_SessionStop();
 
 // Call at every OtaNonce mutation site with the new value. Tracks the
