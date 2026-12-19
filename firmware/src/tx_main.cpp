@@ -90,7 +90,10 @@ static volatile uint8_t rateInFlight = Zarnitsa::rateCount;
 
 bool ICACHE_RAM_ATTR RateLinkReady()
 {
-  return connectionState == connected && connectionHasModelMatch && !InBindingMode && !ModelUpdatePending;
+  if (connectionState != connected || !connectionHasModelMatch || InBindingMode || ModelUpdatePending || !handset)
+    return false;
+  const uint32_t lastRc = handset->GetRCdataLastRecv();
+  return Zarnitsa::handsetReady(lastRc, micros());
 }
 #endif
 

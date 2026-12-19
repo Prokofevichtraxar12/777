@@ -29,6 +29,13 @@ constexpr bool maySelect(uint8_t index, bool armed)
     return !armed && index < rateCount;
 }
 
+// Match the TX stale-channel cutoff. Before the very first handset frame
+// the default false ARM bit is not a disarm command.
+constexpr bool handsetReady(uint32_t lastRc, uint32_t now)
+{
+    return lastRc != 0 && uint32_t(now - lastRc) <= 1000000U;
+}
+
 // Lua lists 7/14/24 Hz, the radio table is ordered fastest first.
 constexpr uint8_t reverseRate(uint8_t index)
 {

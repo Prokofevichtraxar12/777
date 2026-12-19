@@ -264,6 +264,9 @@ static void testRateSelection()
 static void testMissedDisarm()
 {
     using namespace Zarnitsa;
+    assert(!handsetReady(0, 50000)); // no handset frame yet
+    assert(handsetReady(1, 1000001) && !handsetReady(1, 1000002));
+    assert(handsetReady(UINT32_MAX - 49, 50)); // micros() wrapped
     for (uint8_t denom : {2, 4, 8, 16})
     for (unsigned start = 224; start <= 255; ++start)
     {
