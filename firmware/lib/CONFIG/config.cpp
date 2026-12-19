@@ -45,6 +45,23 @@ void BindphraseConfigurable::SetBindPhrase(uint8_t *phrase, size_t phraseLen)
 
 #define ALL_CHANGED         (EVENT_CONFIG_MODEL_CHANGED | EVENT_CONFIG_VTX_CHANGED | EVENT_CONFIG_MAIN_CHANGED | EVENT_CONFIG_FAN_CHANGED | EVENT_CONFIG_MOTION_CHANGED | EVENT_CONFIG_BUTTON_CHANGED | EVENT_CONFIG_VERSION_CHANGED)
 
+// TX setters share one event word. Some run on the other core or in the radio
+// ISR, so protect only RAM edits and the commit snapshot, never NVS calls.
+namespace {
+#if defined(PLATFORM_ESP32)
+portMUX_TYPE txConfigMux = portMUX_INITIALIZER_UNLOCKED;
+#endif
+struct TxConfigGuard
+{
+#if defined(PLATFORM_ESP32)
+    TxConfigGuard() { portENTER_CRITICAL_SAFE(&txConfigMux); }
+    ~TxConfigGuard() { portEXIT_CRITICAL_SAFE(&txConfigMux); }
+#else
+    TxConfigGuard() {}
+#endif
+};
+}
+
 // Really awful but safe(?) type punning of model_config_t/v6_model_config_t to and from uint32_t
 template<class T> static const void U32_to_Model(uint32_t const u32, T * const model)
 {
@@ -439,74 +456,112 @@ void TxConfig::UpgradeEepromV7ToV8()
 }
 #endif
 
+bool TxConfig::IsModified() const
+{
+#if defined(PLATFORM_ESP32)
+    TxConfigGuard guard;
+    // A scheduled reboot must still wait for the in-flight NVS write.
+    if (m_committing)
+        return true;
+#endif
+    return m_modified != 0;
+}
+
 uint32_t
 TxConfig::Commit()
 {
-    if (!m_modified)
-    {
-        DBGLN("No changes");
-        // No changes
-        return 0;
-    }
 #if defined(PLATFORM_ESP32)
-    // Write parts to NVS
-    if (m_modified & EVENT_CONFIG_MODEL_CHANGED)
+    // Take this batch before the first blocking write. Even another edit to
+    // the same model must remain pending for the next scheduled commit.
+    tx_config_t snapshot;
+    uint32_t changes;
+    uint64_t dirtyModels;
     {
-        uint32_t value = Model_to_U32(m_model);
+        TxConfigGuard guard;
+        if (!m_modified || m_committing)
+            return 0;
+        m_committing = true;
+        snapshot = m_config;
+        changes = m_modified;
+        dirtyModels = m_dirtyModels;
+        m_modified = 0;
+        m_dirtyModels = 0;
+    }
+    for (unsigned i = 0; i < CONFIG_TX_MODEL_CNT; ++i)
+    {
+        if (!(dirtyModels & (1ULL << i)))
+            continue;
 #if defined(ZARNITSA_SLOW_LINK)
         char model[10] = "znmod";
 #else
         char model[10] = "model";
 #endif
-        itoa(m_modelId, model+5, 10);
-        nvs_set_u32(handle, model, value);
+        itoa(i, model+5, 10);
+        nvs_set_u32(handle, model, Model_to_U32(&snapshot.model_config[i]));
     }
-    if (m_modified & EVENT_CONFIG_VTX_CHANGED)
+    if (changes & EVENT_CONFIG_VTX_CHANGED)
     {
         uint32_t value =
-            m_config.vtxBand << 24 |
-            m_config.vtxChannel << 16 |
-            m_config.vtxPower << 8 |
-            m_config.vtxPitmode;
+            snapshot.vtxBand << 24 |
+            snapshot.vtxChannel << 16 |
+            snapshot.vtxPower << 8 |
+            snapshot.vtxPitmode;
         nvs_set_u32(handle, "vtx", value);
     }
-    if (m_modified & EVENT_CONFIG_FAN_CHANGED)
+    if (changes & EVENT_CONFIG_FAN_CHANGED)
     {
-        uint32_t value = m_config.fanMode;
+        uint32_t value = snapshot.fanMode;
         nvs_set_u32(handle, "fan", value);
-        nvs_set_u8(handle, "fanthresh", m_config.powerFanThreshold);
+        nvs_set_u8(handle, "fanthresh", snapshot.powerFanThreshold);
     }
-    if (m_modified & EVENT_CONFIG_MOTION_CHANGED)
+    if (changes & EVENT_CONFIG_MOTION_CHANGED)
     {
-        uint32_t value = m_config.motionMode;
+        uint32_t value = snapshot.motionMode;
         nvs_set_u32(handle, "motion", value);
     }
-    if (m_modified & EVENT_CONFIG_MAIN_CHANGED)
+    if (changes & EVENT_CONFIG_MAIN_CHANGED)
     {
-        nvs_set_u8(handle, "backpackdisable", m_config.backpackDisable);
-        nvs_set_u8(handle, "backpacktlmen", m_config.backpackTlmMode);
-        nvs_set_u8(handle, "dvraux", m_config.dvrAux);
-        nvs_set_u8(handle, "dvrstartdelay", m_config.dvrStartDelay);
-        nvs_set_u8(handle, "dvrstopdelay", m_config.dvrStopDelay);
+        nvs_set_u8(handle, "backpackdisable", snapshot.backpackDisable);
+        nvs_set_u8(handle, "backpacktlmen", snapshot.backpackTlmMode);
+        nvs_set_u8(handle, "dvraux", snapshot.dvrAux);
+        nvs_set_u8(handle, "dvrstartdelay", snapshot.dvrStartDelay);
+        nvs_set_u8(handle, "dvrstopdelay", snapshot.dvrStopDelay);
     }
-    if (m_modified & EVENT_CONFIG_BUTTON_CHANGED)
+    if (changes & EVENT_CONFIG_BUTTON_CHANGED)
     {
-        nvs_set_u32(handle, "button1", m_config.buttonColors[0].raw);
-        nvs_set_u32(handle, "button2", m_config.buttonColors[1].raw);
+        nvs_set_u32(handle, "button1", snapshot.buttonColors[0].raw);
+        nvs_set_u32(handle, "button2", snapshot.buttonColors[1].raw);
     }
-    if (m_modified & EVENT_CONFIG_VERSION_CHANGED)
+    if (changes & EVENT_CONFIG_VERSION_CHANGED)
     {
-        nvs_set_u32(handle, "tx_version", m_config.version);
+        nvs_set_u32(handle, "tx_version", snapshot.version);
     }
     nvs_commit(handle);
+    {
+        TxConfigGuard guard;
+        m_committing = false;
+    }
 #else
+    if (!m_modified)
+    {
+        DBGLN("No changes");
+        return 0;
+    }
     // Write the struct to eeprom
     m_eeprom->Put(0, m_config);
     m_eeprom->Commit();
-#endif
     uint32_t changes = m_modified;
     m_modified = 0;
+#endif
     return changes;
+}
+
+void TxConfig::MarkModelChanged()
+{
+    m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+#if defined(PLATFORM_ESP32)
+    m_dirtyModels |= 1ULL << (m_model - m_config.model_config);
+#endif
 }
 
 // Setters
@@ -517,10 +572,11 @@ TxConfig::SetRate(uint8_t rate)
     if (!Zarnitsa::maySelect(rate, isArmed))
         return;
 #endif
+    TxConfigGuard guard;
     if (GetRate() != rate)
     {
         m_model->rate = rate;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
@@ -531,69 +587,76 @@ TxConfig::SetTlm(uint8_t tlm)
     if (tlm != TLM_RATIO_STD && (tlm < TLM_RATIO_1_16 || tlm > TLM_RATIO_1_2))
         return;
 #endif
+    TxConfigGuard guard;
     if (GetTlm() != tlm)
     {
         m_model->tlm = tlm;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetPower(uint8_t power)
 {
+    TxConfigGuard guard;
     if (m_model->power != power)
     {
         m_model->power = power;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetDynamicPower(bool dynamicPower)
 {
+    TxConfigGuard guard;
     if (m_model->dynamicPower != dynamicPower)
     {
         m_model->dynamicPower = dynamicPower;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetBoostChannel(uint8_t boostChannel)
 {
+    TxConfigGuard guard;
     if (GetBoostChannel() != boostChannel)
     {
         m_model->boostChannel = boostChannel;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetSwitchMode(uint8_t switchMode)
 {
+    TxConfigGuard guard;
 #if defined(ZARNITSA_SLOW_LINK)
     switchMode = ZarnitsaSwitchMode(switchMode, GetLinkMode() == TX_MAVLINK_MODE);
 #endif
     if (GetSwitchMode() != switchMode)
     {
         m_model->switchMode = switchMode;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetAntennaMode(uint8_t txAntenna)
 {
+    TxConfigGuard guard;
     if (GetAntennaMode() != txAntenna)
     {
         m_model->txAntenna = txAntenna;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetLinkMode(uint8_t linkMode)
 {
+    TxConfigGuard guard;
     if (GetLinkMode() != linkMode)
     {
         m_model->linkMode = linkMode;
@@ -603,23 +666,26 @@ TxConfig::SetLinkMode(uint8_t linkMode)
             m_model->tlm = TLM_RATIO_1_2;
             m_model->switchMode = smHybridOr16ch; // Force Hybrid / 16ch/2 switch modes for mavlink
         }
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED | EVENT_CONFIG_MAIN_CHANGED;
+        MarkModelChanged();
+        m_modified |= EVENT_CONFIG_MAIN_CHANGED;
     }
 }
 
 void
 TxConfig::SetModelMatch(bool modelMatch)
 {
+    TxConfigGuard guard;
     if (GetModelMatch() != modelMatch)
     {
         m_model->modelMatch = modelMatch;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetVtxBand(uint8_t vtxBand)
 {
+    TxConfigGuard guard;
     if (m_config.vtxBand != vtxBand)
     {
         m_config.vtxBand = vtxBand;
@@ -630,6 +696,7 @@ TxConfig::SetVtxBand(uint8_t vtxBand)
 void
 TxConfig::SetVtxChannel(uint8_t vtxChannel)
 {
+    TxConfigGuard guard;
     if (m_config.vtxChannel != vtxChannel)
     {
         m_config.vtxChannel = vtxChannel;
@@ -640,6 +707,7 @@ TxConfig::SetVtxChannel(uint8_t vtxChannel)
 void
 TxConfig::SetVtxPower(uint8_t vtxPower)
 {
+    TxConfigGuard guard;
     if (m_config.vtxPower != vtxPower)
     {
         m_config.vtxPower = vtxPower;
@@ -650,6 +718,7 @@ TxConfig::SetVtxPower(uint8_t vtxPower)
 void
 TxConfig::SetVtxPitmode(uint8_t vtxPitmode)
 {
+    TxConfigGuard guard;
     if (m_config.vtxPitmode != vtxPitmode)
     {
         m_config.vtxPitmode = vtxPitmode;
@@ -660,6 +729,7 @@ TxConfig::SetVtxPitmode(uint8_t vtxPitmode)
 void
 TxConfig::SetPowerFanThreshold(uint8_t powerFanThreshold)
 {
+    TxConfigGuard guard;
     if (m_config.powerFanThreshold != powerFanThreshold)
     {
         m_config.powerFanThreshold = powerFanThreshold;
@@ -679,6 +749,7 @@ TxConfig::SetStorageProvider(ELRS_EEPROM *eeprom)
 void
 TxConfig::SetFanMode(uint8_t fanMode)
 {
+    TxConfigGuard guard;
     if (m_config.fanMode != fanMode)
     {
         m_config.fanMode = fanMode;
@@ -689,6 +760,7 @@ TxConfig::SetFanMode(uint8_t fanMode)
 void
 TxConfig::SetMotionMode(uint8_t motionMode)
 {
+    TxConfigGuard guard;
     if (m_config.motionMode != motionMode)
     {
         m_config.motionMode = motionMode;
@@ -699,6 +771,7 @@ TxConfig::SetMotionMode(uint8_t motionMode)
 void
 TxConfig::SetDvrAux(uint8_t dvrAux)
 {
+    TxConfigGuard guard;
     if (GetDvrAux() != dvrAux)
     {
         m_config.dvrAux = dvrAux;
@@ -709,6 +782,7 @@ TxConfig::SetDvrAux(uint8_t dvrAux)
 void
 TxConfig::SetDvrStartDelay(uint8_t dvrStartDelay)
 {
+    TxConfigGuard guard;
     if (GetDvrStartDelay() != dvrStartDelay)
     {
         m_config.dvrStartDelay = dvrStartDelay;
@@ -719,6 +793,7 @@ TxConfig::SetDvrStartDelay(uint8_t dvrStartDelay)
 void
 TxConfig::SetDvrStopDelay(uint8_t dvrStopDelay)
 {
+    TxConfigGuard guard;
     if (GetDvrStopDelay() != dvrStopDelay)
     {
         m_config.dvrStopDelay = dvrStopDelay;
@@ -729,6 +804,7 @@ TxConfig::SetDvrStopDelay(uint8_t dvrStopDelay)
 void
 TxConfig::SetBackpackDisable(bool backpackDisable)
 {
+    TxConfigGuard guard;
     if (m_config.backpackDisable != backpackDisable)
     {
         m_config.backpackDisable = backpackDisable;
@@ -739,6 +815,7 @@ TxConfig::SetBackpackDisable(bool backpackDisable)
 void
 TxConfig::SetBackpackTlmMode(uint8_t mode)
 {
+    TxConfigGuard guard;
     if (m_config.backpackTlmMode != mode)
     {
         m_config.backpackTlmMode = mode;
@@ -749,6 +826,7 @@ TxConfig::SetBackpackTlmMode(uint8_t mode)
 void
 TxConfig::SetButtonActions(uint8_t button, tx_button_color_t *action)
 {
+    TxConfigGuard guard;
     if (m_config.buttonColors[button].raw != action->raw) {
         m_config.buttonColors[button].raw = action->raw;
         m_modified |= EVENT_CONFIG_BUTTON_CHANGED;
@@ -758,31 +836,26 @@ TxConfig::SetButtonActions(uint8_t button, tx_button_color_t *action)
 void
 TxConfig::SetPTRStartChannel(uint8_t ptrStartChannel)
 {
+    TxConfigGuard guard;
     if (ptrStartChannel != m_model->ptrStartChannel) {
         m_model->ptrStartChannel = ptrStartChannel;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetPTREnableChannel(uint8_t ptrEnableChannel)
 {
+    TxConfigGuard guard;
     if (ptrEnableChannel != m_model->ptrEnableChannel) {
         m_model->ptrEnableChannel = ptrEnableChannel;
-        m_modified |= EVENT_CONFIG_MODEL_CHANGED;
+        MarkModelChanged();
     }
 }
 
 void
 TxConfig::SetDefaults(bool commit)
 {
-    // Reset everything to 0/false and then just set anything that zero is not appropriate
-    memset(&m_config, 0, sizeof(m_config));
-
-    m_config.version = TX_CONFIG_VERSION | TX_CONFIG_MAGIC;
-    m_config.powerFanThreshold = PWR_250mW;
-    m_modified = ALL_CHANGED;
-
     // Set defaults for button 1
     tx_button_color_t default_actions1 = {
         .val = {
@@ -793,7 +866,6 @@ TxConfig::SetDefaults(bool commit)
             }
         }
     };
-    m_config.buttonColors[0].raw = default_actions1.raw;
 
     // Set defaults for button 2
     tx_button_color_t default_actions2 = {
@@ -805,41 +877,39 @@ TxConfig::SetDefaults(bool commit)
             }
         }
     };
-    m_config.buttonColors[1].raw = default_actions2.raw;
 
-    for (unsigned i=0; i<CONFIG_TX_MODEL_CNT; i++)
+    model_config_t defaultModel{};
+#if defined(RADIO_SX127X)
+    defaultModel.rate = enumRatetoIndexSafe(RATE_LORA_900_200HZ);
+#elif defined(RADIO_LR1121)
+    defaultModel.rate = enumRatetoIndexSafe(POWER_OUTPUT_VALUES_COUNT == 0 ? RATE_LORA_2G4_250HZ : RATE_LORA_900_200HZ);
+#elif defined(ZARNITSA_SLOW_LINK)
+    defaultModel.rate = Zarnitsa::defaultRate;
+#elif defined(RADIO_SX128X)
+    defaultModel.rate = enumRatetoIndexSafe(RATE_LORA_2G4_250HZ);
+#endif
+    defaultModel.power = POWERMGNT::getDefaultPower();
+
     {
-        SetModelId(i);
-        #if defined(RADIO_SX127X)
-            SetRate(enumRatetoIndexSafe(RATE_LORA_900_200HZ));
-        #elif defined(RADIO_LR1121)
-            SetRate(enumRatetoIndexSafe(POWER_OUTPUT_VALUES_COUNT == 0 ? RATE_LORA_2G4_250HZ : RATE_LORA_900_200HZ));
-        #elif defined(ZARNITSA_SLOW_LINK)
-            SetRate(Zarnitsa::defaultRate);
-        #elif defined(RADIO_SX128X)
-            SetRate(enumRatetoIndexSafe(RATE_LORA_2G4_250HZ));
-        #endif
-        SetPower(POWERMGNT::getDefaultPower());
+        TxConfigGuard guard;
+        memset(&m_config, 0, sizeof(m_config));
+        m_config.version = TX_CONFIG_VERSION | TX_CONFIG_MAGIC;
+        m_config.powerFanThreshold = PWR_250mW;
+        m_config.buttonColors[0].raw = default_actions1.raw;
+        m_config.buttonColors[1].raw = default_actions2.raw;
+        for (auto &model : m_config.model_config)
+            model = defaultModel;
+        m_model = m_config.model_config;
+        m_modified = commit ? ALL_CHANGED : 0;
 #if defined(PLATFORM_ESP32)
-        // ESP32 nvs needs to commit every model
-        if (commit)
-        {
-            m_modified |= EVENT_CONFIG_MODEL_CHANGED;
-            Commit();
-        }
+        // A reset replaces all slots, including all-zero defaults. Load writes none.
+        m_dirtyModels = commit ? UINT64_MAX : 0;
 #endif
     }
-
-#if !defined(PLATFORM_ESP32)
-    // ESP8266 just needs one commit
     if (commit)
     {
         Commit();
     }
-#endif
-
-    SetModelId(0);
-    m_modified = 0;
 }
 
 /**
@@ -849,11 +919,13 @@ TxConfig::SetDefaults(bool commit)
 bool
 TxConfig::SetModelId(uint8_t modelId)
 {
+    if (modelId >= CONFIG_TX_MODEL_CNT)
+        return false;
+    TxConfigGuard guard;
     model_config_t *newModel = &m_config.model_config[modelId];
     if (newModel != m_model)
     {
         m_model = newModel;
-        m_modelId = modelId;
         return true;
     }
 
