@@ -79,8 +79,9 @@ class DevicesPage(ctk.CTkScrollableFrame):
         pair.pack(fill="x", pady=(0, theme.PAD))
         h1(pair, "Прошивка пары TX + RX").pack(anchor="w", padx=theme.PAD,
                                                pady=(theme.PAD, 4))
-        muted(pair, "Откройте хранилище и сохраните параметры на вкладке «Связь». "
-                    "Фраза привязки не записывается в super_defines.txt.",
+        muted(pair, "Выберите ключ и сохраните «Связь». Для прошивки .znfw нужны то же "
+                    "хранилище и та же пара. Предпочтителен UART: по WiFi образ "
+                    "передаётся открытым HTTP. На плате шифрование не включается.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD)
         accent_button(pair, "Собрать и прошить пару",
                       self.flash_pair, height=40).pack(padx=theme.PAD,
@@ -487,7 +488,8 @@ class VaultPage(ctk.CTkFrame):
         return True
 
     def _change_password(self):
-        password = simpledialog.askstring("Зарница", "Новый пароль (от 12 символов):",
+        password = simpledialog.askstring("Зарница", "После смены пароля соберите .znfw заново.\n"
+                                          "Новый пароль (от 12 символов):",
                                           show="•", parent=self)
         if password is None or not self.app.vault.is_open:
             return

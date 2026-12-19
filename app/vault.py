@@ -11,6 +11,7 @@ import time
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from cryptography.exceptions import InvalidTag
@@ -80,6 +81,7 @@ class Vault:
         self._keys = plain["keys"]
 
     def lock(self):
+        self.revision = object()
         self._magic = None
         self._raw_key = None
         self._salt = None
@@ -116,6 +118,7 @@ class Vault:
                 os.unlink(tmp)
             except FileNotFoundError:
                 pass
+        self.revision = object()
         self._magic, self._salt, self._raw_key, self._keys = magic, salt, key, keys
 
     def _require_open(self):
@@ -125,6 +128,16 @@ class Vault:
     def keys(self):
         self._require_open()
         return [k.copy() for k in self._keys]
+
+    def firmware_key(self, label, preset):
+        """Отдельный ключ платы и записи, не зависящий от короткого UID."""
+        self._require_open()
+        for record in self._keys:
+            if record["label"] == label:
+                context = json.dumps([preset, label, record["phrase"]]).encode()
+                return HKDF(algorithm=hashes.SHA256(), length=32, salt=self._salt,
+                            info=b"Zarnitsa/firmware/v1\0" + context).derive(self._raw_key)
+        raise VaultError("Выбранная пара не найдена")
 
     def add_key(self, label, phrase):
         self._require_open()
