@@ -2,7 +2,9 @@
 // hardware serial port, clock and persistent configuration stubbed out.
 #include <cassert>
 class String;
+#include "../firmware/lib/DEVICE/device.cpp"
 #include "../firmware/src/rx-serial/devSerialIO.cpp"
+#include "../firmware/src/rx-serial/SerialSUMD.cpp"
 
 RxConfig::RxConfig() : m_config{} {}
 void RxConfig::SetUID(uint8_t *) {}
@@ -41,6 +43,71 @@ struct Port : SerialIO
 
 Port port;
 SerialIO *serialIO = &port;
+
+struct Capture : HardwareSerial
+{
+    unsigned frames = 0;
+    size_t write(const uint8_t *data, size_t size) override
+    {
+        assert(size == SUMD_FRAME_16CH_LEN && data[0] == 0xa8 && data[1] == 1 && data[2] == 16);
+        ++frames;
+        return size;
+    }
+};
+
+static void testReconfiguration()
+{
+    Port immediate;
+    immediate.immediate = true;
+    serialIO = &immediate;
+    for (auto &channel : ChannelData)
+        channel = CRSF_CHANNEL_VALUE_MID;
+    ChannelData[6] = CRSF_CHANNEL_VALUE_2000;
+
+    device_affinity_t devices[] = {{&Serial0_device, 1}};
+    devicesRegister(devices, 1);
+    devicesInit();
+    devicesStart();
+
+    connectionState = connected;
+    devicesTriggerEvent(EVENT_CONNECTION_CHANGED);
+    devicesUpdate(0); // CRSF parks its timeout at DURATION_NEVER.
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE);
+    devicesUpdate(1); // Config committed, but old driver still installed.
+
+    Capture uart;
+    SerialSUMD sumd(uart, uart);
+    serialIO = &sumd;
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE); // Deferred replacement finished.
+    crsfRCFrameAvailable();
+    sendImmediateRC();
+    assert(uart.frames == 0);
+    devicesUpdate(102);
+    assert(uart.frames == 1);
+    crsfRCFrameAvailable();
+    devicesUpdate(111);
+    assert(uart.frames == 1);
+    devicesUpdate(112);
+    assert(uart.frames == 2);
+
+    serialIO = &immediate;
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE);
+    crsfRCFrameAvailable();
+    devicesUpdate(113);
+    assert(!immediate.available);
+    sendImmediateRC();
+    assert(immediate.available && !immediate.failsafeSeen);
+
+    connectionState = disconnected;
+    devicesTriggerEvent(EVENT_CONNECTION_CHANGED);
+    devicesUpdate(114);
+    Port replacement;
+    serialIO = &replacement;
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE);
+    devicesUpdate(215);
+    assert(replacement.failsafeSeen && !replacement.available);
+    serialIO = &port;
+}
 
 int main()
 {
@@ -82,5 +149,6 @@ int main()
         port.dispatch();
         assert(!port.available && port.failsafeSeen);
     }
-    puts("RX serial: stale frames suppressed, immediate/deferred outputs and failsafe passed");
+    testReconfiguration();
+    puts("RX serial: stale frames, CRSF/SUMD scheduling and replacement failsafe passed");
 }

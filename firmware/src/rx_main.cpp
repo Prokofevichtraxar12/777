@@ -137,6 +137,9 @@ uint32_t serialBaud;
 #endif
 
 SerialIO *serialIO = nullptr;
+// SYNC changes config before the deferred UART replacement. Only the
+// installed MAVLink driver can service its queues in the meantime.
+static SerialMavlink *activeMavlink = nullptr;
 
 #define SERIAL_PROTOCOL_RX Serial
 #define SERIAL1_PROTOCOL_RX Serial1
@@ -527,7 +530,7 @@ bool ICACHE_RAM_ATTR HandleSendDataDl()
     bool tlmQueued = false;
     if (firmwareOptions.is_airport)
     {
-        tlmQueued = ((SerialAirPort *)serialIO)->isTlmQueued();
+        tlmQueued = serialIO && ((SerialAirPort *)serialIO)->isTlmQueued();
     }
     else
     {
@@ -1118,7 +1121,8 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_DataUl(OTA_Packet_s const * const ot
 {
     if (firmwareOptions.is_airport)
     {
-        OtaUnpackAirportData(otaPktPtr, &((SerialAirPort *)serialIO)->apOutputBuffer);
+        if (serialIO)
+            OtaUnpackAirportData(otaPktPtr, &((SerialAirPort *)serialIO)->apOutputBuffer);
         return;
     }
 
@@ -1511,9 +1515,9 @@ void DataUlReceiveComplete()
         break;
     case MSP_ELRS_MAVLINK_TLM: // 0xFD
         // raw mavlink data
-        if (config.GetSerialProtocol() == PROTOCOL_MAVLINK)
+        if (activeMavlink && config.GetSerialProtocol() == PROTOCOL_MAVLINK)
         {
-            ((SerialMavlink *)serialIO)->forwardMessage(DataUlBuffer);
+            activeMavlink->forwardMessage(DataUlBuffer);
         }
         break;
     default:
@@ -1637,7 +1641,8 @@ static void setupSerial()
     }
     else if (mavlinkSerialOutput)
     {
-        serialIO = new SerialMavlink(SERIAL_PROTOCOL_TX, SERIAL_PROTOCOL_RX);
+        activeMavlink = new SerialMavlink(SERIAL_PROTOCOL_TX, SERIAL_PROTOCOL_RX);
+        serialIO = activeMavlink;
     }
     else if (config.GetSerialProtocol() == PROTOCOL_MSP_DISPLAYPORT)
     {
@@ -1668,14 +1673,24 @@ static void setupSerial()
 #endif
 }
 
+static SerialIO *detachSerial(SerialIO *&port)
+{
+    // TOCK can run again by the time the deferred callback fires. Unpublish
+    // the driver first, without masking interrupts across UART I/O or delete.
+    noInterrupts();
+    SerialIO *old = port;
+    port = nullptr;
+    interrupts();
+    return old;
+}
+
 #if defined(PLATFORM_ESP32)
 static void serial1Shutdown()
 {
-    if(serial1IO != nullptr)
+    if (auto *old = detachSerial(serial1IO))
     {
         Serial1.end();
-        delete serial1IO;
-        serial1IO = nullptr;
+        delete old;
     }
 }
 
@@ -1758,6 +1773,7 @@ void reconfigureSerial1()
 {
     serial1Shutdown();
     setupSerial1();
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE);
 }
 #else
     void setupSerial1() {};
@@ -1767,11 +1783,11 @@ void reconfigureSerial1()
 static void serialShutdown()
 {
     BackpackOrLogStrm = new NullStream();
-    if(serialIO != nullptr)
+    activeMavlink = nullptr;
+    if (auto *old = detachSerial(serialIO))
     {
         Serial.end();
-        delete serialIO;
-        serialIO = nullptr;
+        delete old;
     }
 }
 
@@ -1779,6 +1795,8 @@ void reconfigureSerial()
 {
     serialShutdown();
     setupSerial();
+    // The config commit event may already have run against the old driver.
+    devicesTriggerEvent(EVENT_CONFIG_SERIAL_CHANGE);
 }
 
 static void setupConfigAndPocCheck()
@@ -2479,7 +2497,8 @@ void loop()
         DataDlSender.SetDataToTransmit(DataDlBuffer, nextPlayloadSize);
     }
 
-    if (config.GetSerialProtocol() == PROTOCOL_MAVLINK && !DataDlSender.IsActive() && ((SerialMavlink *)serialIO)->GetNextPayload(&nextPlayloadSize, DataDlBuffer))
+    if (activeMavlink && config.GetSerialProtocol() == PROTOCOL_MAVLINK && !DataDlSender.IsActive() &&
+        activeMavlink->GetNextPayload(&nextPlayloadSize, DataDlBuffer))
     {
         DataDlSender.SetDataToTransmit(DataDlBuffer, nextPlayloadSize);
     }
