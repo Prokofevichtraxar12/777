@@ -8,6 +8,9 @@
 #include "common.h"
 #include "options.h"
 #include "logging.h"
+#if defined(ZARNITSA_AIR_CRYPTO)
+#include "AirCrypto.h"
+#endif
 
 #if defined(PLATFORM_ESP32)
 #include <esp_system.h>
@@ -34,6 +37,20 @@ static uint8_t sendsLeft;      // TX: repeats left
 static bool confirmed;         // TX: the RX echoed the packet back
 static bool armRequested;      // TX: the loop should arm a fresh session
 static uint8_t txRetries;      // TX: failed handshakes on this connection
+// Crypto negotiation rides the fullDomain bit of the session packet: the TX
+// offers payload encryption, the RX echoes the bit only if it will encrypt
+static bool wantCrypto;        // TX: offer encryption on the next arm
+static bool pendingCrypto;     // RX: the offered switch includes encryption
+static bool confirmedCrypto;   // TX: the RX agreed to encrypt
+static bool cryptoCapable = true; // RX: false when local mode forbids crypto (gemini)
+
+// Gemini telemetry spans two different payloads over the same slot; the slot
+// IV could only be reused (keystream reuse) or made ambiguous (the receiving
+// side cannot tell which copy arrived). Single-radio targets never set this.
+void SessionLink_SetCryptoCapable(bool capable)
+{
+    cryptoCapable = capable;
+}
 
 static SessionLinkRadioApplyCb radioApplyCb;
 
@@ -94,12 +111,20 @@ static void ICACHE_RAM_ATTR clearState()
     armRequested = false;
     sendsLeft = 0;
     txRetries = 0;
+    pendingCrypto = false;
+    confirmedCrypto = false;
 }
 
 void ICACHE_RAM_ATTR SessionLink_OnLinkDown()
 {
     const bool wasActive = active;
     clearState();
+#if defined(ZARNITSA_AIR_CRYPTO)
+    if (AirCrypto_IsActive())
+    {
+        AirCrypto_SessionStop();
+    }
+#endif
     if (wasActive)
     {
         // Back to the UID rendezvous layer so the pair can find each other
@@ -144,11 +169,17 @@ void SessionLink_TxUpdate()
     {
         pendingNonce = 0xA5A5A5A5U;
     }
+#if defined(ZARNITSA_AIR_CRYPTO)
+    wantCrypto = true;
+#else
+    wantCrypto = false;
+#endif
     applyNonce = OtaNonce + SESSIONLINK_APPLY_DELAY;
     pending = true;
     active = false;
     initiator = true;
     confirmed = false;
+    confirmedCrypto = false;
     sendsLeft = SESSIONLINK_BURST_SENDS;
     DBGLN("SessionLink: armed, apply at nonce %u", applyNonce);
 }
@@ -157,7 +188,10 @@ static void ICACHE_RAM_ATTR packSession(OTA_AutoTune_s *pkt)
 {
     pkt->version = OTA_VERSION_ID;
     pkt->kind = SESSIONLINK_PKT_KIND;
-    pkt->fullDomain = 0;
+    // The initiator offers encryption, the peer echoes the offer only when
+    // it can take it; an older peer always echoes 0 and gets a plaintext
+    // session, so mixed pairs never lose the link over crypto
+    pkt->fullDomain = (initiator ? wantCrypto : pendingCrypto) ? 1 : 0;
     pkt->applyNonce = applyNonce;
     pkt->mask[0] = (uint8_t)pendingNonce;
     pkt->mask[1] = (uint8_t)(pendingNonce >> 8);
@@ -199,6 +233,7 @@ void ICACHE_RAM_ATTR SessionLink_TxReceive(const OTA_AutoTune_s *pkt)
     {
         // The RX has the switch scheduled; stop repeating, still apply
         confirmed = true;
+        confirmedCrypto = pkt->fullDomain;
     }
 }
 
@@ -217,6 +252,11 @@ void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
     }
     pendingNonce = unpackNonce(pkt);
     applyNonce = pkt->applyNonce;
+#if defined(ZARNITSA_AIR_CRYPTO)
+    pendingCrypto = pkt->fullDomain && cryptoCapable;
+#else
+    pendingCrypto = false;
+#endif
     pending = true;
 }
 
@@ -255,6 +295,17 @@ void ICACHE_RAM_ATTR SessionLink_MaybeApply(uint8_t nonce)
     active = true;
     const uint32_t seed = SessionLink_MixSeed(OtaGetUidSeed(), pendingNonce);
     reseed(seed, SessionLink_CrcXor(seed));
+#if defined(ZARNITSA_AIR_CRYPTO)
+    // The anchor is the nonce grid point where the switch actually fired
+    // (identical on both sides), not necessarily applyNonce itself. The
+    // initiator applies one slot early, so its apply-tick packet gets a
+    // reserved IV instead of the IV 0 the peer will use a slot later
+    if (initiator ? confirmedCrypto : pendingCrypto)
+    {
+        AirCrypto_SessionStart(pendingNonce, nonce, initiator);
+        DBGLN("SessionLink: payload encryption active");
+    }
+#endif
     DBGLN("SessionLink: session layer active");
 }
 

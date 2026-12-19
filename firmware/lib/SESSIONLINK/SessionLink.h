@@ -50,6 +50,10 @@ void ICACHE_RAM_ATTR SessionLink_TxReceive(const OTA_AutoTune_s *pkt);
 void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt);
 bool ICACHE_RAM_ATTR SessionLink_RxGetTelemetry(OTA_AutoTune_s *pkt);
 
+// RX: declare whether this unit may encrypt (false in gemini mode, where
+// telemetry spans two different payloads over one slot IV). Default true.
+void SessionLink_SetCryptoCapable(bool capable);
+
 // Both sides: call from the FHSS hop handler with the current OtaNonce
 void ICACHE_RAM_ATTR SessionLink_MaybeApply(uint8_t nonce);
 
