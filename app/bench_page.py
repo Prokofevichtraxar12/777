@@ -256,6 +256,9 @@ class BenchPage(ctk.CTkScrollableFrame):
                                                 else run.values[run.channel - 1])
             else:
                 values = self.reader.poll(now)
+                # Count time spent in USB I/O before accepting the sample.
+                now = time.monotonic_ns() // 1000000
+                self.reader.check_deadline(now)
             if values is not None:
                 self._sample(now, values)
         except (OSError, ValueError) as exc:

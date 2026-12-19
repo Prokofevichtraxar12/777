@@ -57,6 +57,28 @@ class FC:
 
 
 class VerifyTests(unittest.TestCase):
+    def test_status_and_rc_must_finish_within_one_timeout(self):
+        for rc_request, rc_reply in ((2530, None), (600, 615), (600, 614)):
+            with self.subTest(request=rc_request, reply=rc_reply):
+                port = FC()
+                reader = Reader(port)
+                for now in (0, 15, 30):  # BOXIDS, then a fragmented STATUS
+                    self.assertIsNone(reader.poll(now))
+                self.assertEqual(port.commands, [BOXIDS, STATUS])
+                self.assertEqual(reader.next, RC)
+                if rc_reply is None:
+                    with self.assertRaisesRegex(ValueError, "MSP"):
+                        reader.poll(rc_request)
+                    self.assertNotIn(RC, port.commands)
+                    continue
+                self.assertIsNone(reader.poll(rc_request))
+                self.assertEqual(port.commands[-1], RC)
+                if rc_reply == 615:  # 600 ms from STATUS request, not its last byte
+                    with self.assertRaisesRegex(ValueError, "MSP"):
+                        reader.poll(rc_reply)
+                else:
+                    self.assertEqual(reader.poll(rc_reply), tuple(port.channels))
+
     def test_fragmented_jumbo_adjustments(self):
         port = FC()
         port.info[ADJUSTMENT_RANGES] = bytes(290) + bytes((0, 4, 20, 48, 5, 2, 0, 0, 0, 0))
@@ -213,7 +235,8 @@ class VerifyPageTests(unittest.TestCase):
 
         test_dir = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(milstudio, "app_dir", return_value=test_dir))
-        self.enterContext(patch("backend.list_ports", return_value=["COM5"]))
+        ports = self.enterContext(patch("backend.list_ports", return_value=["COM5"]))
+        self.enterContext(patch("pages.list_ports", ports))
         serial = self.enterContext(patch("bench_page.serial.Serial"))
         app = milstudio.MilStudio()
 
@@ -229,6 +252,56 @@ class VerifyPageTests(unittest.TestCase):
         clock = self.enterContext(patch("bench_page.time.monotonic_ns", return_value=0))
         return app, page, serial, clock
 
+    def _tick(self, page, clock, ms=15):
+        clock.return_value += ms * 1_000_000
+        page.after_cancel(page.timer)
+        page._tick()
+
+    def test_stale_status_cannot_prompt_or_complete_monitor(self):
+        _, page, serial, clock = self._bench()
+        for monitor in (False, True):
+            with self.subTest(monitor=monitor):
+                page.stop()
+                port = serial.return_value = FC()
+                (page.scan_usb if monitor else page.start_usb)()
+                for _ in range(100):
+                    if (page.reader.info and page.reader.next == RC and page.reader.pending is None
+                            and bool(page.audit) == monitor):
+                        break
+                    self._tick(page, clock)
+                else:
+                    self.fail("Expected a disarmed STATUS after inventory")
+                self.assertEqual(port.commands[-1], STATUS)
+                port.flags = 1 << port.box_ids.index(27)  # FAILSAFE while the UI was paused
+                self._tick(page, clock, 2500)
+                self.assertTrue(port.closed)
+                self.assertEqual(port.commands[-1], STATUS)
+                self.assertIsNone(page.report)
+                self.assertNotIn("Шаг", page.message.cget("text"))
+                self.assertIn("MSP", page.message.cget("text"))
+
+    def test_rc_expiring_during_read_is_not_observed(self):
+        _, page, serial, clock = self._bench()
+        port = serial.return_value = FC()
+        read = port.read
+
+        def slow_read(size):
+            data = read(size)
+            if port.commands[-1] == RC and not port.buffer:
+                clock.return_value += 600_000_000
+            return data
+
+        port.read = slow_read
+        page.start_usb()
+        for _ in range(10):
+            if not page.active:
+                break
+            self._tick(page, clock)
+        self.assertTrue(port.closed)
+        self.assertEqual(port.commands, [BOXIDS, STATUS, RC])
+        self.assertEqual(page.run.samples, 0)
+        self.assertIsNone(page.report)
+
     def test_preflight_position_change_cannot_start_a_hold(self):
         _, page, serial, clock = self._bench()
         for after_samples, initial, moved in ((1, 1200, 1400), (2, 1600, 1800)):
@@ -241,9 +314,7 @@ class VerifyPageTests(unittest.TestCase):
                         break
                     if page.run.samples == after_samples:
                         port.channels[6] = moved
-                    clock.return_value += 8_000_000
-                    page.after_cancel(page.timer)
-                    page._tick()
+                    self._tick(page, clock, 8)
                 self.assertTrue(port.closed)
                 self.assertIn("AUX изменился", page.message.cget("text"))
                 self.assertFalse(page.run.steps)
@@ -259,9 +330,7 @@ class VerifyPageTests(unittest.TestCase):
                     break
                 if move and page.audit:
                     serial.return_value.channels[page.run.channel - 1] = 1000 + 500 * page.run.target
-                clock.return_value += 20_000_000
-                page.after_cancel(page.timer)
-                page._tick()
+                self._tick(page, clock, 20)
             self.assertFalse(page.active)
             self.assertTrue(serial.return_value.closed)
 
