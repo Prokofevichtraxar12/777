@@ -79,7 +79,7 @@ uint32_t SyncPacketLastSent = 0;
 static enum { stbIdle, stbRequested, stbBoosting } syncTelemBoostState = stbIdle;
 ////////////////////////////////////////////////
 
-static uint32_t LastTLMpacketRecv_Ms = 0;
+static volatile uint32_t LastTLMpacketRecv_Ms = 0;
 static uint32_t LinkStatsLastReported_Ms = 0;
 static uint32_t RxDisconnected_Ms = 0;
 static bool commitInProgress = false;
@@ -1213,6 +1213,13 @@ static void UpdateConnectDisconnectStatus()
   // Capture the last before now so it will always be <= now
   const uint32_t lastTlmMillis = LastTLMpacketRecv_Ms;
   const uint32_t now = millis();
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_SESSION_LINK)
+  // A missing downlink is not proof the RX stopped receiving controls.
+  // Keep sending on the same sequence until the normal RX loss horizon,
+  // without extending the connected indication or rate-change permission.
+  const bool retain = SessionLink_IsActive() && lastTlmMillis &&
+      now - lastTlmMillis <= ExpressLRS_currAirRate_RFperfParams->DisconnectTimeoutMs;
+#endif
   if (lastTlmMillis && ((now - lastTlmMillis) <= msConnectionLostTimeout))
   {
     if (connectionState != connected)
@@ -1230,15 +1237,26 @@ static void UpdateConnectDisconnectStatus()
   else if (connectionState == connected ||
     (connectionState == awaitingModelId && (now - rfModeLastChangedMS) > ExpressLRS_currAirRate_RFperfParams->DisconnectTimeoutMs))
   {
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_SESSION_LINK)
+    setConnectionState(disconnected, retain);
+#else
     setConnectionState(disconnected);
+#endif
     RxDisconnected_Ms = now;
 #if defined(ZARNITSA_SLOW_LINK)
+    operatorRate.cancel();
     pairSessionMs = now;
     connectionHasModelMatch = false;
 #else
     connectionHasModelMatch = true;
 #endif
   }
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_SESSION_LINK)
+  else if (connectionState == disconnected && !retain && SessionLink_IsActive())
+  {
+    SessionLink_OnLinkDown();
+  }
+#endif
 }
 
 void clearOTAQueue()

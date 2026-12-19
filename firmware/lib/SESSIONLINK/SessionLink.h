@@ -11,9 +11,9 @@
 // or a link loss. Once connected, the TX draws a random 32-bit session nonce
 // and schedules a coordinated switch: both sides reseed the FHSS sequence,
 // the software CRC initializer and (on FLRC rates) the radio sync word/CRC
-// seed from mix(UID, sessionNonce) at an agreed OtaNonce. On disconnect both
-// sides fall back to the UID rendezvous layer and a fresh session is
-// negotiated on the next connect.
+// seed from mix(UID, sessionNonce) at an agreed OtaNonce. On sustained loss
+// both sides fall back to the UID rendezvous layer. A brief telemetry-only
+// outage need not interrupt an otherwise working control link.
 //
 // Changing the schedule is not authentication. The receiver waits for
 // a matching commit before leaving the common rendezvous sequence.

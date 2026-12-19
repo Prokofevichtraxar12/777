@@ -331,17 +331,17 @@ extern connectionState_e connectionState;
 extern void SessionLink_OnLinkDown();
 extern void SessionLink_TxArmRequest();
 #endif
-inline void setConnectionState(connectionState_e newState) {
+inline void setConnectionState(connectionState_e newState, bool preserveSession = false) {
     connectionState = newState;
 #if defined(ZARNITSA_SESSION_LINK)
 #if defined(TARGET_RX)
     // Anything but connected means the RX must sit on the UID rendezvous layer
     if (newState != connected) { SessionLink_OnLinkDown(); }
 #else
-    // Arm on connect; any other state (incl. BLE joystick / WiFi / model
-    // switch detours) drops the session back to the UID rendezvous layer
+    // A short downlink-only timeout still publishes disconnected to the
+    // handset. Explicit radio mode changes always reset the session.
     if (newState == connected) { SessionLink_TxArmRequest(); }
-    else { SessionLink_OnLinkDown(); }
+    else if (newState != disconnected || !preserveSession) { SessionLink_OnLinkDown(); }
 #endif
 #endif
     devicesTriggerEvent(EVENT_CONNECTION_CHANGED);

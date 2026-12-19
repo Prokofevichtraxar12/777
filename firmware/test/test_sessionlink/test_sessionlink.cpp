@@ -238,6 +238,57 @@ void test_lbt_suppressed_commit_does_not_switch_tx(void)
     TEST_ASSERT_FALSE(SessionLink_IsActive());
 }
 
+void test_sparse_echo_commit_and_reconnect(void)
+{
+    // Run the two endpoints in turn with the real serialised messages. At
+    // 1:16 the first downlink is the only echo before the 24-slot switch.
+    connectionState = connected;
+    OtaNonce = 240;
+    SessionLink_TxArmRequest();
+    SessionLink_TxUpdate();
+    OTA_AutoTune_s offer, echo, commit;
+    OtaNonce = 243;
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&offer));
+    SessionLink_TxPacketSent();
+    TEST_ASSERT_EQUAL(8, offer.applyNonce);
+    SessionLink_OnLinkDown();
+    SessionLink_RxReceive(&offer);
+    OtaNonce = 0;
+    TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
+    SessionLink_MaybeApply(8); // throw away this echo
+    TEST_ASSERT_FALSE(SessionLink_IsActive());
+
+    SessionLink_OnLinkDown();
+    OtaNonce = 240;
+    SessionLink_TxArmRequest();
+    SessionLink_TxUpdate(); // fixed test entropy, same offer
+    OtaNonce = 0;
+    SessionLink_TxReceive(&echo);
+    OtaNonce = 3;
+    TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&commit));
+    TEST_ASSERT_EQUAL(SESSIONLINK_COMMIT_KIND, commit.kind);
+    SessionLink_TxPacketSent();
+    SessionLink_MaybeApply(8);
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+    const uint32_t seed = cbSeed;
+    const uint16_t crc = cbCrc;
+    SessionLink_TxArmRequest(); // downlink resumes before the RX timeout
+    SessionLink_TxUpdate();
+    TEST_ASSERT_FALSE(SessionLink_TxGetPacket(&commit));
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+
+    SessionLink_OnLinkDown();
+    OtaNonce = 243;
+    SessionLink_RxReceive(&offer);
+    OtaNonce = 3;
+    SessionLink_RxReceive(&commit);
+    TEST_ASSERT_FALSE(SessionLink_RxGetTelemetry(&echo));
+    SessionLink_MaybeApply(8);
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+    TEST_ASSERT_EQUAL_UINT32(seed, cbSeed);
+    TEST_ASSERT_EQUAL_UINT16(crc, cbCrc);
+}
+
 void test_rx_rejects_past_apply_nonce(void)
 {
     OtaNonce = 10;
@@ -392,6 +443,7 @@ int main(int argc, char **argv)
     RUN_TEST(test_rx_echoes_received_packet);
     RUN_TEST(test_missing_echo_or_foreign_commit_keeps_rx_on_rendezvous);
     RUN_TEST(test_lbt_suppressed_commit_does_not_switch_tx);
+    RUN_TEST(test_sparse_echo_commit_and_reconnect);
     RUN_TEST(test_rx_rejects_past_apply_nonce);
     RUN_TEST(test_rx_rejects_wrong_version);
     RUN_TEST(test_session_apply_switches_layer);

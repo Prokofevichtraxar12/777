@@ -34,7 +34,7 @@ static uint32_t pendingNonce;  // session nonce waiting to be applied
 static uint32_t activeSeed;    // seed of the layer currently in use
 static uint8_t applyNonce;     // OtaNonce at which both sides switch
 static bool pending;           // a switch is scheduled
-static bool active;            // the session layer is in use
+static volatile bool active;   // published by the hop ISR, queried by the main loop
 static bool initiator;         // this side armed the switch (TX role)
 static uint8_t sendsLeft;      // TX: repeats left
 static bool confirmed;         // TX: the RX echoed the packet back
@@ -148,7 +148,8 @@ void ICACHE_RAM_ATTR SessionLink_OnLinkDown()
 
 void ICACHE_RAM_ATTR SessionLink_TxArmRequest()
 {
-    armRequested = true;
+    if (!active)
+        armRequested = true;
 }
 
 static uint32_t platformEntropy()
