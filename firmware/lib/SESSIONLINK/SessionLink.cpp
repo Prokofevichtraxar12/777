@@ -6,6 +6,7 @@
 #include "FHSS.h"
 #include "device.h" // PlatformIO does not discover this through include/common.h
 #include "common.h"
+#include "options.h"
 #include "logging.h"
 
 #if defined(PLATFORM_ESP32)
@@ -19,17 +20,20 @@
 #define SESSIONLINK_APPLY_DELAY 24
 // How many DataUl slots the TX may spend repeating the session packet.
 #define SESSIONLINK_BURST_SENDS 24
-// How many telemetry slots the RX spends echoing the packet back.
-#define SESSIONLINK_ECHO_SENDS 8
+// Failed handshakes per connection before the TX gives up and stays on the
+// rendezvous layer (e.g. the RX runs older firmware without this feature).
+#define SESSIONLINK_MAX_RETRIES 4
 
 static uint32_t pendingNonce;  // session nonce waiting to be applied
 static uint32_t activeSeed;    // seed of the layer currently in use
 static uint8_t applyNonce;     // OtaNonce at which both sides switch
 static bool pending;           // a switch is scheduled
 static bool active;            // the session layer is in use
-static uint8_t sendsLeft;      // TX: repeats left; RX: telemetry echoes left
+static bool initiator;         // this side armed the switch (TX role)
+static uint8_t sendsLeft;      // TX: repeats left
 static bool confirmed;         // TX: the RX echoed the packet back
 static bool armRequested;      // TX: the loop should arm a fresh session
+static uint8_t txRetries;      // TX: failed handshakes on this connection
 
 static SessionLinkRadioApplyCb radioApplyCb;
 
@@ -85,9 +89,11 @@ static void ICACHE_RAM_ATTR clearState()
 {
     pending = false;
     active = false;
+    initiator = false;
     confirmed = false;
     armRequested = false;
     sendsLeft = 0;
+    txRetries = 0;
 }
 
 void ICACHE_RAM_ATTR SessionLink_OnLinkDown()
@@ -127,7 +133,9 @@ void SessionLink_TxUpdate()
         return;
     }
     armRequested = false;
-    if (InBindingMode || connectionState != connected)
+    // Airport never carries session packets (its branch wins the arbitration),
+    // so arming there would desync the link at applyNonce
+    if (InBindingMode || connectionState != connected || firmwareOptions.is_airport)
     {
         return;
     }
@@ -139,6 +147,7 @@ void SessionLink_TxUpdate()
     applyNonce = OtaNonce + SESSIONLINK_APPLY_DELAY;
     pending = true;
     active = false;
+    initiator = true;
     confirmed = false;
     sendsLeft = SESSIONLINK_BURST_SENDS;
     DBGLN("SessionLink: armed, apply at nonce %u", applyNonce);
@@ -199,19 +208,26 @@ void ICACHE_RAM_ATTR SessionLink_RxReceive(const OTA_AutoTune_s *pkt)
     {
         return;
     }
+    // Only a switch strictly in the future is actionable. This also rejects
+    // replayed packets from earlier sessions, which would otherwise steer
+    // the RX onto a stale layer the TX is not on.
+    if ((int8_t)(pkt->applyNonce - OtaNonce) <= 0)
+    {
+        return;
+    }
     pendingNonce = unpackNonce(pkt);
     applyNonce = pkt->applyNonce;
     pending = true;
-    sendsLeft = SESSIONLINK_ECHO_SENDS;
 }
 
 bool ICACHE_RAM_ATTR SessionLink_RxGetTelemetry(OTA_AutoTune_s *pkt)
 {
-    if (!pending || sendsLeft == 0)
+    // Echo for the whole pending window: the TX applies the switch only
+    // after this confirmation, so every telemetry slot counts
+    if (!pending)
     {
         return false;
     }
-    sendsLeft--;
     packSession(pkt);
     return true;
 }
@@ -223,6 +239,19 @@ void ICACHE_RAM_ATTR SessionLink_MaybeApply(uint8_t nonce)
         return;
     }
     pending = false;
+    if (initiator && !confirmed)
+    {
+        // No echo: either the RX runs firmware without this feature or every
+        // packet was lost. Stay on the rendezvous layer; retry a few times,
+        // then leave the link on rendezvous for this connection.
+        if (txRetries < SESSIONLINK_MAX_RETRIES)
+        {
+            txRetries++;
+            armRequested = true;
+        }
+        return;
+    }
+    txRetries = 0;
     active = true;
     const uint32_t seed = SessionLink_MixSeed(OtaGetUidSeed(), pendingNonce);
     reseed(seed, SessionLink_CrcXor(seed));

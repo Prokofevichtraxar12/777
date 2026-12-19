@@ -335,8 +335,10 @@ inline void setConnectionState(connectionState_e newState) {
     // Anything but connected means the RX must sit on the UID rendezvous layer
     if (newState != connected) { SessionLink_OnLinkDown(); }
 #else
-    if (newState == disconnected) { SessionLink_OnLinkDown(); }
-    else if (newState == connected) { SessionLink_TxArmRequest(); }
+    // Arm on connect; any other state (incl. BLE joystick / WiFi / model
+    // switch detours) drops the session back to the UID rendezvous layer
+    if (newState == connected) { SessionLink_TxArmRequest(); }
+    else { SessionLink_OnLinkDown(); }
 #endif
 #endif
     devicesTriggerEvent(EVENT_CONNECTION_CHANGED);

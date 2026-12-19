@@ -5,6 +5,7 @@
 #include <FHSS.h>
 #include <OTA.h>
 #include "common.h"
+#include "options.h"
 #include <SessionLink.h>
 
 // Globals normally provided by common.cpp (excluded from the native build)
@@ -56,6 +57,7 @@ void setUp(void)
     UID[2] = 0x11; UID[3] = 0x22; UID[4] = 0x33; UID[5] = 0x44;
     connectionState = disconnected;
     InBindingMode = false;
+    firmwareOptions.is_airport = false;
     OtaNonce = 0;
     SessionLink_SetRadioApplyCallback(&radioApplyMock);
     SessionLink_OnLinkDown(); // clear any state leaked from a previous test
@@ -103,6 +105,31 @@ void test_tx_arm_builds_session_packet(void)
     // Echo from the RX stops the burst but keeps the scheduled switch
     SessionLink_TxReceive(&pkt);
     TEST_ASSERT_FALSE(SessionLink_TxGetPacket(&pkt));
+
+    // Confirmed handshake: the TX applies at applyNonce
+    SessionLink_MaybeApply(10 + 24);
+    TEST_ASSERT_TRUE(SessionLink_IsActive());
+}
+
+void test_tx_unconfirmed_handshake_retries_then_gives_up(void)
+{
+    connectionState = connected;
+    OTA_AutoTune_s pkt;
+
+    // SESSIONLINK_MAX_RETRIES retries after the first attempt, then the TX
+    // leaves the link on the rendezvous layer (e.g. RX with older firmware)
+    SessionLink_TxArmRequest();
+    for (int attempt = 0; attempt <= 4; attempt++)
+    {
+        SessionLink_TxUpdate();
+        TEST_ASSERT_TRUE(SessionLink_TxGetPacket(&pkt));
+        SessionLink_MaybeApply(pkt.applyNonce);
+        TEST_ASSERT_FALSE(SessionLink_IsActive());
+        TEST_ASSERT_TRUE(onRendezvousLayer());
+    }
+    // Retries exhausted: no re-arm, no more session packets
+    SessionLink_TxUpdate();
+    TEST_ASSERT_FALSE(SessionLink_TxGetPacket(&pkt));
 }
 
 void test_tx_ignores_foreign_echo(void)
@@ -136,26 +163,51 @@ void test_tx_not_armed_when_disconnected_or_binding(void)
     SessionLink_TxArmRequest();
     SessionLink_TxUpdate();
     TEST_ASSERT_FALSE(SessionLink_TxGetPacket(&pkt));
+
+    // Airport never carries session packets, so arming must not happen there
+    InBindingMode = false;
+    firmwareOptions.is_airport = true;
+    SessionLink_TxArmRequest();
+    SessionLink_TxUpdate();
+    TEST_ASSERT_FALSE(SessionLink_TxGetPacket(&pkt));
 }
 
 void test_rx_echoes_received_packet(void)
 {
+    OtaNonce = 10;
     OTA_AutoTune_s pkt;
-    fillSessionPacket(&pkt, 0x12345678, 50);
+    fillSessionPacket(&pkt, 0x12345678, OtaNonce + 24);
     SessionLink_RxReceive(&pkt);
 
     OTA_AutoTune_s echo;
     TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
     TEST_ASSERT_EQUAL(SESSIONLINK_PKT_KIND, echo.kind);
-    TEST_ASSERT_EQUAL_UINT8(50, echo.applyNonce);
+    TEST_ASSERT_EQUAL_UINT8(OtaNonce + 24, echo.applyNonce);
     TEST_ASSERT_EQUAL_UINT32(0x12345678,
         (uint32_t)echo.mask[0] | ((uint32_t)echo.mask[1] << 8) |
         ((uint32_t)echo.mask[2] << 16) | ((uint32_t)echo.blocked << 24));
 
-    // The echo budget is finite
-    int echoes = 1;
-    while (SessionLink_RxGetTelemetry(&echo)) echoes++;
-    TEST_ASSERT_EQUAL(8, echoes);
+    // The echo repeats for the whole pending window and stops after apply
+    TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
+    TEST_ASSERT_TRUE(SessionLink_RxGetTelemetry(&echo));
+    SessionLink_MaybeApply(OtaNonce + 24);
+    TEST_ASSERT_FALSE(SessionLink_RxGetTelemetry(&echo));
+}
+
+void test_rx_rejects_past_apply_nonce(void)
+{
+    OtaNonce = 10;
+    OTA_AutoTune_s pkt;
+    // A replayed packet whose switch moment is not in the future is ignored
+    fillSessionPacket(&pkt, 0x12345678, OtaNonce);
+    SessionLink_RxReceive(&pkt);
+    fillSessionPacket(&pkt, 0x12345678, OtaNonce - 5);
+    SessionLink_RxReceive(&pkt);
+
+    OTA_AutoTune_s echo;
+    TEST_ASSERT_FALSE(SessionLink_RxGetTelemetry(&echo));
+    SessionLink_MaybeApply(OtaNonce);
+    TEST_ASSERT_FALSE(SessionLink_IsActive());
 }
 
 void test_rx_rejects_wrong_version(void)
@@ -236,6 +288,7 @@ void test_link_down_without_session_does_not_reseed(void)
 
 void test_maybe_apply_nonce_wraparound(void)
 {
+    OtaNonce = 250;
     OTA_AutoTune_s pkt;
     fillSessionPacket(&pkt, 0x12345678, 5); // armed at nonce 250, applies at 5
     SessionLink_RxReceive(&pkt);
@@ -289,9 +342,11 @@ int main(int argc, char **argv)
     UNITY_BEGIN();
     RUN_TEST(test_mix_seed_deterministic);
     RUN_TEST(test_tx_arm_builds_session_packet);
+    RUN_TEST(test_tx_unconfirmed_handshake_retries_then_gives_up);
     RUN_TEST(test_tx_ignores_foreign_echo);
     RUN_TEST(test_tx_not_armed_when_disconnected_or_binding);
     RUN_TEST(test_rx_echoes_received_packet);
+    RUN_TEST(test_rx_rejects_past_apply_nonce);
     RUN_TEST(test_rx_rejects_wrong_version);
     RUN_TEST(test_session_apply_switches_layer);
     RUN_TEST(test_link_down_restores_rendezvous);
