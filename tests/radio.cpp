@@ -351,6 +351,34 @@ static void testFullDomain()
 
 static void testModeSwitches()
 {
+    reset();
+    // Exercise the actual 8-byte OTA encoders: CH7 is multiplexed, while
+    // the ARM command must arrive independently in every RC packet.
+    uint32_t sticks[CRSF_NUM_CHANNELS] = {};
+    for (auto mode : {smWideOr8ch, smHybridOr16ch})
+    {
+        OtaUpdateSerializers(mode, OTA4_PACKET_SIZE);
+        for (auto position : {CRSF_CHANNEL_VALUE_1000, CRSF_CHANNEL_VALUE_MID, CRSF_CHANNEL_VALUE_2000})
+        {
+            sticks[6] = position;
+            ChannelData[6] = CRSF_CHANNEL_VALUE_UNSET;
+            for (OtaNonce = 0; OtaNonce < 16; ++OtaNonce)
+            {
+                sticks[4] = (OtaNonce & 1) ? CRSF_CHANNEL_VALUE_2000 : CRSF_CHANNEL_VALUE_1000;
+                OTA_Packet_s frame = {};
+                OtaPackChannelData(&frame, sticks, false);
+                OtaGeneratePacketCrc(&frame);
+                assert(OtaValidatePacketCrc(&frame));
+                OtaUnpackChannelData(&frame, ChannelData);
+                assert(isArmed == bool(OtaNonce & 1));
+            }
+            assert(ChannelData[6] != CRSF_CHANNEL_VALUE_UNSET);
+            assert(rx::currentMode() == (position == CRSF_CHANNEL_VALUE_1000 ? rx::atModeOff :
+                                         position == CRSF_CHANNEL_VALUE_MID ? rx::atModeAuto : rx::atModeForced));
+        }
+    }
+    isArmed = false;
+
     reset(16, false);
     ChannelData[6] = CRSF_CHANNEL_VALUE_2000;
     rx::AutoTune_RxUpdate(nowMs);
