@@ -23,9 +23,9 @@ def unpack_expectation(data):
     return settings, digest.hex()
 
 
-def modulation(index, rate, sf, preamble, period, bw=0x18, tlm=7):
+def modulation(index, rate, sf, preamble, period, bw=0x18, tlm=5):
     # Xtensa expresslrs_mod_settings_s: LI 4/8, hop every two slots.
-    # Defaults: BW800, replies 1:4. The 3 Hz profile is BW406 with 1:8 replies.
+    # Defaults: BW800, replies 1:16. Bind passes tlm=7 and keeps 1:4.
     return struct.pack("<9B3xI2B2x", index, 1, rate, bw, sf << 4, 7,
                        preamble, tlm, 2, period, 8, 1)
 
@@ -35,11 +35,11 @@ RATES = {
     14: modulation(1, 41, 11, 8, 71429),
     7: modulation(2, 42, 12, 8, 142857),
     44: modulation(3, 43, 9, 12, 22727),
-    3: modulation(4, 44, 12, 8, 333333, bw=0x26, tlm=6),
+    3: modulation(4, 44, 12, 8, 333333, bw=0x26),
 }
 RATE_TABLE = b"".join(RATES.values())
 # The fifth working waveform is not a supported Bind choice.
-BIND = {50: modulation(0, 21, 8, 12, 20000), **{hz: RATES[hz] for hz in (44, 24, 14, 7)}}
+BIND = {50: modulation(0, 21, 8, 12, 20000, tlm=7), **{hz: RATES[hz] for hz in (44, 24, 14, 7)}}
 
 
 def grid_table(count):

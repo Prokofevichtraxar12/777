@@ -716,7 +716,7 @@ class ProfilesPage(ctk.CTkScrollableFrame):
         ("Без автоподбора", "AUTO_TUNE выключен. Доступна вся сетка 2100–2700 МГц. Таймаут потери связи — штатный.",
          {"autotune_enabled": False, "dual_enabled": False, "lock_rate_armed": True,
           "disconnect_sec": 0, "relay_enabled": False}),
-        ("Весь диапазон", "Постоянный автоподбор на сетке 2100–2700 МГц. Телеметрия Std: 1:8 на 3 Гц и 1:4 на остальных скоростях.",
+        ("Весь диапазон", "Постоянный автоподбор на сетке 2100–2700 МГц. Телеметрия Std: 1:16 на всех скоростях.",
          {"autotune_enabled": True, "dual_enabled": False, "autotune_channel": 17,
           "band1_min": GRID_MIN, "band1_max": GRID_MAX, "band2_min": 0, "band2_max": 0,
           "custom_min": 0, "custom_max": 0,

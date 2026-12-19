@@ -981,7 +981,7 @@ static void testSlowLink()
     const uint8_t preamble[] = {10, 8, 8, 12, 8};
     const uint8_t bw[] = {SX1280_LORA_BW_0800, SX1280_LORA_BW_0800, SX1280_LORA_BW_0800,
                           SX1280_LORA_BW_0800, SX1280_LORA_BW_0400};
-    const uint8_t tlm[] = {TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_8};
+    const uint8_t tlm[] = {TLM_RATIO_1_16, TLM_RATIO_1_16, TLM_RATIO_1_16, TLM_RATIO_1_16, TLM_RATIO_1_16};
     for (unsigned i = 0; i < rateCount; ++i)
     {
         const auto &mod = profiles[i].mod;
