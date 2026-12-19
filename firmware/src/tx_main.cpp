@@ -687,7 +687,12 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   DataUlSender.setMaxPackageIndex(ELRS_MSP_MAX_PACKAGES);
   DataDlReceiver.setMaxPackageIndex(OtaIsFullRes ? ELRS8_DATA_DL_MAX_PACKAGES : ELRS4_DATA_DL_MAX_PACKAGES);
 
+#if defined(ZARNITSA_SLOW_LINK)
+  // The module display runs on the other core. Publish only after Radio.Config.
+  __atomic_store_n(&ExpressLRS_currAirRate_Modparams, ModParams, __ATOMIC_RELEASE);
+#else
   ExpressLRS_currAirRate_Modparams = ModParams;
+#endif
   ExpressLRS_currAirRate_RFperfParams = RFperf;
   linkStats.rf_Mode = ModParams->enum_rate;
 

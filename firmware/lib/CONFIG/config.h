@@ -145,13 +145,19 @@ public:
         return m_model->rate;
 #endif
     }
-    uint8_t GetTlm() const {
 #if defined(ZARNITSA_SLOW_LINK)
+    static constexpr bool IsTlmSupported(uint8_t tlm) {
         // Session, rate readiness and map changes all require feedback.
-        if (m_model->tlm < TLM_RATIO_1_16 || m_model->tlm > TLM_RATIO_1_2)
+        return tlm == TLM_RATIO_STD || (tlm >= TLM_RATIO_1_16 && tlm <= TLM_RATIO_1_2);
+    }
+#endif
+    uint8_t GetTlm() const {
+        const uint8_t tlm = m_model->tlm;
+#if defined(ZARNITSA_SLOW_LINK)
+        if (!IsTlmSupported(tlm))
             return TLM_RATIO_STD;
 #endif
-        return m_model->tlm;
+        return tlm;
     }
 #if defined(TX_POWER) && defined(TARGET_TX)
     uint8_t GetPower() const { return TxPower_Level(m_model->power); }

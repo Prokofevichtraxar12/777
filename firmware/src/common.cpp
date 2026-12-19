@@ -221,6 +221,20 @@ connectionState_e connectionState = disconnected;
 expresslrs_mod_settings_s *ExpressLRS_currAirRate_Modparams = nullptr;
 expresslrs_rf_pref_params_s *ExpressLRS_currAirRate_RFperfParams = nullptr;
 
+#if defined(TARGET_TX)
+uint8_t packetRateForDisplay(uint8_t fallback)
+{
+#if defined(ZARNITSA_SLOW_LINK)
+    // A model change need not change the radio. Read the applied profile
+    // once, including across Bind exit where the flag clears before Config.
+    const auto *const applied = __atomic_load_n(&ExpressLRS_currAirRate_Modparams, __ATOMIC_ACQUIRE);
+    if (applied && applied != &ZarnitsaBindMod)
+        return applied->index;
+#endif
+    return fallback;
+}
+#endif
+
 // Current state of channels, CRSF format
 uint32_t ChannelData[CRSF_NUM_CHANNELS];
 

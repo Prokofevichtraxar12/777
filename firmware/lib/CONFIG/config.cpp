@@ -618,7 +618,7 @@ void
 TxConfig::SetTlm(uint8_t tlm)
 {
 #if defined(ZARNITSA_SLOW_LINK)
-    if (tlm != TLM_RATIO_STD && (tlm < TLM_RATIO_1_16 || tlm > TLM_RATIO_1_2))
+    if (!IsTlmSupported(tlm))
         return;
 #endif
     TxConfigGuard guard;

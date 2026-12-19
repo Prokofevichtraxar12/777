@@ -36,3 +36,15 @@ done
   -Isrc/rx-serial -ffunction-sections -fdata-sections -Wl,--gc-sections \
   ../tests/serial_resync.cpp lib/OTA/OTA.cpp lib/CRC/crc.cpp -o "$binary"
 "$binary"
+
+for profile in stock zarnitsa snapshot; do
+  args=()
+  if [[ $profile != stock ]]; then args+=(-DZARNITSA_RATES); fi
+  if [[ $profile == snapshot ]]; then args+=(-DZN_SNAPSHOT); fi
+  "${CXX:-g++}" -std=c++11 -Wall -Werror -DTARGET_NATIVE -DTARGET_TX "${args[@]}" \
+    -DMinPower=PWR_10mW -DMaxPower=PWR_250mW -DPOWER_OUTPUT_VALUES_COUNT=0 \
+    -Iinclude -Ilib/{CONFIG,elrs_eeprom,OPTIONS,POWERMGNT,OTA,CRC,FIFO,DEVICE,logging,SX12xxDriverCommon,SX1280Driver,SCREEN,Handset,THERMAL,tx-crsf} \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    ../tests/tx_screen.cpp lib/SCREEN/{fsm,display}.cpp -o "$binary"
+  "$binary"
+done
