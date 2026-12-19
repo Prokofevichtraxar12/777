@@ -201,7 +201,13 @@ constexpr OtaSwitchMode_e ZarnitsaSwitchMode(uint8_t stored, bool mavlink)
 extern uint8_t UID[UID_LEN];
 extern elrsLinkStatistics_t linkStats;
 extern bool isArmed;
+#if defined(ZARNITSA_SLOW_LINK) && !defined(UNIT_TEST)
+// Every working and bind profile is OTA4. Keeping both decoders in the
+// interrupt path overflows ESP32 IRAM in personalised SWITCH builds.
+constexpr bool OtaIsFullRes = false;
+#else
 extern bool OtaIsFullRes;
+#endif
 extern volatile uint8_t OtaNonce;
 extern uint16_t OtaCrcInitializer;
 extern OtaSwitchMode_e OtaSwitchModeCurrent;

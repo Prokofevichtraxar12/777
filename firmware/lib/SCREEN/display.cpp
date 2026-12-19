@@ -1,10 +1,14 @@
 #include "display.h"
 #include "helpers.h"
 
-extern bool OtaIsFullRes;
+#include "OTA.h"
 
 const char *Display::message_string[] = {
+#if defined(ZARNITSA_SLOW_LINK)
+    "Zarnitsa 1",
+#else
     "ExpressLRS",
+#endif
     "[  Connected  ]",
     "[  ! Armed !  ]",
     "[  Mismatch!  ]"

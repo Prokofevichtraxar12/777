@@ -27,7 +27,9 @@ static_assert(sizeof(OTA_Packet8_s) == OTA8_PACKET_SIZE, "OTA8 packet struct is 
 uint8_t UID[UID_LEN] {};  // "bind phrase" ID
 elrsLinkStatistics_t linkStats {};
 bool isArmed = false;       // global arming status for other functions
+#if !defined(ZARNITSA_SLOW_LINK) || defined(UNIT_TEST)
 bool OtaIsFullRes;
+#endif
 volatile uint8_t OtaNonce;
 uint16_t OtaCrcInitializer;
 OtaSwitchMode_e OtaSwitchModeCurrent;
@@ -654,7 +656,9 @@ void ICACHE_RAM_ATTR GeneratePacketCrcStd(OTA_Packet_s * const otaPktPtr)
 
 void OtaUpdateSerializers(OtaSwitchMode_e const switchMode, uint8_t packetSize)
 {
+#if !defined(ZARNITSA_SLOW_LINK) || defined(UNIT_TEST)
     OtaIsFullRes = (packetSize == OTA8_PACKET_SIZE);
+#endif
 
     if (OtaIsFullRes)
     {
