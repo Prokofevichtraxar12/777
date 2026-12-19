@@ -150,7 +150,7 @@ def check_radio_ranges():
         raise ValueError("BINDING_RATE: expected one of 7,14,24,44,50 Hz")
     bind_hz = int(bind[0].split("=")[1]) if bind else 50
     custom2 = radio_ranges.get("CUSTOM_FREQ2", [(0, 0)])[0]
-    json_flags["zn-link"] = [4, channels, auto_channel, *first_band, *second_band, *custom,
+    json_flags["zn-link"] = [5, channels, auto_channel, *first_band, *second_band, *custom,
                              bind_hz, *custom2, switch_code, fast_mask, env.get("GIT_SHA")]
 
 def process_build_flag(define):

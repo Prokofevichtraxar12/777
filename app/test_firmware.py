@@ -88,7 +88,7 @@ class FirmwareTest(unittest.TestCase):
         for name, board in PRESETS.items():
             lua_name = "Test_1" if name in TRANSMITTERS else "Unified"
             folder, path = self.prepare(name, tables=TABLES, bare_name=lua_name,
-                                        **{"zn-link": [4, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
+                                        **{"zn-link": [5, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
 
             def run_without_compiler(cmd, **kwargs):
                 if cmd[0] == "stub":
@@ -124,7 +124,7 @@ class FirmwareTest(unittest.TestCase):
         tables = pair_check.BIND[44] + pair_check.RATE_TABLE + pair_check.grid_table(96)
         keys = {"micro1w": self.key, "bf_nano": os.urandom(32)}
 
-        def image(name, version="abcdef", data=tables, bind=44, fast=2, revision=4):
+        def image(name, version="abcdef", data=tables, bind=44, fast=2, revision=5):
             link = [revision, 96, *settings[:7], bind, *settings[8:11], fast, version]
             folder, path = self.prepare(name, tables=data, **{"zn-link": link, "zn-config": digest})
             private.seal(path, PRESETS[name], folder, keys[name], UID)
@@ -168,7 +168,7 @@ class FirmwareTest(unittest.TestCase):
             shutil.copy(FLASHER / name, script.parent)
         for preset, board in PRESETS.items():
             folder, path = self.prepare(preset, tables=TABLES,
-                                        **{"zn-link": [4, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
+                                        **{"zn-link": [5, 96, *SETTINGS, "abcdef"], "zn-config": DIGEST})
             original = (folder / "firmware.bin").read_bytes()
             result = subprocess.run([sys.executable, str(script), "seal", preset],
                                     input=self.key + UID + EXPECTED, capture_output=True,
@@ -260,10 +260,10 @@ class FirmwareTest(unittest.TestCase):
     def test_standalone_write_checks_current_image_before_any_io(self):
         board = PRESETS["tx12"]
         for revision, digest, expected, code in (
-            (3, DIGEST, EXPECTED, 4), (4, None, EXPECTED, 4),
-            (4, DIGEST, build_expectation(dict(binding_rate=44)), 4),
-            (4, DIGEST, build_expectation(dict(relay_enabled=True)), 4),
-            (4, DIGEST, b"", 2), (4, DIGEST, EXPECTED, 0),
+            (3, DIGEST, EXPECTED, 4), (4, DIGEST, EXPECTED, 4), (5, None, EXPECTED, 4),
+            (5, DIGEST, build_expectation(dict(binding_rate=44)), 4),
+            (5, DIGEST, build_expectation(dict(relay_enabled=True)), 4),
+            (5, DIGEST, b"", 2), (5, DIGEST, EXPECTED, 0),
         ):
             folder, path = self.prepare("tx12", tables=TABLES,
                                         **{"zn-link": [revision, 96, *SETTINGS, "abcdef"], "zn-config": digest})

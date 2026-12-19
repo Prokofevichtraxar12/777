@@ -84,7 +84,7 @@ class ConfigTest(unittest.TestCase):
         ):
             with self.subTest(profile=profile, grid=grid):
                 self.assertEqual(build_flags(profile, extra, metadata=True),
-                                 [4, grid, *radio_settings(profile or {}), "000000"])
+                                 [5, grid, *radio_settings(profile or {}), "000000"])
 
     def test_generic_build_tracks_the_public_profile_for_both_roles(self):
         cfg = dict(self.profile, relay_enabled=True, txpower_enabled=True, txpower_p1=10, txpower_p2=-25)
@@ -202,7 +202,7 @@ class ConfigTest(unittest.TestCase):
             profile = dict(cfg, autotune_channel=ch)
             self.assertFalse(config_gen.validate(profile))
             self.assertIn(f"-DCUSTOM_FREQ2=2457,2480,0,{mode}", build_flags(profile))
-            self.assertEqual(build_flags(profile, metadata=True), [4, 100, *radio_settings(profile), "000000"])
+            self.assertEqual(build_flags(profile, metadata=True), [5, 100, *radio_settings(profile), "000000"])
         self.assertEqual(config_gen.switch_assignments(cfg), {7: ["CUSTOM_FREQ2"]})
         for changes in (dict(band2_min=2440), dict(band2_min=2479), dict(autotune_enabled=False),
                         dict(autotune_channel=0), dict(custom_min=2410, custom_max=2430),

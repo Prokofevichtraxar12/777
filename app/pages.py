@@ -320,13 +320,15 @@ class LinkPage(ctk.CTkScrollableFrame):
         guard = card(self)
         guard.pack(fill="x", pady=(0, theme.PAD))
         h1(guard, "Защита линка").pack(anchor="w", padx=theme.PAD, pady=(theme.PAD, 4))
-        muted(guard, "После подключения RX в меню Lua: Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11) "
-                     "или 7 Гц (SF12). При ARM выбор заблокирован. Wait session — дождитесь сеанса "
+        muted(guard, "После подключения RX в меню Lua: Packet Rate → 44 Гц (SF9), 24 Гц (SF10), 14 Гц (SF11), "
+                     "7 Гц (SF12) или 3 Гц (SF12, узкая полоса 406 кГц, дальность максимальная). "
+                     "При ARM выбор заблокирован. Wait session — дождитесь сеанса "
                      "и повторите выбор. Rate: wait RX — ожидание подтверждения "
                      "приёмника, не контроллера. Rate unchanged — скорость не изменилась, проверьте DISARM "
                      "и телеметрию. Check RC input — проверьте каналы пульта. До ARM дождитесь повторной "
                      "синхронизации и проверьте каналы на контроллере. На 7 Гц при 1:4 телеметрия и SYNC "
-                     "подряд дают паузу около 429 мс.",
+                     "подряд дают паузу около 429 мс. На 3 Гц команды идут каждые 333 мс, "
+                     "а на слоте ответа пауза до 666 мс.",
               wraplength=720, justify="left").pack(anchor="w", padx=theme.PAD, pady=4)
         row = ctk.CTkFrame(guard, fg_color="transparent")
         row.pack(fill="x", padx=theme.PAD, pady=6)

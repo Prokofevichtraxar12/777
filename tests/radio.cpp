@@ -511,9 +511,9 @@ static void testModelRate()
 static void testRateSelection()
 {
     using namespace Zarnitsa;
-    const uint8_t luaRates[] = {RATE_ZARNITSA_7HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_24HZ, RATE_ZARNITSA_44HZ};
-    const uint8_t rfRates[] = {RATE_ZARNITSA_24HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_7HZ, RATE_ZARNITSA_44HZ};
-    assert(reverseRate(4) == rateCount && reverseRate(255) == rateCount);
+    const uint8_t luaRates[] = {RATE_ZARNITSA_7HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_24HZ, RATE_ZARNITSA_44HZ, RATE_ZARNITSA_3HZ};
+    const uint8_t rfRates[] = {RATE_ZARNITSA_24HZ, RATE_ZARNITSA_14HZ, RATE_ZARNITSA_7HZ, RATE_ZARNITSA_44HZ, RATE_ZARNITSA_3HZ};
+    assert(reverseRate(5) == rateCount && reverseRate(255) == rateCount);
     OtaUpdateSerializers(smWideOr8ch, OTA4_PACKET_SIZE);
     for (uint8_t current = 0; current < rateCount; ++current)
     for (uint8_t choice = 0; choice < rateCount; ++choice)
@@ -777,32 +777,35 @@ static void testSlowLink()
     assert(ch7Gap(smWideOr8ch, 0) == 16 && ch7Gap(smWideOr8ch, 17) == 32);
     assert(ch7Gap(smHybridOr16ch, 0) == 9 && ch7Gap(smHybridOr16ch, 10) == 10);
     assert(periodUs(7) == 142857 && periodUs(14) == 71429 && periodUs(24) == 41667);
-    assert(validRate(9) == 0 && !maySelect(4, false));
+    assert(validRate(9) == 0 && !maySelect(5, false));
     for (unsigned i = 0; i < rateCount; ++i)
         assert(maySelect(i, false) && !maySelect(i, true));
     assert(Zarnitsa::bind.mod.interval == int32_t(periodUs(BINDING_RATE)));
     assert(bind50.mod.sf == SX1280_LORA_SF8 && bind50.mod.interval == 20000);
     assert(bind50.mod.PreambleLen == 12 && bind50.perf.TOA == 10798);
-    const Profile profiles[] = {rate24, rate14, rate7, rate44};
-    const uint32_t airtimes[] = {36960, 68781, 127336, 20410};
-    const uint8_t rates[] = {24, 14, 7, 44};
-    const uint8_t sf[] = {10, 11, 12, 9};
-    const uint8_t preamble[] = {10, 8, 8, 12};
+    const Profile profiles[] = {rate24, rate14, rate7, rate44, rate3};
+    const uint32_t airtimes[] = {36960, 68781, 127336, 20410, 254672};
+    const uint8_t rates[] = {24, 14, 7, 44, 3};
+    const uint8_t sf[] = {10, 11, 12, 9, 12};
+    const uint8_t preamble[] = {10, 8, 8, 12, 8};
+    const uint8_t bw[] = {SX1280_LORA_BW_0800, SX1280_LORA_BW_0800, SX1280_LORA_BW_0800,
+                          SX1280_LORA_BW_0800, SX1280_LORA_BW_0400};
+    const uint8_t tlm[] = {TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_4, TLM_RATIO_1_8};
     for (unsigned i = 0; i < rateCount; ++i)
     {
         const auto &mod = profiles[i].mod;
         const uint32_t interval = mod.interval, toa = profiles[i].perf.TOA;
         assert(mod.index == i && mod.enum_rate == RATE_ZARNITSA_24HZ + i);
         assert(mod.sf == sf[i] * 16 && mod.PreambleLen == preamble[i]);
-        assert(mod.bw == SX1280_LORA_BW_0800 && mod.cr == SX1280_LORA_CR_LI_4_8);
-        assert(mod.FHSShopInterval == 2 && mod.PayloadLength == 8 && mod.TLMinterval == TLM_RATIO_1_4);
+        assert(mod.bw == bw[i] && mod.cr == SX1280_LORA_CR_LI_4_8);
+        assert(mod.FHSShopInterval == 2 && mod.PayloadLength == 8 && mod.TLMinterval == tlm[i]);
         assert(interval == periodUs(rates[i]) && toa == airtimes[i]);
         assert(quietWindow(100, interval, toa, false));
         assert(!quietWindow(0, interval, toa, true));
         assert(!quietWindow(interval / 2, interval, toa, false));
         // The response completes after the telemetry tick (CRC nonce has
         // advanced), but before the next uplink, even with CE listen time.
-        const uint32_t cca[] = {1330, 2600, 5120, 700};
+        const uint32_t cca[] = {1330, 2600, 5120, 700, 10240};
         assert(2 * toa + replyDelayUs > interval);
         assert(2 * toa + replyDelayUs + cca[i] + 500 < 2 * interval);
         const uint32_t dwell = scanDwellMs(interval);
@@ -817,7 +820,8 @@ static void testSlowLink()
         {
             unsigned rxIndex = initial;
             uint32_t start = UINT32_MAX - 100;
-            for (unsigned step = 0; step < rateCount && profiles[rxIndex].mod.sf != mod.sf; ++step)
+            for (unsigned step = 0; step < rateCount &&
+                            (profiles[rxIndex].mod.sf != mod.sf || profiles[rxIndex].mod.bw != mod.bw); ++step)
             {
                 const uint32_t period = profiles[rxIndex].mod.interval;
                 const uint32_t now = start + scanDwellMs(period);

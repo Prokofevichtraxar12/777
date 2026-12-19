@@ -41,7 +41,7 @@ local tick = start(source)
 tick()
 assert(at(36, 13) == "---" and at(87, 39) == "---")
 assert(at(1, 55) == "RFMD ---")
-for id, label in pairs({[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9", [9]="RFMD ---"}) do
+for id, label in pairs({[40]="24Hz SF10", [41]="14Hz SF11", [42]="7Hz SF12", [43]="44Hz SF9", [44]="3Hz SF12 BW406", [9]="RFMD ---"}) do
   fields.RFMD = id
   tick()
   assert(at(1, 55) == label)

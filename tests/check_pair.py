@@ -41,7 +41,8 @@ def check(board, image, private=False, grid=96):
     assert link[1] == grid, "Unexpected grid"
     assert has_radio_panel(image[:end]), "Missing Wi-Fi panel in the embedded SX128X web bundle"
     assert (b"Radio settings require disarmed WiFi" in image[:end]) == bool(link[3] and not link[10])
-    for i, (sensitivity, toa) in enumerate(((-121, 36960), (-124, 68781), (-127, 127336), (-118, 20410))):
+    for i, (sensitivity, toa) in enumerate(((-121, 36960), (-124, 68781), (-127, 127336), (-118, 20410),
+                                            (-129, 254672))):
         assert struct.pack("<BxhI", i, sensitivity, toa) in image[:end], "Incorrect airtime"
     assert image[end:end + 128].rstrip(b"\0").decode() == targets["product_name"] == board["description"]
     assert image[end + 128:end + 144].rstrip(b"\0").decode() == targets["lua_name"]
@@ -52,7 +53,7 @@ def check(board, image, private=False, grid=96):
     assert b"Zarnitsa 1" in image[:end]
     assert ("Zarnitsa " + role).encode() in image[:end]
     if role == "TX":
-        assert b"7Hz;14Hz;24Hz;44Hz\0" in image[:end]
+        assert b"7Hz;14Hz;24Hz;44Hz;3Hz\0" in image[:end]
         assert b"Std;;;;;1:16;1:8;1:4;1:2\0" in image[:end]
         if private:
             for status in (b"Restore Pair", b"TX crypto", b"Wait session"):

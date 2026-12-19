@@ -12,7 +12,7 @@ local busy, popup, protocol = false, nil, true
 local function fields()
   -- TXModuleParameters.cpp order/encoding for the first two slow-link fields.
   return {
-    bytes(0, 9, "Packet Rate", "7Hz;14Hz;24Hz;44Hz", rate, 0, 3, 0, ""),
+    bytes(0, 9, "Packet Rate", "7Hz;14Hz;24Hz;44Hz;3Hz", rate, 0, 4, 0, ""),
     bytes(0, 9, "Telem Ratio", "Std;;;;;1:16;1:8;1:4;1:2", ratio, 0, 8, 0, ""),
     bytes(0, 11, "TX Power", 4, 255),
     bytes(3, 9, "Max Power", "10;25;50", power, 0, 2, 0, "mW"),
