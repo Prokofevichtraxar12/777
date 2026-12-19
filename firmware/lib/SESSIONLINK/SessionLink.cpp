@@ -83,9 +83,15 @@ uint16_t SessionLink_CrcXor(uint32_t sessionSeed)
 // the new sequence. crcXor is 0 for the UID rendezvous layer. ISR context.
 static void ICACHE_RAM_ATTR reseed(uint32_t seed, uint16_t crcXor)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    // The grid is fixed at boot. Do not reset FHSSptr, touch flash-resident
+    // domain strings or rebuild the Lua version label from the hop ISR.
+    Zarnitsa::buildSequence(seed, FHSSsequence);
+#else
     const uint8_t idx = FHSSgetCurrIndex();
     FHSSrandomiseFHSSsequence(seed);
     FHSSsetCurrIndex(idx);
+#endif
 #if defined(AUTO_TUNE)
     AutoTune_SequenceChanged();
 #endif

@@ -9,6 +9,7 @@
 namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 4;
+constexpr uint8_t wireRevision = 4; // zn-link: new hop order, update TX and RX together
 constexpr uint8_t defaultRate = 0; // 24 Hz
 constexpr uint32_t replyDelayUs = 1000; // RX_DONE to TOCK, before the next preamble
 constexpr uint8_t hopInterval = 2;
@@ -211,7 +212,7 @@ constexpr uint32_t lastHz = firstHz + (channels - 1) * stepHz;
 constexpr unsigned expanded = channels + (channels - 2) / group;
 constexpr unsigned sequenceLength = 2 * expanded;
 
-inline void insertSyncHops(uint8_t *sequence)
+inline __attribute__((always_inline)) void insertSyncHops(uint8_t *sequence)
 {
     for (int block = 1; block >= 0; --block)
     {
@@ -225,5 +226,36 @@ inline void insertSyncHops(uint8_t *sequence)
                 dst[pos - 1] = src[0];
         }
     }
+}
+
+// The pair must reproduce the same permutation even after a cold boot.
+// Only the session protocol supplies fresh randomness; this is a local,
+// deterministic shuffle, not a source of keys. Never use the shared radio RNG.
+inline __attribute__((always_inline)) void buildSequence(uint32_t seed, uint8_t *sequence)
+{
+    uint32_t state = seed ^ 0x5a4e0001U; // ZN, generation 1
+    for (unsigned pass = 0; pass < 2; ++pass)
+    {
+        uint8_t *block = sequence + pass * channels;
+        const unsigned sync = channels / 2;
+        block[0] = sync;
+        for (unsigned i = 1; i < channels; ++i)
+        {
+            // Inside-out Fisher-Yates over positions 1..i. The counter and
+            // MurmurHash3 finalizer use fixed-width arithmetic on both MCUs.
+            state += 0x9e3779b9U;
+            uint32_t word = state;
+            word ^= word >> 16;
+            word *= 0x85ebca6bU;
+            word ^= word >> 13;
+            word *= 0xc2b2ae35U;
+            word ^= word >> 16;
+            const unsigned j = 1 + (((word >> 16) * i) >> 16);
+            if (j != i)
+                block[i] = block[j];
+            block[j] = i == sync ? 0 : i;
+        }
+    }
+    insertSyncHops(sequence);
 }
 }

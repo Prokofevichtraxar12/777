@@ -73,6 +73,9 @@ void OtaUpdateCrcInitFromUid()
     OtaCrcInitializer ^= (uint16_t)OTA_VERSION_ID << 8;
 #if defined(ZARNITSA_SLOW_LINK) && defined(AUTO_TUNE)
     OtaCrcInitializer ^= radioProfileTag;
+#elif defined(ZARNITSA_SLOW_LINK)
+    // Even without AUTO_TUNE, never accept a stock-order SYNC as a v1 link.
+    OtaCrcInitializer ^= (uint16_t(Zarnitsa::wireRevision) << 8) | Zarnitsa::channels;
 #endif
 }
 

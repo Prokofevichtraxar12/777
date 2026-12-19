@@ -71,14 +71,51 @@ uint8_t FHSSchannelRemap[FHSS_SEQUENCE_LEN];
 static void seedGrid()
 {
     FHSSptr = 0;
+#if defined(ZARNITSA_SLOW_LINK)
+    Zarnitsa::buildSequence(0x12345678, FHSSsequence);
+    primaryBandCount = Zarnitsa::sequenceLength;
+#else
     primaryBandCount = FHSS_SEQUENCE_LEN / domain.freq_count * domain.freq_count;
     for (unsigned i = 0; i < primaryBandCount; ++i)
         FHSSsequence[i] = (i * 13 + sync_channel) % domain.freq_count;
-#if defined(ZARNITSA_SLOW_LINK)
-    Zarnitsa::insertSyncHops(FHSSsequence);
-    primaryBandCount = Zarnitsa::sequenceLength;
 #endif
 }
+
+#if defined(ZARNITSA_SLOW_LINK)
+static void testPairOrder()
+{
+    using namespace Zarnitsa;
+    uint8_t a[sequenceLength], b[sequenceLength];
+    for (uint32_t seed = 0; seed < 1024; ++seed)
+    {
+        buildSequence(seed, a);
+        buildSequence(seed ^ 0x80000000U, b);
+        assert(memcmp(a, b, sizeof(a)) != 0); // old generator discarded bit 31
+        buildSequence(seed, b);
+        assert(!memcmp(a, b, sizeof(a)));
+        assert(memcmp(a, a + expanded, expanded) != 0);
+        for (unsigned start : {0U, expanded})
+        {
+            bool seen[channels] = {};
+            unsigned count = 0;
+            for (unsigned i = 0; i < expanded; ++i)
+            {
+                const auto ch = a[start + i];
+                assert(ch < channels);
+                if (i % (group + 1) == 0)
+                    assert(ch == sync_channel);
+                else
+                {
+                    assert(ch != sync_channel && !seen[ch]);
+                    seen[ch] = true;
+                    ++count;
+                }
+            }
+            assert(count == channels - 1);
+        }
+    }
+}
+#endif
 
 static void reset(uint8_t denom = 16, bool startInAuto = true)
 {
@@ -152,6 +189,7 @@ static void checkBandReseed(unsigned mode)
 
 int main()
 {
+    testPairOrder();
     reset(4, false);
     checkBands(1);
     checkBandReseed(1);
@@ -1077,6 +1115,7 @@ static void testCrc()
 int main()
 {
 #if defined(ZARNITSA_SLOW_LINK)
+    testPairOrder();
     testRateSelection();
     testMissedDisarm();
     testBenchChannels();

@@ -372,7 +372,7 @@ void AutoTune_Init()
             values[i + 1] = 2480;
     }
 #endif
-    uint16_t profile[] = {3, channelCount, values[0], values[1], values[2], values[3],
+    uint16_t profile[] = {Zarnitsa::wireRevision, channelCount, values[0], values[1], values[2], values[3],
                           values[4], values[5], values[6],
 #if defined(CUSTOM_FREQ2)
                           secondBand[0], secondBand[1], secondBand[3]

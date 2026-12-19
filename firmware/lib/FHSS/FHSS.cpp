@@ -115,16 +115,13 @@ void FHSSrandomiseFHSSsequence(const uint32_t seed)
     DBGLN("Primary Domain %s, %u channels, sync=%u",
         FHSSconfig->domain, FHSSconfig->freq_count, sync_channel);
 
-    FHSSrandomiseFHSSsequenceBuild(seed, FHSSconfig->freq_count, sync_channel, FHSSsequence);
-
 #if defined(ZARNITSA_SLOW_LINK)
-    // Keep the rendezvous gap short even at 7 Hz.
     static_assert(Zarnitsa::sequenceLength <= FHSS_SEQUENCE_LEN, "FHSS sequence too long");
-    if (FHSSconfig->freq_count == Zarnitsa::channels)
-    {
-        Zarnitsa::insertSyncHops(FHSSsequence);
-        primaryBandCount = Zarnitsa::sequenceLength;
-    }
+    FHSSptr = 0;
+    Zarnitsa::buildSequence(seed, FHSSsequence);
+    primaryBandCount = Zarnitsa::sequenceLength;
+#else
+    FHSSrandomiseFHSSsequenceBuild(seed, FHSSconfig->freq_count, sync_channel, FHSSsequence);
 #endif
 
 #if defined(RADIO_LR1121)
