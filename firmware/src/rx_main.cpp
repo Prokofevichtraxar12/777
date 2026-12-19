@@ -1071,21 +1071,6 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_RC(OTA_Packet_s const * const otaPkt
     }
 }
 
-void ICACHE_RAM_ATTR OnELRSBindMSP(uint8_t* newUid4)
-{
-    // Binding over MSP only contains 4 bytes due to packet size limitations, clear out any leading bytes
-    UID[0] = 0;
-    UID[1] = 0;
-    for (unsigned i = 0; i < 4; i++)
-    {
-        UID[i + 2] = newUid4[i];
-    }
-
-    // Set new UID in eeprom
-    // EEPROM commit will happen on the main thread in ExitBindingMode()
-    config.SetUID(UID);
-}
-
 static void ICACHE_RAM_ATTR ProcessRfPacket_DataUl(OTA_Packet_s const * const otaPktPtr)
 {
     if (firmwareOptions.is_airport)
@@ -1120,9 +1105,19 @@ static void ICACHE_RAM_ATTR ProcessRfPacket_DataUl(OTA_Packet_s const * const ot
 
     // Always examine DATA type packets for bind information if in bind mode
     // [1] is the package index, first packet of the MSP
-    if (InBindingMode && packageIndex == 1 && payload[0] == MSP_ELRS_BIND)
+    if (InBindingMode && packageIndex == 1)
     {
-        OnELRSBindMSP((uint8_t *)&payload[1]);
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+        if (!Zarnitsa::restoreRequested(payload, dataLen, firmwareOptions.hasUID))
+            return;
+        memcpy(UID, firmwareOptions.uid, UID_LEN);
+#else
+        if (payload[0] != MSP_ELRS_BIND)
+            return;
+        UID[0] = UID[1] = 0;
+        memcpy(UID + 2, payload + 1, 4);
+#endif
+        config.SetUID(UID); // ExitBindingMode commits on the main thread
         return;
     }
 
@@ -1441,7 +1436,8 @@ void DataUlReceiveComplete()
         // The MSP packet needs to be ACKed so the TX doesn't
         // keep sending it, so defer the switch to wifi
         deferExecutionMillis(500, []() {
-            setWifiUpdateMode();
+            if (!isArmed)
+                setWifiUpdateMode();
         });
         break;
     case MSP_ELRS_MAVLINK_TLM: // 0xFD
@@ -1757,8 +1753,7 @@ static void setupTarget()
 
 static void setupBindingFromConfig()
 {
-    // VolatileBind's only function is to prevent loading the stored UID into RAM
-    // which makes the RX boot into bind mode every time
+    // Volatile receivers start unbound on every boot.
     if (config.GetIsBound())
     {
         memcpy(UID, config.GetUID(), UID_LEN);
@@ -1884,6 +1879,10 @@ static void cycleRfMode(unsigned long now)
 
 static void EnterBindingMode()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+    if (isArmed)
+        return;
+#endif
     if (InBindingMode)
     {
         DBGLN("Already in binding mode");
@@ -2009,6 +2008,8 @@ static void updateBindingMode(unsigned long now)
     {
         DBGLN("Connected request to enter binding mode");
         BindingModeRequest = false;
+        if (isArmed)
+            return;
         if (connectionState == connected)
         {
             LostConnection(false);
@@ -2038,7 +2039,7 @@ void EnterBindingModeSafely()
 {
     // Will not enter Binding mode if in the process of a passthrough update
     // or currently binding
-    if (connectionState == serialUpdate || InBindingMode)
+    if (isArmed || connectionState == serialUpdate || InBindingMode)
         return;
 
     // Never enter wifi mode after requesting to enter binding mode

@@ -11,6 +11,9 @@
 #include "helpers.h"
 #include "deferred.h"
 #include "msptypes.h"
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+#include "AirCrypto.h"
+#endif
 
 #define STR_LUA_ALLAUX         "AUX1;AUX2;AUX3;AUX4;AUX5;AUX6;AUX7;AUX8;AUX9;AUX10"
 
@@ -172,7 +175,11 @@ static selectionParameter luaModelMatch = {
 };
 
 static commandParameter luaBind = {
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+    {"Restore Pair", CRSF_COMMAND},
+#else
     {"Bind", CRSF_COMMAND},
+#endif
     lcsIdle, // step
     STR_EMPTYSPACE
 };
@@ -181,6 +188,14 @@ static stringParameter luaELRSversion = {
     {version_domain, CRSF_INFO},
     commit
 };
+
+#if defined(ZARNITSA_SLOW_LINK)
+static stringParameter luaBindRate = {{"Bind rate", CRSF_INFO}, STR_EMPTYSPACE};
+static char bindRateLabel[10];
+#if defined(ZARNITSA_AIR_CRYPTO)
+static stringParameter luaAirStatus = {{"TX crypto", CRSF_INFO}, "Open"};
+#endif
+#endif
 
 //---------------------------- WiFi -----------------------------
 static folderParameter luaWiFiFolder = {
@@ -338,6 +353,10 @@ void TXModuleEndpoint::supressCriticalErrors()
 void TXModuleEndpoint::devicePingCalled()
 {
     supressCriticalErrors();
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+    // A handshake can finish after the connection event. Refresh on menu open.
+    setStringValue(&luaAirStatus, AirCrypto_IsActive() ? "AES-CTR" : "Open");
+#endif
 }
 
 void TXModuleEndpoint::setWarningFlag(const warningFlags flag, const bool value)
@@ -366,6 +385,9 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
   };
   auto warningInfo = "";
 
+  setWarningFlag(LUA_FLAG_MODEL_MATCH, connectionState == connected && connectionHasModelMatch == false);
+  setWarningFlag(LUA_FLAG_CONNECTED, connectionState == connected);
+  setWarningFlag(LUA_FLAG_ISARMED, isArmed);
 #if defined(ZARNITSA_SLOW_LINK)
   const bool readyForRate = RateLinkReady();
   if (readyForRate || isArmed)
@@ -393,10 +415,6 @@ void TXModuleEndpoint::sendELRSstatus(const crsf_addr_e origin)
   const uint8_t payloadSize = sizeof(elrsStatusParameter) + strlen(warningInfo) + 1;
   uint8_t buffer[sizeof(crsf_ext_header_t) + payloadSize + 1];
   const auto params = (elrsStatusParameter *)&buffer[sizeof(crsf_ext_header_t)];
-
-  setWarningFlag(LUA_FLAG_MODEL_MATCH, connectionState == connected && connectionHasModelMatch == false);
-  setWarningFlag(LUA_FLAG_CONNECTED, connectionState == connected);
-  setWarningFlag(LUA_FLAG_ISARMED, isArmed);
 
   params->pktsBad = CRSFHandset::BadPktsCountResult;
   params->pktsGood = htobe16(CRSFHandset::GoodPktsCountResult);
@@ -491,6 +509,13 @@ static void setBleJoystickMode()
 void TXModuleEndpoint::handleWifiBle(propertiesCommon *item, uint8_t arg)
 {
   commandParameter *cmd = (commandParameter *)item;
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed && (arg == lcsClick || arg == lcsConfirmed))
+  {
+    sendCommandResponse(cmd, lcsIdle, "Disarm first");
+    return;
+  }
+#endif
   void (*setTargetState)();
   connectionState_e targetState;
   const char *textConfirm;
@@ -546,9 +571,25 @@ void TXModuleEndpoint::handleSimpleSendCmd(propertiesCommon *item, uint8_t arg)
   if (arg < lcsCancel)
   {
     lastLcsPoll = millis();
+#if defined(ZARNITSA_SLOW_LINK)
+    if (isArmed && (item == &luaBind.common || item == &luaRxWebUpdate.common))
+    {
+      sendCommandResponse((commandParameter *)item, lcsIdle, "Disarm first");
+      return;
+    }
+#endif
     if ((void *)item == (void *)&luaBind)
     {
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+      if (!firmwareOptions.hasUID)
+      {
+        sendCommandResponse(&luaBind, lcsIdle, "Use desktop app");
+        return;
+      }
+      msg = "Restoring...";
+#else
       msg = "Binding...";
+#endif
       EnterBindingModeSafely();
     }
     else if ((void *)item == (void *)&luaVtxSend)
@@ -712,6 +753,10 @@ void TXModuleEndpoint::SetPacketRateIdx(uint8_t idx, bool forceChange)
 
 void TXModuleEndpoint::SetSwitchMode(uint8_t idx)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return;
+#endif
   // Only allow changing switch mode when disconnected since we need to guarantee
   // the pack and unpack functions are matched
   bool isDisconnected = connectionState == disconnected;
@@ -739,6 +784,10 @@ void TXModuleEndpoint::SetAntennaMode(uint8_t idx)
 
 void TXModuleEndpoint::SetTlmRatio(uint8_t idx)
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return;
+#endif
   const auto eRatio = (expresslrs_tlm_ratio_e)idx;
   if (eRatio <= TLM_RATIO_DISARMED)
   {
@@ -890,6 +939,10 @@ void TXModuleEndpoint::registerParameters()
       });
     }
     registerParameter(&luaLinkMode, [this](propertiesCommon *item, uint8_t arg) {
+#if defined(ZARNITSA_SLOW_LINK)
+      if (isArmed)
+        return;
+#endif
       // Only allow changing when disconnected since we need to guarantee
       // the switch pack and unpack functions are matched on the tx and rx.
       bool isDisconnected = connectionState == disconnected;
@@ -905,6 +958,10 @@ void TXModuleEndpoint::registerParameters()
     if (!firmwareOptions.is_airport)
     {
       registerParameter(&luaModelMatch, [this](propertiesCommon *item, uint8_t arg) {
+#if defined(ZARNITSA_SLOW_LINK)
+        if (isArmed)
+          return;
+#endif
         bool newModelMatch = arg;
         config.SetModelMatch(newModelMatch);
         if (connectionState == connected)
@@ -1022,6 +1079,15 @@ void TXModuleEndpoint::registerParameters()
 
   if (HAS_RADIO) {
     registerParameter(&luaBind, sendCallback);
+#if defined(ZARNITSA_SLOW_LINK)
+    snprintf(bindRateLabel, sizeof(bindRateLabel), "%u Hz",
+             unsigned((1000000U + ZarnitsaBindMod.interval / 2) / ZarnitsaBindMod.interval));
+    setStringValue(&luaBindRate, bindRateLabel);
+    registerParameter(&luaBindRate);
+#if defined(ZARNITSA_AIR_CRYPTO)
+    registerParameter(&luaAirStatus);
+#endif
+#endif
   }
 
   registerParameter(&luaELRSversion);

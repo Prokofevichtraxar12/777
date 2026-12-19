@@ -8,6 +8,7 @@
 #include "logging.h"
 #include "SX1280_Regs.h"
 #if defined(ZARNITSA_SLOW_LINK)
+#include "../firmware/lib/CONFIG/volatile_binding.h"
 #define RADIO_SNR_SCALE 4 // SX1280.h is not included in the native driver stub
 #include "zarnitsa_profiles.h"
 #endif
@@ -82,6 +83,48 @@ static void seedGrid()
 }
 
 #if defined(ZARNITSA_SLOW_LINK)
+static void testPairRestore()
+{
+    struct Record
+    {
+        uint8_t uid[UID_LEN];
+        uint8_t bindStorage:2;
+        uint8_t other:6;
+    };
+    for (auto mode : {BINDSTORAGE_PERSISTENT, BINDSTORAGE_VOLATILE,
+                      BINDSTORAGE_RETURNABLE, BINDSTORAGE_ADMINISTERED})
+    {
+        const Record live = {{1,2,3,4,5,6}, mode, 42};
+        Record stored = live;
+        const bool scrub = mode == BINDSTORAGE_VOLATILE;
+        assert(VolatileBinding::clearStoredUid(stored) == scrub);
+        assert(!VolatileBinding::clearStoredUid(stored));
+        assert(stored.other == 42 && stored.bindStorage == mode);
+        for (unsigned i = 0; i < UID_LEN; ++i)
+            assert(stored.uid[i] == (scrub ? 0 : live.uid[i]));
+    }
+
+    OTA_Packet_s packet{};
+    packet.std.type = PACKET_TYPE_DATA;
+    packet.std.data_ul.packageIndex = 1;
+    uint8_t request[5];
+    Zarnitsa::makeRestoreRequest(request);
+    auto &payload = packet.std.data_ul.payload;
+    static_assert(sizeof(payload) == sizeof(request), "One bind packet");
+    memcpy(payload, request, sizeof(request));
+    OtaUpdateSerializers(smWideOr8ch, OTA4_PACKET_SIZE);
+    OtaCrcInitializer = OTA_VERSION_ID;
+    OtaGeneratePacketCrc(&packet);
+    assert(OtaValidatePacketCrc(&packet));
+    assert(Zarnitsa::restoreRequested(payload, sizeof(payload), true));
+    assert(!Zarnitsa::restoreRequested(payload, sizeof(payload), false));
+    assert(!Zarnitsa::restoreRequested(payload, sizeof(payload) - 1, true));
+    payload[4]--;
+    assert(!Zarnitsa::restoreRequested(payload, sizeof(payload), true));
+    const uint8_t legacy[] = {9, 3, 4, 5, 6};
+    assert(!Zarnitsa::restoreRequested(legacy, sizeof(legacy), true));
+}
+
 static void testPairOrder()
 {
     using namespace Zarnitsa;
@@ -189,6 +232,7 @@ static void checkBandReseed(unsigned mode)
 
 int main()
 {
+    testPairRestore();
     testPairOrder();
     reset(4, false);
     checkBands(1);
@@ -1115,6 +1159,7 @@ static void testCrc()
 int main()
 {
 #if defined(ZARNITSA_SLOW_LINK)
+    testPairRestore();
     testPairOrder();
     testRateSelection();
     testMissedDisarm();

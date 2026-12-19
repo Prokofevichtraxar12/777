@@ -958,6 +958,10 @@ void RxConfig::Load()
             m_config.flash_discriminator = 0;
             m_modified = EVENT_CONFIG_UID_CHANGED;
         }
+        // Previous builds ignored volatile IDs on boot but still persisted
+        // them. Rewrite the old record once, retaining the chip-specific mask.
+        if (VolatileBinding::clearStoredUid(m_config))
+            m_modified = EVENT_CONFIG_UID_CHANGED;
         CheckUpdateFlashedUid(false);
         // Persist the cleared UID if the tag check dropped it and there was
         // no flashed binding to restore
@@ -993,6 +997,9 @@ void RxConfig::Load()
             UpgradeEepromV11(); break;
     }
     m_modified = EVENT_CONFIG_MODEL_CHANGED; // anything to force write
+    // A v11 record was copied verbatim, including its old discriminator.
+    // Use the newly flashed binding on this boot, not only after a restart.
+    CheckUpdateFlashedUid(false);
     Commit();
 }
 
@@ -1290,6 +1297,7 @@ RxConfig::Commit()
     // Write the struct to eeprom with the UID masked under a chip-unique key,
     // so the binding is not readable from a raw flash dump
     rx_config_t stored = m_config;
+    VolatileBinding::clearStoredUid(stored);
     const uint32_t seed = configUidKeySeed(stored);
     stored.unused_padding = configUidTag(stored.uid, seed);
     cryptConfigUid(stored.uid, seed);
@@ -1552,6 +1560,8 @@ void RxConfig::SetFailsafeMode(eFailsafeMode failsafeMode)
 
 void RxConfig::SetBindStorage(rx_config_bindstorage_t value)
 {
+    if (isArmed || value > BINDSTORAGE_ADMINISTERED)
+        return;
     if (m_config.bindStorage != value)
     {
         // If switching away from returnable, revert

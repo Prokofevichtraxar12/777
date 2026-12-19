@@ -10,6 +10,25 @@ namespace Zarnitsa
 {
 constexpr uint8_t rateCount = 4;
 constexpr uint8_t wireRevision = 4; // zn-link: new hop order, update TX and RX together
+
+// Personalised images already have a complete, locally provisioned UID.
+// The five-byte Bind payload is a request to restore it, never a partial UID.
+// It does not authenticate a peer; normal link acquisition must still succeed.
+inline void makeRestoreRequest(uint8_t (&payload)[5])
+{
+    payload[0] = 'Z';
+    payload[1] = 'N';
+    payload[2] = 'B';
+    payload[3] = 1;
+    payload[4] = wireRevision;
+}
+
+inline bool restoreRequested(const uint8_t *payload, unsigned size, bool provisioned)
+{
+    return provisioned && size == 5 && payload[0] == 'Z' && payload[1] == 'N' &&
+           payload[2] == 'B' && payload[3] == 1 && payload[4] == wireRevision;
+}
+
 constexpr uint8_t defaultRate = 0; // 24 Hz
 constexpr uint32_t replyDelayUs = 1000; // RX_DONE to TOCK, before the next preamble
 constexpr uint8_t hopInterval = 2;

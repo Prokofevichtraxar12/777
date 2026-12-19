@@ -100,6 +100,10 @@ static const char VERSION[] = {LATEST_VERSION, 0};
 
 void setWifiUpdateMode()
 {
+#if defined(ZARNITSA_SLOW_LINK)
+  if (isArmed)
+    return;
+#endif
   // No need to ExitBindingMode(), the radio will be stopped stopped when start the Wifi service.
   // Need to change this before the mode change event so the LED is updated
   InBindingMode = false;

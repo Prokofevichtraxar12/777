@@ -643,7 +643,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
   // this is the case when bench testing and TXing without a handset
   bool dontSendChannelData = false;
   uint32_t lastRcData = handset->GetRCdataLastRecv();
-  if (lastRcData && (micros() - lastRcData > 1000000))
+  if (!InBindingMode && lastRcData && (micros() - lastRcData > 1000000))
   {
     // The tx is in Mavlink mode and without a valid crsf or RC input.  Do not send stale or fake zero packet RC!
     // Only send SYNC and DATA packets.
@@ -705,7 +705,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 #endif
   const bool spam = (syncSpamCounter || (syncSpamCounterAfterRateChange && FHSSonSyncChannel())) &&
                     (NonceFHSSresult == 1 || NonceFHSSresult == 2);
-  if (allowSpam && (poll || rateSync || spam))
+  if (!InBindingMode && allowSpam && (poll || rateSync || spam))
   {
     otaPkt.std.type = PACKET_TYPE_SYNC;
     GenerateSyncPacketData(OtaIsFullRes ? &otaPkt.full.sync.sync : &otaPkt.std.sync);
@@ -749,7 +749,7 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
       NextPacketIsDataUl = false;
     }
 #endif
-    else if ((NextPacketIsDataUl && DataUlSender.IsActive()) || dontSendChannelData)
+    else if (InBindingMode || (NextPacketIsDataUl && DataUlSender.IsActive()) || dontSendChannelData)
     {
       otaPkt.std.type = PACKET_TYPE_DATA;
       if (OtaIsFullRes)
@@ -1275,10 +1275,14 @@ void OnPowerSetCalibration(mspPacket_t *packet)
   hwTimer::resume();
 }
 
-void SendUIDOverMSP()
+static void queueBindRequest()
 {
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+  Zarnitsa::makeRestoreRequest(MSPDataPackage);
+#else
   MSPDataPackage[0] = MSP_ELRS_BIND;
   memcpy(&MSPDataPackage[1], &UID[2], 4);
+#endif
   BindingSendCount = 0;
   DataUlSender.ResetState();
   DataUlSender.SetDataToTransmit(MSPDataPackage, 5);
@@ -1286,6 +1290,10 @@ void SendUIDOverMSP()
 
 static void EnterBindingMode()
 {
+#if defined(ZARNITSA_SLOW_LINK) && defined(ZARNITSA_AIR_CRYPTO)
+  if (!firmwareOptions.hasUID)
+    return;
+#endif
 #if defined(ZARNITSA_SLOW_LINK)
   if (isArmed)
     return;
@@ -1297,10 +1305,14 @@ static void EnterBindingMode()
   hwTimer::stop();
   while (busyTransmitting);
 
-  // Queue up sending the Master UID as MSP packets
-  SendUIDOverMSP();
+  queueBindRequest();
 
   // Binding uses the dedicated pair profile and InvertIQ.
+#if defined(ZARNITSA_SESSION_LINK)
+  // Leaving an active session restores its normal CRC; do that before
+  // installing the bind CRC so SetRFLinkRate cannot overwrite the latter.
+  SessionLink_OnLinkDown();
+#endif
   OtaCrcInitializer = OTA_VERSION_ID;
   OtaNonce = 0; // Lock the OtaNonce to prevent syncspam packets
   InBindingMode = true; // Set binding mode before SetRFLinkRate() for correct IQ
