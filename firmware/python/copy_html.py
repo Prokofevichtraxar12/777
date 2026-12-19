@@ -1,11 +1,15 @@
 Import("env")
-import os, shutil
 
-os.chdir('html')
+# Select the checked-in bundle in this environment only. Creating WebContent.h
+# under include/ changed PlatformIO's project checksum after the first build,
+# cleaning *all* environments on the next run. It also raced other targets.
 target_name = env['PIOENV'].upper()
-
-type = 'tx' if '_TX_' in target_name else 'rx'
-is8285 = '-8285' if 'ESP8285' in env['PIOENV'] else ''
-chip = 'sx128x' if '-DRADIO_SX128X=1' in env['BUILD_FLAGS'] else 'sx127x' if '-DRADIO_SX127X=1' in env['BUILD_FLAGS'] else 'lr1121' if '-DRADIO_LR1121=1' in env['BUILD_FLAGS'] else ''
-
-shutil.copy(f'headers/web-{chip}-{type}{is8285}.h', '../include/WebContent.h')
+role = 'tx' if '_TX_' in target_name else 'rx'
+suffix = '-8285' if 'ESP8285' in target_name else ''
+chips = [name.lower() for name in ('SX128X', 'SX127X', 'LR1121')
+         if f'-DRADIO_{name}=1' in env['BUILD_FLAGS']]
+if len(chips) != 1:
+    raise ValueError("Expected one radio type for the web bundle")
+header = f'web-{chips[0]}-{role}{suffix}.h'
+env.Append(CPPPATH=['$PROJECT_DIR/html/headers'],
+           CPPDEFINES=[('ELRS_WEB_HEADER', env.StringifyMacro(header))])
