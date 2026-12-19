@@ -489,6 +489,7 @@ void SetRFLinkRate(uint8_t index) // Set speed of RF link
   wasBinding = InBindingMode;
   if (InBindingMode)
     interval = Zarnitsa::bindingUs;
+  NextPacketIsDataUl = true; // allow the initial SYNC at nonce 1
   TelemetryRcvPhase = ttrpTransmitting;
   LastTLMpacketRecv_Ms = 0;
   syncSpamCounterAfterRateChange = InBindingMode ? 0 : syncSpamAmountAfterRateChange;
@@ -596,8 +597,8 @@ void ICACHE_RAM_ATTR SendRCdataToRF()
 
   // At low rates even two consecutive service frames can starve the FC.
 #if defined(ZARNITSA_SLOW_LINK)
-  skipSync |= !NextPacketIsDataUl && connectionState == connected && !dontSendChannelData;
-  const bool allowSpam = !skipSync;
+  const bool allowSpam = NextPacketIsDataUl || dontSendChannelData;
+  skipSync |= !allowSpam;
 #else
   const bool allowSpam = true;
 #endif
